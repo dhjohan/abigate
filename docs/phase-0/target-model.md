@@ -1,0 +1,74 @@
+# Target Model — Frozen for Phase 0
+
+## Composition
+
+A target is composed from three dimensions:
+
+```text
+Target = architecture + CPU baseline + OS/ABI baseline
+```
+
+Examples:
+
+| CLI request | Meaning |
+|---|---|
+| `--target cpu:x86-64-v2` | CPU-only requirement check; no OS ABI requirement. |
+| `--target rhel8-x86_64` | RHEL 8 x86-64 ABI plus its documented baseline CPU. |
+| `--target ubuntu24.04-x86_64 --cpu x86-64-v3` | Ubuntu 24.04 ABI plus an explicit v3 CPU floor. |
+
+A distro name alone must not imply that all machines running that distro have a newer CPU.
+
+## Target dataset schema
+
+Each target profile is stored in a versioned JSON dataset with:
+
+```json
+{
+  "id": "rhel8-x86_64",
+  "architecture": "x86_64",
+  "cpu": {
+    "id": "x86-64-v1",
+    "features": ["cx8", "cmov", "sse", "sse2"]
+  },
+  "abi": {
+    "kind": "glibc",
+    "provided_symbol_versions": {
+      "libc.so.6": {"GLIBC": ["2.28"]},
+      "libstdc++.so.6": {"GLIBCXX": ["3.4.25"], "CXXABI": ["1.3.9"]}
+    }
+  },
+  "provenance": {
+    "source": "RHEL 8 glibc-2.28 package metadata",
+    "captured_at": "2026-11-28",
+    "notes": "Vendor backports are represented as explicit provided versions, not inferred from the upstream release number."
+  }
+}
+```
+
+## Evaluation semantics
+
+1. Architecture must match. An artifact for another architecture is not a pass for that target; it is `INCOMPLETE` or unsupported for v0.1 unless the target explicitly permits mixed-architecture packages.
+2. Required CPU features must be a subset of the target CPU feature set.
+3. Every required `soname + namespace + symbol + version` must be present in the target’s provided symbol sets.
+4. Maximum versions are display summaries only. Evaluation uses explicit provided sets, so vendor backports are not missed.
+5. `GLIBC_PRIVATE` is a dedicated violation class, not silently accepted as `GLIBC`.
+6. musl targets use musl linkage semantics. They must not be evaluated as glibc symbol-version targets.
+7. A CPU-only target performs CPU and declared-metadata checks but no glibc/musl ABI check.
+
+## Version comparison
+
+Symbol versions are compared as numeric component tuples, not lexicographically:
+
+```text
+GLIBC_2.38 > GLIBC_2.9 because (2, 38) > (2, 9)
+```
+
+The dataset must contain enough explicit provided-version information that numeric maximum comparison is not the primary safety mechanism.
+
+## Dataset governance
+
+- The dataset is embedded and versioned with the binary.
+- Every profile has provenance.
+- Updates are reviewed like code changes.
+- Report output includes `dataset_version`.
+- Unknown target IDs are configuration errors with exit code `2`.

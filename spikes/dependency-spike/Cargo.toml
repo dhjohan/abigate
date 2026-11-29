@@ -1,0 +1,15 @@
+[package]
+name = "abigate-dependency-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Phase 0 proof that the selected pure-Rust parsing dependencies work together"
+
+# Keep this spike independent until the production workspace exists.
+[workspace]
+
+[dependencies]
+gimli = { version = "0.34", default-features = false, features = ["read", "endian-reader", "std"] }
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "intel"] }
+object = { version = "0.41", default-features = false, features = ["read", "elf", "std"] }
+ruzstd = "0.9"
