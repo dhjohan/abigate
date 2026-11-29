@@ -1,0 +1,422 @@
+use crate::analyze::AnalyzedArtifact;
+use crate::elf::{ElfFacts, VersionKind};
+use crate::model::{
+    AnalysisCoverage, CpuRequirement, Finding, FindingClass, Requirement, Severity,
+    SymbolRequirement, TargetVerdict, Verdict,
+};
+use crate::targets::{AbiKind, Dataset, TargetKind, TargetProfile};
+
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    pub findings: Vec<Finding>,
+    pub targets: Vec<TargetVerdict>,
+    pub coverage: AnalysisCoverage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoaderKind {
+    Glibc,
+    Musl,
+    Unknown,
+}
+
+fn classify_loader(interpreter: &str) -> LoaderKind {
+    let lowered = interpreter.to_ascii_lowercase();
+    if lowered.contains("ld-musl") {
+        LoaderKind::Musl
+    } else if lowered.contains("ld-linux") || lowered.ends_with("ld64.so.2") {
+        LoaderKind::Glibc
+    } else {
+        LoaderKind::Unknown
+    }
+}
+
+fn is_core_soname(soname: &str) -> bool {
+    matches!(
+        soname,
+        "libc.so.6"
+            | "libm.so.6"
+            | "libpthread.so.0"
+            | "libdl.so.2"
+            | "librt.so.1"
+            | "libstdc++.so.6"
+            | "libgcc_s.so.1"
+    )
+}
+
+fn push_finding(
+    findings: &mut Vec<Finding>,
+    artifact_path: &str,
+    class: FindingClass,
+    severity: Severity,
+    evidence: String,
+    requirement: Option<Requirement>,
+    targets: Vec<String>,
+) {
+    if targets.is_empty() {
+        return;
+    }
+    let id = format!("F-{:03}", findings.len() + 1);
+    findings.push(Finding {
+        id,
+        class,
+        severity,
+        artifact_path: artifact_path.to_string(),
+        object_path: artifact_path.to_string(),
+        location: None,
+        evidence,
+        requirement,
+        targets,
+        waiver: None,
+    });
+}
+
+fn target_ids<F>(profiles: &[TargetProfile], filter: F) -> Vec<String>
+where
+    F: Fn(&TargetProfile) -> bool,
+{
+    profiles
+        .iter()
+        .filter(|profile| filter(profile))
+        .map(|profile| profile.id.clone())
+        .collect()
+}
+
+pub fn evaluate(
+    dataset: &Dataset,
+    profiles: &[TargetProfile],
+    artifacts: &[AnalyzedArtifact],
+) -> Evaluation {
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut coverage = AnalysisCoverage::default();
+    for artifact in artifacts {
+        for note in &artifact.notes {
+            coverage.notes.push(format!("{}: {note}", artifact.path));
+        }
+    }
+
+    for artifact in artifacts {
+        let path = artifact.path.clone();
+        if artifact.format != "raw-elf" {
+            push_finding(
+                &mut findings,
+                &path,
+                FindingClass::UnsupportedInput,
+                Severity::Warning,
+                "unsupported input format; Phase 2 analyzes raw ELF files only".to_string(),
+                None,
+                target_ids(profiles, |_| true),
+            );
+            continue;
+        }
+        let Some(elf) = artifact.elf.as_ref() else {
+            continue;
+        };
+
+        if !elf.architecture_supported {
+            let targets = target_ids(profiles, |p| {
+                p.architecture == elf.architecture
+                    || profiles.iter().all(|q| q.architecture != elf.architecture)
+            });
+            push_finding(
+                &mut findings,
+                &path,
+                FindingClass::UnsupportedInput,
+                Severity::Warning,
+                format!(
+                    "architecture {} is not supported by Phase 2 (x86-64 only)",
+                    elf.architecture
+                ),
+                None,
+                targets,
+            );
+        }
+
+        let mismatched_arch = target_ids(profiles, |p| p.architecture != elf.architecture);
+        if !mismatched_arch.is_empty() {
+            push_finding(
+                &mut findings,
+                &path,
+                FindingClass::UnsupportedInput,
+                Severity::Warning,
+                format!(
+                    "artifact architecture {} does not match requested target architecture(s)",
+                    elf.architecture
+                ),
+                None,
+                mismatched_arch,
+            );
+        }
+
+        evaluate_declared_isa(dataset, profiles, &path, elf, &mut findings);
+        evaluate_needed(profiles, &path, elf, &mut findings);
+        evaluate_imports(profiles, &path, elf, &mut findings);
+        evaluate_linkage(profiles, &path, elf, &mut findings);
+    }
+
+    let targets = build_target_verdicts(profiles, &findings);
+    Evaluation {
+        findings,
+        targets,
+        coverage,
+    }
+}
+
+fn evaluate_declared_isa(
+    dataset: &Dataset,
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+) {
+    let Some(level) = elf.declared_isa_level.as_deref() else {
+        return;
+    };
+    let Some(declared) = dataset.find_cpu(&elf.architecture, level) else {
+        push_finding(
+            findings,
+            path,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            format!(
+                "declared ISA level {level} has no dataset baseline for {}",
+                elf.architecture
+            ),
+            None,
+            target_ids(profiles, |p| p.architecture == elf.architecture),
+        );
+        return;
+    };
+    let affected = target_ids(profiles, |p| {
+        p.architecture == elf.architecture && !p.cpu.features.is_superset(&declared.features)
+    });
+    if !affected.is_empty() {
+        push_finding(
+            findings,
+            path,
+            FindingClass::DeclaredIsaUnsupported,
+            Severity::Violation,
+            format!(
+                "GNU property requires {level} (bits {:#x}); target CPU baseline is lower",
+                elf.gnu_property_isa_needed_bits.unwrap_or(0)
+            ),
+            Some(Requirement::Cpu(CpuRequirement {
+                features: declared.features.clone(),
+                declared_level: Some(level.to_string()),
+                observed_level: None,
+                effective_unguarded_level: None,
+            })),
+            affected,
+        );
+    }
+}
+
+fn evaluate_needed(
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+) {
+    for needed in &elf.needed {
+        if is_core_soname(needed) {
+            continue;
+        }
+        push_finding(
+            findings,
+            path,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            format!(
+                "unresolved DT_NEEDED {needed}; raw-file dependency resolution is not implemented in Phase 2"
+            ),
+            None,
+            target_ids(profiles, |p| {
+                p.kind == TargetKind::Os && p.architecture == elf.architecture
+            }),
+        );
+    }
+}
+
+fn evaluate_imports(
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+) {
+    for import in &elf.imports {
+        let version = &import.version;
+        match version.kind {
+            VersionKind::Private => {
+                push_finding(
+                    findings,
+                    path,
+                    FindingClass::GlibcPrivateSymbol,
+                    Severity::Violation,
+                    format!(
+                        "{}@{} from {} uses GLIBC_PRIVATE",
+                        import.symbol, version.raw, import.soname
+                    ),
+                    Some(Requirement::Symbol(SymbolRequirement {
+                        soname: import.soname.clone(),
+                        namespace: version.namespace.clone().unwrap_or_default(),
+                        symbol: import.symbol.clone(),
+                        version: version.version.clone().unwrap_or_default(),
+                        raw_version: Some(version.raw.clone()),
+                    })),
+                    target_ids(profiles, |p| {
+                        p.kind == TargetKind::Os
+                            && p.abi.kind == AbiKind::Glibc
+                            && p.architecture == elf.architecture
+                    }),
+                );
+            }
+            VersionKind::Supported => {
+                let namespace = version.namespace.clone().unwrap_or_default();
+                let required_version = version.version.clone().unwrap_or_default();
+                let affected = target_ids(profiles, |p| {
+                    p.kind == TargetKind::Os
+                        && p.abi.kind == AbiKind::Glibc
+                        && p.architecture == elf.architecture
+                        && !p
+                            .abi
+                            .provides_symbol(&import.soname, &namespace, &required_version)
+                });
+                if !affected.is_empty() {
+                    push_finding(
+                        findings,
+                        path,
+                        FindingClass::MissingSymbolVersion,
+                        Severity::Violation,
+                        format!(
+                            "{}@{} from {} is not provided by target ABI",
+                            import.symbol, version.raw, import.soname
+                        ),
+                        Some(Requirement::Symbol(SymbolRequirement {
+                            soname: import.soname.clone(),
+                            namespace: namespace.clone(),
+                            symbol: import.symbol.clone(),
+                            version: required_version.clone(),
+                            raw_version: Some(version.raw.clone()),
+                        })),
+                        affected,
+                    );
+                }
+            }
+            VersionKind::Unsupported => {
+                push_finding(
+                    findings,
+                    path,
+                    FindingClass::AnalysisLimit,
+                    Severity::Warning,
+                    format!(
+                        "unsupported symbol version namespace {} for {}@{} from {}",
+                        version.namespace.as_deref().unwrap_or("<unknown>"),
+                        import.symbol,
+                        version.raw,
+                        import.soname
+                    ),
+                    None,
+                    target_ids(profiles, |p| {
+                        p.kind == TargetKind::Os
+                            && p.abi.kind == AbiKind::Glibc
+                            && p.architecture == elf.architecture
+                    }),
+                );
+            }
+        }
+    }
+}
+
+fn evaluate_linkage(
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+) {
+    let Some(interpreter) = elf.interpreter.as_ref() else {
+        return;
+    };
+    let loader = classify_loader(interpreter);
+    for profile in profiles {
+        if profile.kind != TargetKind::Os || profile.architecture != elf.architecture {
+            continue;
+        }
+        let violation = match (profile.abi.kind, loader) {
+            (AbiKind::Glibc, LoaderKind::Musl) | (AbiKind::Musl, LoaderKind::Glibc) => true,
+            (AbiKind::Glibc | AbiKind::Musl, LoaderKind::Unknown) => {
+                push_finding(
+                    findings,
+                    path,
+                    FindingClass::AnalysisLimit,
+                    Severity::Warning,
+                    format!(
+                        "unknown dynamic loader {interpreter} for target {}",
+                        profile.id
+                    ),
+                    None,
+                    vec![profile.id.clone()],
+                );
+                continue;
+            }
+            _ => false,
+        };
+        if violation {
+            push_finding(
+                findings,
+                path,
+                FindingClass::LinkagePolicyViolation,
+                Severity::Violation,
+                format!(
+                    "interpreter {interpreter} is {:?} but target {} expects {:?}",
+                    loader, profile.id, profile.abi.kind
+                ),
+                None,
+                vec![profile.id.clone()],
+            );
+        }
+    }
+}
+
+fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Vec<TargetVerdict> {
+    let mut states: Vec<(Verdict, Vec<String>)> = profiles
+        .iter()
+        .map(|_| (Verdict::Pass, Vec::new()))
+        .collect();
+    for finding in findings {
+        for target_id in &finding.targets {
+            let Some(index) = profiles.iter().position(|p| &p.id == target_id) else {
+                continue;
+            };
+            let state = &mut states[index];
+            match finding.severity {
+                Severity::Violation => {
+                    state.0 = Verdict::Fail;
+                    state.1.push(finding.evidence.clone());
+                }
+                Severity::Warning => {
+                    if state.0 != Verdict::Fail {
+                        state.0 = Verdict::Incomplete;
+                    }
+                    state.1.push(finding.evidence.clone());
+                }
+                Severity::Info => {}
+            }
+        }
+    }
+    profiles
+        .iter()
+        .zip(states)
+        .map(|(profile, (verdict, mut root_causes))| {
+            root_causes.sort();
+            root_causes.dedup();
+            TargetVerdict {
+                target: profile.id.clone(),
+                architecture: profile.architecture.clone(),
+                cpu: profile.cpu.id.clone(),
+                abi_kind: format!("{:?}", profile.abi.kind).to_lowercase(),
+                verdict,
+                root_causes,
+            }
+        })
+        .collect()
+}
