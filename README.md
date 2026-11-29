@@ -1,8 +1,160 @@
 # abigate
-Static pre-release compatibility gate for Linux artifacts: abigate checks which distros and CPU ISA levels can safely run your binaries before release.
 
-abigate is a static analyzer and CI release gate for Linux software artifacts. Point it at a build output and it tells you which Linux distributions and processor generations can safely run it—and which ones will crash.
+**Static pre-release compatibility gate for Linux artifacts.**
 
-Modern CI runners are usually new enough that compilers can accidentally bake in newer CPU instructions or newer system-library requirements. Users on older servers, budget VMs, NAS boxes, RHEL 8/9, Debian 12, Amazon Linux 2, etc. then hit SIGILL or GLIBC_2.38 not found after upgrading.
+abigate checks which Linux distributions and CPU ISA levels can safely run your release binaries—and which ones will crash—before your users find out in production.
 
-abigate catches those issues before release, without executing the artifact. Current focus: raw x86-64 ELF linkage, versioned GLIBC/GLIBCXX/CXXABI requirements, glibc/musl loader compatibility, and declared GNU ISA properties. Planned next: instruction-level ISA scanning, stripped-binary function recovery, archives, Python wheels, Node addons, and Docker/OCI images.
+Modern CI runners usually have new CPUs and new system libraries. Compilers can therefore accidentally bake two hidden time bombs into release artifacts:
+
+1. **CPU mismatches (`SIGILL`)** — the binary uses instructions such as AVX2/AVX-512 that older servers, budget VMs, or NAS boxes do not have.
+2. **System-library mismatches (`GLIBC_2.38 not found`)** — the binary requires newer glibc/libstdc++ symbol versions than RHEL 8/9, Debian 12, Amazon Linux 2, etc. provide.
+
+abigate inspects build outputs **without executing them** and produces a deterministic, evidence-backed verdict per target.
+
+> **Status:** alpha. Phase 2 is implemented and merged. The analyzer currently supports raw x86-64 ELF ABI/linkage/declared-ISA checks. Instruction scanning, archives, wheels, Node addons, and container images are planned but not implemented yet.
+
+## What it does today
+
+- Detects raw ELF files by magic bytes.
+- Parses x86-64 ELF metadata: `PT_INTERP`, `DT_NEEDED`, RPATH/RUNPATH, dynamic symbols, GNU version requirements, and GNU property notes.
+- Evaluates imported versioned symbols against an embedded, versioned target dataset:
+  - `GLIBC`
+  - `GLIBCXX`
+  - `CXXABI`
+  - dedicated `GLIBC_PRIVATE` violation
+- Treats unsupported version namespaces as `ANALYSIS_LIMIT`, not false failures.
+- Checks glibc vs musl loader compatibility.
+- Checks declared `GNU_PROPERTY_X86_ISA_1_NEEDED` CPU requirements.
+- Produces per-target `PASS` / `FAIL` / `INCOMPLETE` verdicts with root causes.
+- Emits deterministic human or JSON output.
+
+## What it does not do yet
+
+- Instruction-level observed/unguarded CPU requirement scanning.
+- `.eh_frame` function recovery or CFG/dispatch analysis.
+- tar/zip/wheel/Node package/Docker/OCI inputs.
+- Bundled `$ORIGIN` dependency resolution.
+- `.abigate.toml` waivers.
+- SARIF or HTML reports.
+- AArch64 or Go `.gopclntab` support.
+
+## Install / run
+
+The project is not published to crates/PyPI/npm yet. From a checkout:
+
+```sh
+cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
+```
+
+Planned wrappers for users without Rust:
+
+```sh
+uvx abigate check ./dist/myapp.tar.gz --target rhel8,debian12,x86-64-v2
+npx abigate check ./dist/myapp.tar.gz --target rhel8,debian12,x86-64-v2
+```
+
+## CLI
+
+```sh
+abigate check <artifact>... \
+  --target <target>... \
+  [--cpu <cpu-baseline>] \
+  [--format human|json] \
+  [--json <path>] \
+  [--allow-incomplete]
+```
+
+- `--target` accepts OS profiles (`rhel8`, `ubuntu24.04`, `alpine`, ...) and CPU-only profiles (`cpu:x86-64-v2`, `x86-64-v3`).
+- `--cpu` overrides the CPU baseline for OS targets only; CPU-only targets keep their explicit baseline.
+- Targets are composed as `architecture + CPU baseline + OS/ABI baseline`. A distro name alone does **not** imply a newer CPU floor.
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| `0` | `PASS`, or explicitly allowed incomplete/waived findings |
+| `1` | at least one unwaived compatibility violation |
+| `2` | invalid input/config, malformed data, resource limit, or strict `INCOMPLETE` |
+
+`--allow-incomplete` changes strict incomplete from exit `2` to `0`, but the report still says `INCOMPLETE`.
+
+## Examples
+
+```sh
+# newer glibc symbol: fails RHEL 8, passes Ubuntu 24.04
+cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
+
+# declared GNU property requires x86-64-v3
+cargo run -- check fixtures/phase2/gnu_property_v3.elf --target cpu:x86-64-v2,cpu:x86-64-v3,rhel10
+
+# musl loader is not a glibc-target binary
+cargo run -- check fixtures/phase2/musl_loader.elf --target rhel8,alpine
+
+# unsupported input is INCOMPLETE, never a silent PASS
+cargo run -- check fixtures/phase2/not_elf.bin --target rhel8
+```
+
+## Design principles
+
+- Never execute, load, or emulate the artifact.
+- Magic bytes over filenames for native object detection.
+- No silent unknowns: unsupported analysis is `INCOMPLETE`, not `PASS`.
+- Evidence-backed findings with artifact path, object path, requirement, and affected targets.
+- Deterministic output: same input + policy + tool + dataset produce the same JSON.
+- Untrusted input is parsed under explicit bounds; malformed input is a controlled error.
+- Pure-Rust runtime dependency graph; no C disassembler or C zstd dependency.
+
+## Repository layout
+
+```text
+src/                 Rust library + CLI
+  cli.rs             command parsing and report emission
+  elf.rs             raw ELF inspection
+  evaluate.rs        target evaluation and findings
+  targets.rs         embedded target dataset model/resolution
+data/targets/        versioned target dataset + generator
+fixtures/phase2/     synthetic raw-ELF fixtures + generator
+tests/               CLI and phase integration tests
+docs/phase-0/        frozen contracts
+docs/phase-1/        Phase 1 notes
+docs/phase-2/        Phase 2 notes
+docs/git-workflow.md phase-branch/PR workflow
+AGENTS.md            durable coding-agent rules
+WORKFLOW_STATE.md    living phase status
+spikes/              Phase 0 dependency proofs
+```
+
+## Development
+
+```sh
+cargo fmt -- --check
+cargo test
+cargo tree --target x86_64-unknown-linux-gnu -e normal,build
+```
+
+Dependency rule: keep the runtime dependency graph pure Rust. Do not add `capstone`, `zstd-sys`, `cc`, or C compression/disassembler crates. Review `cargo tree --target x86_64-unknown-linux-gnu` for forbidden patterns.
+
+Fixtures:
+
+- Synthetic fixtures are generated by committed Python scripts and checked in because tests must run on any host.
+- Regenerate Phase 2 fixtures with `python fixtures/phase2/make_elf_fixtures.py`.
+- Do not commit `target/` or `spikes/**/Cargo.lock`.
+
+## Roadmap
+
+- **Phase 3:** x86-64 instruction scanning and observed CPU requirements.
+- **Phase 4:** stripped function recovery and startup-code classification.
+- **Phase 5:** dispatch-aware CFG and conservative guard recognition.
+- **Phase 6:** streaming archives and local dependency resolution.
+- **Phase 7:** Python wheels and Node native packages.
+- **Phase 8:** Docker/OCI image archives with whiteout-aware final filesystem.
+- **Phase 9:** policy/waivers and SARIF/HTML reports.
+- **Phase 10:** hardening, fuzzing, benchmarks, release qualification.
+- **Phase 11:** cargo-dist binaries, `uvx`, `npx`, GitHub Action.
+- **v0.2:** AArch64 and Go `.gopclntab`.
+
+See `WORKFLOW_STATE.md` for current progress, `AGENTS.md` for coding-agent rules, and `docs/git-workflow.md` for the phase-branch/PR process.
+
+## License
+
+Licensed under **MIT OR Apache-2.0** (see `Cargo.toml`). Add the corresponding `LICENSE-MIT` and `LICENSE-APACHE` files before the first public release.
