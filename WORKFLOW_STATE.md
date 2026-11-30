@@ -17,6 +17,7 @@ This file is the single living source for phase status and next actions; `AGENTS
 | docs | `docs-root-handbook` | [#4](https://github.com/dhjohan/abigate/pull/4) | merged | root README, AGENTS.md rules, WORKFLOW_STATE.md |
 | 2+ | `phase-2-require-static` | [#5](https://github.com/dhjohan/abigate/pull/5) | merged | `--require-static` policy flag |
 | 3 | `phase-3-x86-instruction-scanning` | [#6](https://github.com/dhjohan/abigate/pull/6) | merged | iced-x86 linear sweep of executable sections, curated CPUID mapping (`src/cpu.rs`), `UNGUARDED_ISA` observed requirements, fixtures/phase3, tests/phase3.rs |
+| 3+ | `phase-3-review-fixes` | [#7](https://github.com/dhjohan/abigate/pull/7) | merged | RDTSCP no longer ignored (silent-PASS fix); UNGUARDED_ISA evidence example now cites the actually-unsupported instruction; 2 regression tests |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -51,16 +52,16 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (fa8da25), locally with Rust `1.100.1` on 2026-11-30:
+On merged `main` (4ff061a), locally with Rust `1.100.1` on 2026-11-30:
 
 ```text
 cargo fmt -- --check: passed
 cargo test: passed
 
-22 library tests
+23 library tests
 10 generic CLI tests
 14 Phase 2 integration tests
-7 Phase 3 integration tests
+9 Phase 3 integration tests
 0 failures
 ```
 
