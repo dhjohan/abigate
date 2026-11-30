@@ -1,21 +1,24 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-11-29**
+Last updated: **2026-11-30**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
 Workflow: one phase branch + one PR per phase, merged in order. See `docs/git-workflow.md`.  
 This file is the single living source for phase status and next actions; `AGENTS.md` holds durable coding-agent rules.
 
-## Merged phase PRs
+## Merged PRs
 
 | Phase | Branch | PR | Status | Scope |
 |---|---|---:|---|---|
 | 0 | `phase-0-contracts` | [#1](https://github.com/dhjohan/abigate/pull/1) | merged | contracts, dependency spikes, fixture strategy |
 | 1 | `phase-1-skeleton` | [#2](https://github.com/dhjohan/abigate/pull/2) | merged | Rust skeleton, embedded target dataset, CLI, deterministic reports, review fixes, edge-case tests |
 | 2 | `phase-2-raw-elf` | [#3](https://github.com/dhjohan/abigate/pull/3) | merged | raw x86-64 ELF ABI inspection, versioned symbol checks, loader rules, declared GNU ISA, fixtures, tests |
+| docs | `docs-root-handbook` | [#4](https://github.com/dhjohan/abigate/pull/4) | merged | root README, AGENTS.md rules, WORKFLOW_STATE.md |
+| 2+ | `phase-2-require-static` | [#5](https://github.com/dhjohan/abigate/pull/5) | merged | `--require-static` policy flag |
+| 3 | `phase-3-x86-instruction-scanning` | [#6](https://github.com/dhjohan/abigate/pull/6) | merged | iced-x86 linear sweep of executable sections, curated CPUID mapping (`src/cpu.rs`), `UNGUARDED_ISA` observed requirements, fixtures/phase3, tests/phase3.rs |
 
-Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Future phases should branch before implementation for exact PR diffs.
+Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
 ## Current capability snapshot
 
@@ -27,8 +30,9 @@ Implemented:
 - versioned imported symbols: `GLIBC`, `GLIBCXX`, `CXXABI`;
 - dedicated `GLIBC_PRIVATE_SYMBOL` violation;
 - unsupported version namespaces → `ANALYSIS_LIMIT`;
-- glibc/musl loader compatibility;
+- glibc/musl loader compatibility; `--require-static` linkage policy;
 - `GNU_PROPERTY_X86_ISA_1_NEEDED` declared CPU requirement;
+- instruction-level observed CPU requirements: bounded linear sweep of executable sections, curated CPUID-feature mapping, `UNGUARDED_ISA` with instruction evidence ("may fault if executed"), unmapped features / undecodable bytes / cap truncation → `ANALYSIS_LIMIT`/`RESOURCE_LIMIT`;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
 - human + JSON output;
 - deterministic sorting and byte-stable repeated runs;
@@ -36,9 +40,8 @@ Implemented:
 
 Not implemented yet:
 
-- instruction-level observed/unguarded CPU scanning;
-- stripped `.eh_frame` function recovery;
-- CFG/dispatch-aware guard analysis;
+- `.eh_frame` function recovery, startup-path classification (`STARTUP_ISA_UNSUPPORTED`);
+- CFG/dispatch-aware guard analysis (`SAFE_DISPATCHED`/`UNKNOWN_DISPATCH`); linear sweep may flag non-code bytes as unguarded;
 - tar/zip/wheel/Node/container inputs;
 - `$ORIGIN` bundled dependency resolution;
 - `.abigate.toml` waivers;
@@ -48,19 +51,20 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main`, locally with Rust `1.100.1`:
+On merged `main` (fa8da25), locally with Rust `1.100.1` on 2026-11-30:
 
 ```text
 cargo fmt -- --check: passed
 cargo test: passed
 
-13 library tests
+22 library tests
 10 generic CLI tests
-11 Phase 2 integration tests
+14 Phase 2 integration tests
+7 Phase 3 integration tests
 0 failures
 ```
 
-Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` pattern. Production deps currently include `clap`, `serde`, `serde_json`, and `object 0.41.0` with compression disabled.
+Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` pattern. Production deps: `clap`, `serde`, `serde_json`, `object 0.41.0` (compression disabled), `iced-x86 1.22.0` (+`lazy_static`).
 
 ## Phase plan status
 
@@ -69,8 +73,8 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 0 — contracts + dependency spikes | done | docs/phase-0, spikes/ |
 | 1 — skeleton + target model | done | src skeleton, data/targets, tests/cli.rs |
 | 2 — raw ELF ABI checker | done | src/elf.rs, evaluate.rs, fixtures/phase2, tests/phase2.rs |
-| 3 — x86-64 instruction scanning | next | add `iced-x86` scanning, observed requirements, decoder coverage |
-| 4 — stripped function recovery + startup | not started | `.eh_frame` FDE recovery, dynsym/PLT, init arrays |
+| 3 — x86-64 instruction scanning | done | src/cpu.rs, elf.rs scan, evaluate.rs, fixtures/phase3, tests/phase3.rs, docs/phase-3 |
+| 4 — stripped function recovery + startup | next | `.eh_frame` FDE recovery, dynsym/PLT, init arrays, `STARTUP_ISA_UNSUPPORTED` |
 | 5 — dispatch-aware CFG | not started | CPUID/XGETBV/IFUNC recognizers, conservative SAFE_DISPATCHED |
 | 6 — archives + local deps | not started | tar/gz/zst/zip streaming, `$ORIGIN`, resource limits |
 | 7 — wheels + Node addons | not started | PEP 600/825 checks, `.libs`, `.node` |
@@ -82,13 +86,13 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 
 ## Next action
 
-Create the Phase 3 branch before writing code:
+Create the Phase 4 branch before writing code:
 
 ```sh
-git switch -c phase-3-x86-instruction-scanning
+git switch -c phase-4-eh-frame-function-recovery
 ```
 
-Then implement x86-64 instruction scanning and observed CPU requirements, update tests/fixtures, run:
+Then implement `.eh_frame` FDE recovery + startup-path classification, update tests/fixtures, run:
 
 ```sh
 cargo fmt -- --check
@@ -96,7 +100,7 @@ cargo test
 cargo tree --target x86_64-unknown-linux-gnu -e normal,build
 ```
 
-Open one PR for Phase 3, merge it, and update this file.
+Open one PR for Phase 4, merge it, and update this file.
 
 ## Open risks / release gates
 
