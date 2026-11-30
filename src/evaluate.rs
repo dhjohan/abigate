@@ -185,6 +185,23 @@ pub fn evaluate(
             coverage.executable_bytes += scan.executable_bytes;
             coverage.decoded_bytes += scan.decoded_bytes;
             coverage.unknown_instructions += scan.unknown_instructions;
+            coverage.functions_recovered += scan.functions.len() as u32;
+            if let Some(estimate) = scan.functions_total_estimate {
+                coverage.functions_total_estimate =
+                    Some(coverage.functions_total_estimate.unwrap_or(0) + estimate);
+            }
+            if scan.duplicate_functions > 0 {
+                coverage.notes.push(format!(
+                    "{path}: {} overlapping/duplicate function range(s) ignored",
+                    scan.duplicate_functions
+                ));
+            }
+            if scan.uncovered_executable_bytes > 0 {
+                coverage.notes.push(format!(
+                    "{path}: {} executable byte(s) outside recovered functions (linear-swept)",
+                    scan.uncovered_executable_bytes
+                ));
+            }
         }
 
         evaluate_declared_isa(dataset, profiles, &path, elf, &mut findings);
@@ -192,7 +209,7 @@ pub fn evaluate(
         evaluate_imports(profiles, &path, elf, &mut findings);
         evaluate_linkage(profiles, &path, elf, &mut findings);
         evaluate_static_policy(profiles, &path, elf, &mut findings, policy.require_static);
-        evaluate_observed_isa(profiles, &path, elf, &mut findings);
+        evaluate_observed_isa(profiles, &path, elf, &mut findings, &mut coverage);
     }
 
     let targets = build_target_verdicts(profiles, &findings);
@@ -452,15 +469,12 @@ fn evaluate_static_policy(
     );
 }
 
-/// Phase 3 observed-CPU evaluation. The scan is a linear sweep of executable
-/// sections, so findings are worded "may fault if executed"; dispatch-guard
-/// and startup-path analysis are later phases. No dispatch guard is recognized
-/// yet, so the effective unguarded requirement equals the observed one.
 fn evaluate_observed_isa(
     profiles: &[TargetProfile],
     path: &str,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
+    coverage: &mut AnalysisCoverage,
 ) {
     let Some(scan) = elf.instruction_scan.as_ref() else {
         return;
@@ -508,22 +522,125 @@ fn evaluate_observed_isa(
             arch_targets.clone(),
         );
     }
+    if scan.eh_frame_truncated {
+        push_finding(
+            findings,
+            path,
+            FindingClass::ResourceLimit,
+            Severity::Warning,
+            "function recovery truncated at the .eh_frame FDE cap".to_string(),
+            None,
+            arch_targets.clone(),
+        );
+    }
+    if !scan.has_eh_frame && !scan.has_symtab {
+        let matters = target_ids(profiles, |p| {
+            p.architecture == elf.architecture
+                && !p.cpu.features.is_superset(&scan.observed_features)
+        });
+        if !matters.is_empty() {
+            coverage.notes.push(format!(
+                "{path}: no .eh_frame and no symbol table; function recovery unavailable, linear sweep only"
+            ));
+            push_finding(
+                findings,
+                path,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                "no .eh_frame and no symbol table: function recovery unavailable; startup classification is impossible for the unsupported instructions found"
+                    .to_string(),
+                None,
+                matters,
+            );
+        }
+    }
 
     if scan.observed_features.is_empty() {
         return;
     }
-    let affected = target_ids(profiles, |p| {
-        p.architecture == elf.architecture && !p.cpu.features.is_superset(&scan.observed_features)
+    let startup_features = &scan.startup_features;
+
+    if !startup_features.is_empty() {
+        let affected_startup = target_ids(profiles, |p| {
+            p.architecture == elf.architecture && !p.cpu.features.is_superset(startup_features)
+        });
+        if !affected_startup.is_empty() {
+            let missing_set: BTreeSet<String> = affected_startup
+                .iter()
+                .filter_map(|id| profiles.iter().find(|p| &p.id == id))
+                .flat_map(|profile| {
+                    startup_features
+                        .difference(&profile.cpu.features)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let sample = scan
+                .samples
+                .iter()
+                .find(|s| s.startup && s.features.iter().any(|f| missing_set.contains(f)))
+                .or(scan.samples.iter().find(|s| s.startup))
+                .or(scan.samples.first());
+            if let Some(sample) = sample {
+                let reason = sample
+                    .startup_reason
+                    .clone()
+                    .unwrap_or_else(|| "startup path".to_string());
+                let function_note = sample
+                    .function
+                    .clone()
+                    .map(|f| format!(" in {f}"))
+                    .unwrap_or_default();
+                push_finding_at(
+                    findings,
+                    path,
+                    FindingClass::StartupIsaUnsupported,
+                    Severity::Violation,
+                    format!(
+                        "startup-reachable instruction {} at {:#x} in {}{} ({reason}) requires [{}] which the target lacks — incompatible with target on startup path (missing: {})",
+                        sample.code,
+                        sample.virtual_address,
+                        sample.section,
+                        function_note,
+                        sample.features.join(", "),
+                        missing_set.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                    Some(Requirement::Cpu(CpuRequirement {
+                        features: scan.observed_features.clone(),
+                        declared_level: elf.declared_isa_level.clone(),
+                        observed_level: scan.observed_level.clone(),
+                        effective_unguarded_level: scan.observed_level.clone(),
+                    })),
+                    Some(Location {
+                        file_offset: Some(sample.file_offset),
+                        virtual_address: Some(sample.virtual_address),
+                        section: Some(sample.section.clone()),
+                        symbol_or_function: sample.function.clone(),
+                    }),
+                    affected_startup,
+                );
+            }
+        }
+    }
+
+    let affected_unguarded = target_ids(profiles, |p| {
+        if p.architecture != elf.architecture {
+            return false;
+        }
+        scan.observed_features
+            .difference(&p.cpu.features)
+            .any(|f| !startup_features.contains(f))
     });
-    if affected.is_empty() {
+    if affected_unguarded.is_empty() {
         return;
     }
-    let missing_set: BTreeSet<String> = affected
+    let missing_set: BTreeSet<String> = affected_unguarded
         .iter()
         .filter_map(|id| profiles.iter().find(|p| &p.id == id))
         .flat_map(|profile| {
             scan.observed_features
                 .difference(&profile.cpu.features)
+                .filter(|f| !startup_features.contains(*f))
                 .cloned()
                 .collect::<Vec<_>>()
         })
@@ -531,24 +648,23 @@ fn evaluate_observed_isa(
     let missing: Vec<String> = missing_set.iter().cloned().collect();
     // Evidence must point at an instruction that is actually unsupported on an
     // affected target, not merely the first feature-carrying instruction.
-    let Some(sample) = scan
+    let sample = scan
         .samples
         .iter()
-        .find(|sample| {
-            sample
-                .features
-                .iter()
-                .any(|feature| missing_set.contains(feature))
-        })
-        .or(scan.samples.first())
-    else {
+        .find(|sample| !sample.startup && sample.features.iter().any(|f| missing_set.contains(f)))
+        .or(scan
+            .samples
+            .iter()
+            .find(|s| s.features.iter().any(|f| missing_set.contains(f))))
+        .or(scan.samples.first());
+    let Some(sample) = sample else {
         return;
     };
     let location = Location {
         file_offset: Some(sample.file_offset),
         virtual_address: Some(sample.virtual_address),
         section: Some(sample.section.clone()),
-        symbol_or_function: None,
+        symbol_or_function: sample.function.clone(),
     };
     push_finding_at(
         findings,
@@ -571,7 +687,7 @@ fn evaluate_observed_isa(
             effective_unguarded_level: scan.observed_level.clone(),
         })),
         Some(location),
-        affected,
+        affected_unguarded,
     );
 }
 

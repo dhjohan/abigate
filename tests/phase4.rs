@@ -1,0 +1,173 @@
+use std::process::Command;
+
+fn abigate() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_abigate"))
+}
+
+fn fixture(name: &str) -> String {
+    format!("{}/fixtures/phase4/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn check(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = abigate().args(args).output().expect("run abigate");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn check_json(args: &[&str]) -> (Option<i32>, serde_json::Value, String) {
+    let mut args = args.to_vec();
+    args.push("--format");
+    args.push("json");
+    let (code, stdout, stderr) = check(&args);
+    let report = serde_json::from_str(&stdout).expect("stdout is JSON");
+    (code, report, stderr)
+}
+
+fn finding_classes(report: &serde_json::Value) -> Vec<&str> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["class"].as_str().unwrap())
+        .collect()
+}
+
+fn find_finding<'a>(report: &'a serde_json::Value, class: &str) -> Option<&'a serde_json::Value> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == class)
+}
+
+#[test]
+fn avx2_in_entry_function_is_startup_violation() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("startup_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    assert!(finding_classes(&report).contains(&"STARTUP_ISA_UNSUPPORTED"));
+    assert!(!finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    let finding = find_finding(&report, "STARTUP_ISA_UNSUPPORTED").unwrap();
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("startup-reachable"),
+        "evidence: {evidence}"
+    );
+    assert!(
+        evidence.contains("incompatible with target"),
+        "evidence: {evidence}"
+    );
+    assert!(evidence.contains("avx2"), "evidence: {evidence}");
+    assert_eq!(finding["location"]["symbol_or_function"], "_start");
+    assert_eq!(finding["location"]["virtual_address"], 0x400005);
+    assert_eq!(report["coverage"]["functions_recovered"], 1);
+}
+
+#[test]
+fn avx2_in_normal_function_is_unguarded_not_startup() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("nonstartup_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2,cpu:x86-64-v3",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    assert!(!finding_classes(&report).contains(&"STARTUP_ISA_UNSUPPORTED"));
+    let finding = find_finding(&report, "UNGUARDED_ISA").unwrap();
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("may fault if executed"),
+        "evidence: {evidence}"
+    );
+    assert_eq!(finding["location"]["symbol_or_function"], "helper");
+    assert_eq!(report["coverage"]["functions_recovered"], 2);
+    let targets = report["targets"].as_array().unwrap();
+    let v3 = targets
+        .iter()
+        .find(|t| t["target"] == "cpu:x86-64-v3")
+        .unwrap();
+    assert_eq!(v3["verdict"], "PASS");
+}
+
+#[test]
+fn init_array_constructor_is_startup_reachable() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("init_array_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    let finding = find_finding(&report, "STARTUP_ISA_UNSUPPORTED").unwrap();
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(evidence.contains(".init_array"), "evidence: {evidence}");
+    assert_eq!(finding["location"]["symbol_or_function"], "ctor");
+}
+
+#[test]
+fn stripped_fde_only_recovers_synthetic_names() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("stripped_fde_only.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["coverage"]["functions_recovered"], 2);
+    let finding = find_finding(&report, "UNGUARDED_ISA").unwrap();
+    assert_eq!(finding["location"]["symbol_or_function"], "fcn_0x400010");
+}
+
+#[test]
+fn no_eh_frame_and_no_symtab_reports_analysis_limit_when_unsupported_found() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("no_eh_frame.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    // Violation dominates: FAIL, but the unknown coverage is still reported.
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    assert!(finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
+    assert!(!finding_classes(&report).contains(&"STARTUP_ISA_UNSUPPORTED"));
+}
+
+#[test]
+fn malformed_eh_frame_is_controlled_error() {
+    let (code, _stdout, stderr) = check(&[
+        "check",
+        &fixture("malformed_eh_frame.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("malformed ELF"), "stderr was: {stderr}");
+}
+
+#[test]
+fn phase4_output_is_deterministic() {
+    let args = [
+        "check",
+        &fixture("nonstartup_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2,cpu:x86-64-v3",
+        "--format",
+        "json",
+    ];
+    let (code_a, stdout_a, stderr_a) = check(&args);
+    let (code_b, stdout_b, stderr_b) = check(&args);
+    assert_eq!(code_a, code_b);
+    assert_eq!(stdout_a, stdout_b);
+    assert_eq!(stderr_a, stderr_b);
+}

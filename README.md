@@ -11,7 +11,7 @@ Modern CI runners usually have new CPUs and new system libraries. Compilers can 
 
 abigate inspects build outputs **without executing them** and produces a deterministic, evidence-backed verdict per target.
 
-> **Status:** alpha. Phases 2–3 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, and instruction-level observed CPU requirements. Dispatch-guard analysis, archives, wheels, Node addons, and container images are planned but not implemented yet.
+> **Status:** alpha. Phases 2–4 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, instruction-level observed CPU requirements, and `.eh_frame` function recovery with startup-path classification. Dispatch-guard analysis, archives, wheels, Node addons, and container images are planned but not implemented yet.
 
 ## What it does today
 
@@ -26,12 +26,13 @@ abigate inspects build outputs **without executing them** and produces a determi
 - Checks glibc vs musl loader compatibility and enforces `--require-static` policies.
 - Checks declared `GNU_PROPERTY_X86_ISA_1_NEEDED` CPU requirements.
 - Scans executable sections with a pure-Rust decoder (`iced-x86`) and reports **observed** CPU requirements as `UNGUARDED_ISA` findings with instruction-level evidence ("may fault if executed").
+- Recovers function boundaries from `.eh_frame` (symtab fallback) and flags unsupported instructions on startup paths as `STARTUP_ISA_UNSUPPORTED`.
 - Produces per-target `PASS` / `FAIL` / `INCOMPLETE` verdicts with root causes.
 - Emits deterministic human or JSON output.
 
 ## What it does not do yet
 
-- `.eh_frame` function recovery or CFG/dispatch analysis (guarded-dispatch paths may still be flagged).
+- CFG/dispatch-aware guard analysis (guarded-dispatch paths may still be flagged).
 - tar/zip/wheel/Node package/Docker/OCI inputs.
 - Bundled `$ORIGIN` dependency resolution.
 - `.abigate.toml` waivers.
@@ -143,7 +144,7 @@ Fixtures:
 ## Roadmap
 
 - **Phase 3:** x86-64 instruction scanning and observed CPU requirements — **done**.
-- **Phase 4:** stripped function recovery and startup-code classification.
+- **Phase 4:** stripped function recovery (`​.eh_frame`) and startup-code classification — **done**.
 - **Phase 5:** dispatch-aware CFG and conservative guard recognition.
 - **Phase 6:** streaming archives and local dependency resolution.
 - **Phase 7:** Python wheels and Node native packages.
