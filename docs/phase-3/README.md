@@ -13,8 +13,10 @@ Supported:
   the curated table in `src/cpu.rs`;
 - observed feature set + derived observed level (lowest x86-64-vN whose feature
   set contains the observed features);
-- `UNGUARDED_ISA` violations with instruction-level evidence (address, section,
-  code, features) for targets whose CPU baseline lacks observed features;
+- `UNGUARDED_ISA` violations with instruction-level evidence (virtual address,
+  file offset, section, code, features; the example is an instruction actually
+  missing on an affected target) for targets whose CPU baseline lacks observed
+  features;
 - declared (`GNU_PROPERTY_X86_ISA_1_NEEDED`) and observed requirements reported
   separately in `requirement.cpu`; both can fail a target;
 - unmapped CPUID features preserved raw and reported as `ANALYSIS_LIMIT`;
@@ -92,7 +94,7 @@ abigate check fixtures/phase3/mixed_junk.elf --target cpu:x86-64-v1
 Verified locally with Rust on 2026-11-30:
 
 - `cargo fmt -- --check` passes.
-- `cargo test` passes: 23 library tests, 10 generic CLI tests, 14 Phase 2 tests,
+- `cargo test` passes: 24 library tests, 10 generic CLI tests, 15 Phase 2 tests,
   9 Phase 3 integration tests (including the RDTSCP unmapped-feature test and
   the evidence-example selection regression test).
 - Linux-target dependency audit adds only `iced-x86 1.22.0` and `lazy_static`;

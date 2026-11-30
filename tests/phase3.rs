@@ -85,7 +85,8 @@ fn avx2_text_fails_v2_with_evidence_and_passes_v3() {
     assert!(evidence.contains("avx2"), "evidence: {evidence}");
     assert!(evidence.contains(".text"), "evidence: {evidence}");
     assert_eq!(finding["location"]["section"], ".text");
-    assert!(finding["location"]["virtual_address"].is_number());
+    assert_eq!(finding["location"]["virtual_address"], 0x400005);
+    assert_eq!(finding["location"]["file_offset"], 64 + 5);
     assert_eq!(finding["requirement"]["kind"], "cpu");
     assert_eq!(finding["requirement"]["observed_level"], "x86-64-v3");
     assert_eq!(
@@ -230,6 +231,8 @@ fn evidence_points_at_the_unsupported_instruction_not_the_first_mapped_one() {
     );
     // AVX2 starts at 0x400000 + 5 (baseline) + 3 (movaps).
     assert_eq!(finding["location"]["virtual_address"], 0x400008);
+    // .text starts at file offset 64 (right after the ELF header).
+    assert_eq!(finding["location"]["file_offset"], 64 + 8);
 }
 
 #[test]
