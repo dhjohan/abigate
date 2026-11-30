@@ -156,6 +156,53 @@ fn malformed_eh_frame_is_controlled_error() {
 }
 
 #[test]
+fn startup_evidence_survives_many_nonstartup_samples() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("many_sse_then_startup_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    let finding = find_finding(&report, "STARTUP_ISA_UNSUPPORTED").unwrap();
+    assert_eq!(finding["location"]["symbol_or_function"], "_start");
+    let evidence = finding["evidence"].as_str().unwrap().to_lowercase();
+    assert!(evidence.contains("vpbroadcastd"), "evidence: {evidence}");
+    assert!(!evidence.contains("movaps"), "evidence: {evidence}");
+}
+
+#[test]
+fn empty_eh_frame_with_zero_fdes_counts_as_unavailable() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("empty_eh_frame.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
+    assert!(!finding_classes(&report).contains(&"STARTUP_ISA_UNSUPPORTED"));
+}
+
+#[test]
+fn init_array_partial_bytes_are_noted() {
+    let (_code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("init_array_partial.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    let notes = report["coverage"]["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("partial bytes")),
+        "notes: {notes:?}"
+    );
+}
+
+#[test]
 fn phase4_output_is_deterministic() {
     let args = [
         "check",

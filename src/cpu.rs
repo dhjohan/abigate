@@ -224,4 +224,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn feature_sets_match_embedded_dataset() {
+        let dataset = crate::targets::Dataset::embedded().unwrap();
+        for level in X86_64_LEVELS {
+            let baseline = dataset
+                .find_cpu("x86_64", level)
+                .unwrap_or_else(|| panic!("dataset is missing {level}"));
+            assert_eq!(
+                x86_64_feature_set(level),
+                baseline.features,
+                "{level} drifted from the embedded dataset"
+            );
+        }
+    }
 }
