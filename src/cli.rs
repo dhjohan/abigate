@@ -53,6 +53,10 @@ struct CheckArgs {
     /// Allow INCOMPLETE analysis to exit 0 instead of 2.
     #[arg(long = "allow-incomplete")]
     allow_incomplete: bool,
+
+    /// Fail artifacts that are dynamically linked (PT_INTERP or DT_NEEDED).
+    #[arg(long = "require-static")]
+    require_static: bool,
 }
 
 pub fn run() -> i32 {
@@ -120,12 +124,20 @@ fn run_check(args: CheckArgs) -> Result<i32> {
         analyzed.push(artifact);
     }
 
-    let evaluation = evaluate::evaluate(dataset, &profiles, &analyzed);
+    let evaluation = evaluate::evaluate(
+        dataset,
+        &profiles,
+        &analyzed,
+        evaluate::Policy {
+            require_static: args.require_static,
+        },
+    );
     let report = Report::new(
         dataset.dataset_version.clone(),
         PolicyEcho {
             path: None,
             allow_incomplete: args.allow_incomplete,
+            require_static: args.require_static,
         },
         evaluation.targets,
         artifacts,

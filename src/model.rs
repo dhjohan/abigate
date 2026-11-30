@@ -156,6 +156,7 @@ pub struct PolicyEcho {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub allow_incomplete: bool,
+    pub require_static: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +294,7 @@ mod tests {
             PolicyEcho {
                 path: None,
                 allow_incomplete: false,
+                require_static: false,
             },
             vec![TargetVerdict {
                 target: "b".into(),
@@ -338,6 +340,7 @@ mod tests {
             PolicyEcho {
                 path: None,
                 allow_incomplete: false,
+                require_static: false,
             },
             vec![TargetVerdict {
                 target: "rhel8-x86_64".into(),
