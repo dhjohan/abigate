@@ -41,6 +41,14 @@ pub fn normalize_version(raw: &str) -> NormalizedVersion {
     }
     for prefix in ["GLIBC_", "GLIBCXX_", "CXXABI_"] {
         if let Some(rest) = raw.strip_prefix(prefix) {
+            if rest.is_empty() {
+                return NormalizedVersion {
+                    raw: raw.clone(),
+                    kind: VersionKind::Unsupported,
+                    namespace: Some(raw.trim_end_matches('_').to_string()),
+                    version: None,
+                };
+            }
             let namespace = prefix.trim_end_matches('_').to_string();
             let version = rest.to_string();
             return NormalizedVersion {
@@ -148,6 +156,7 @@ pub struct InstructionScan {
     pub eh_frame_truncated: bool,
     pub duplicate_functions: u32,
     pub uncovered_executable_bytes: u64,
+    pub init_array_partial: bool,
 }
 
 fn input_error(context: &str, error: impl std::fmt::Display) -> AppError {
@@ -364,7 +373,8 @@ fn scan_slice(
                 scan.unmapped_features.push(feature.clone());
             }
         }
-        if scan.samples.len() < max_samples && !mapped.is_empty() {
+        let class_samples = scan.samples.iter().filter(|s| s.startup == startup).count();
+        if class_samples < max_samples && !mapped.is_empty() {
             scan.samples.push(InstructionSample {
                 virtual_address: instruction.ip(),
                 file_offset: base_file_offset + pos as u64,
@@ -433,6 +443,7 @@ fn scan_executable_regions(
 ) -> Result<InstructionScan> {
     let endian = file.endian();
     let mut scan = InstructionScan::default();
+    let mut init_array_partial = false;
 
     let mut exec_sections: Vec<ExecSection> = Vec::new();
     let mut eh_frame_data: Option<Vec<u8>> = None;
@@ -453,6 +464,7 @@ fn scan_executable_regions(
             scan.has_symtab = true;
         }
         if sh_type == elf::SHT_INIT_ARRAY {
+            init_array_partial = data.len() % 8 != 0;
             for chunk in data.chunks_exact(8) {
                 let bytes: [u8; 8] = chunk.try_into().map_err(|e| input_error("init_array", e))?;
                 init_array.push(u64::from_le_bytes(bytes));
@@ -474,11 +486,10 @@ fn scan_executable_regions(
             });
         }
     }
-    scan.has_eh_frame = eh_frame_data.is_some();
 
     let mut func_symbols: BTreeMap<u64, String> = BTreeMap::new();
     let mut func_symbol_ranges: Vec<(u64, u64)> = Vec::new();
-    let mut symbol_func_count = 0u32;
+    let mut seen_symbols: BTreeSet<(u64, String)> = BTreeSet::new();
     for symbol in file.symbols().chain(file.dynamic_symbols()) {
         let elf_symbol = symbol.elf_symbol();
         let value = elf_symbol.st_value.get(endian);
@@ -486,14 +497,16 @@ fn scan_executable_regions(
             continue;
         }
         let Ok(name) = symbol.name() else { continue };
-        symbol_func_count += 1;
+        if !seen_symbols.insert((value, name.to_string())) {
+            continue;
+        }
         func_symbol_ranges.push((value, value.saturating_add(elf_symbol.st_size.get(endian))));
         func_symbols
             .entry(value)
             .or_insert_with(|| name.to_string());
     }
     if scan.has_symtab {
-        scan.functions_total_estimate = Some(symbol_func_count);
+        scan.functions_total_estimate = Some(seen_symbols.len() as u32);
     }
 
     let entry_raw = file.elf_header().e_entry.get(endian);
@@ -601,6 +614,8 @@ fn scan_executable_regions(
         }
     }
     scan.startup_ranges = startup_ranges.clone();
+    scan.has_eh_frame = !scan.functions.is_empty();
+    scan.init_array_partial = init_array_partial;
     scan.functions = functions.clone();
 
     exec_sections.sort_by_key(|s| s.addr);
@@ -713,6 +728,14 @@ mod tests {
         let gcc = normalize_version("GCC_3.0");
         assert_eq!(gcc.kind, VersionKind::Unsupported);
         assert_eq!(gcc.raw, "GCC_3.0");
+    }
+
+    #[test]
+    fn empty_version_suffix_is_unsupported() {
+        let empty = normalize_version("GLIBC_");
+        assert_eq!(empty.kind, VersionKind::Unsupported);
+        assert_eq!(empty.version, None);
+        assert_eq!(empty.raw, "GLIBC_");
     }
 
     #[test]

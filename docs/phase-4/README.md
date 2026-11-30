@@ -70,8 +70,9 @@ abigate check fixtures/phase4/malformed_eh_frame.elf --target cpu:x86-64-v1
 Verified locally on 2026-11-30:
 
 - `cargo fmt -- --check` passes.
-- `cargo test` passes: 26 library tests, 10 generic CLI tests, 15 Phase 2 tests,
-  9 Phase 3 tests, 7 Phase 4 integration tests.
+- `cargo test` passes: 28 library tests, 10 generic CLI tests, 15 Phase 2 tests,
+  9 Phase 3 tests, 10 Phase 4 integration tests (including per-class evidence
+  sample pools, zero-FDE handling, and the dataset feature-set equality test).
 - Linux-target dependency audit adds only `gimli 0.34` (+`stable_deref_trait`,
   `fallible-iterator`); no `cc`, `zstd-sys`, `libc`, or `capstone` pattern.
 - JSON output is byte-stable across repeated runs.

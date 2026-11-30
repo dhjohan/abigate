@@ -196,6 +196,11 @@ pub fn evaluate(
                     scan.duplicate_functions
                 ));
             }
+            if scan.init_array_partial {
+                coverage.notes.push(format!(
+                    "{path}: .init_array has trailing partial bytes (size not a multiple of 8)"
+                ));
+            }
             if scan.uncovered_executable_bytes > 0 {
                 coverage.notes.push(format!(
                     "{path}: {} executable byte(s) outside recovered functions (linear-swept)",
@@ -578,48 +583,53 @@ fn evaluate_observed_isa(
             let sample = scan
                 .samples
                 .iter()
-                .find(|s| s.startup && s.features.iter().any(|f| missing_set.contains(f)))
-                .or(scan.samples.iter().find(|s| s.startup))
-                .or(scan.samples.first());
-            if let Some(sample) = sample {
-                let reason = sample
-                    .startup_reason
-                    .clone()
-                    .unwrap_or_else(|| "startup path".to_string());
-                let function_note = sample
-                    .function
-                    .clone()
-                    .map(|f| format!(" in {f}"))
-                    .unwrap_or_default();
-                push_finding_at(
-                    findings,
-                    path,
-                    FindingClass::StartupIsaUnsupported,
-                    Severity::Violation,
-                    format!(
-                        "startup-reachable instruction {} at {:#x} in {}{} ({reason}) requires [{}] which the target lacks — incompatible with target on startup path (missing: {})",
-                        sample.code,
-                        sample.virtual_address,
-                        sample.section,
-                        function_note,
+                .find(|s| s.startup && s.features.iter().any(|f| missing_set.contains(f)));
+            let (example, features_used, location) = match sample {
+                Some(sample) => {
+                    let reason = sample
+                        .startup_reason
+                        .clone()
+                        .unwrap_or_else(|| "startup path".to_string());
+                    let function_note = sample
+                        .function
+                        .clone()
+                        .map(|f| format!(" in {f}"))
+                        .unwrap_or_default();
+                    (
+                        format!(
+                            "instruction {} at {:#x} in {}{} ({reason})",
+                            sample.code, sample.virtual_address, sample.section, function_note
+                        ),
                         sample.features.join(", "),
-                        missing_set.iter().cloned().collect::<Vec<_>>().join(", ")
-                    ),
-                    Some(Requirement::Cpu(CpuRequirement {
-                        features: scan.observed_features.clone(),
-                        declared_level: elf.declared_isa_level.clone(),
-                        observed_level: scan.observed_level.clone(),
-                        effective_unguarded_level: scan.observed_level.clone(),
-                    })),
-                    Some(Location {
-                        file_offset: Some(sample.file_offset),
-                        virtual_address: Some(sample.virtual_address),
-                        section: Some(sample.section.clone()),
-                        symbol_or_function: sample.function.clone(),
-                    }),
-                    affected_startup,
-                );
-            }
+                        Some(Location {
+                            file_offset: Some(sample.file_offset),
+                            virtual_address: Some(sample.virtual_address),
+                            section: Some(sample.section.clone()),
+                            symbol_or_function: sample.function.clone(),
+                        }),
+                    )
+                }
+                None => ("startup-reachable code".to_string(), String::new(), None),
+            };
+            push_finding_at(
+                findings,
+                path,
+                FindingClass::StartupIsaUnsupported,
+                Severity::Violation,
+                format!(
+                    "startup-reachable {example} requires [{}] which the target lacks — incompatible with target on startup path (missing: {})",
+                    features_used,
+                    missing_set.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                Some(Requirement::Cpu(CpuRequirement {
+                    features: scan.observed_features.clone(),
+                    declared_level: elf.declared_isa_level.clone(),
+                    observed_level: scan.observed_level.clone(),
+                    effective_unguarded_level: scan.observed_level.clone(),
+                })),
+                location,
+                affected_startup,
+            );
         }
     }
 
@@ -651,20 +661,22 @@ fn evaluate_observed_isa(
     let sample = scan
         .samples
         .iter()
-        .find(|sample| !sample.startup && sample.features.iter().any(|f| missing_set.contains(f)))
-        .or(scan
-            .samples
-            .iter()
-            .find(|s| s.features.iter().any(|f| missing_set.contains(f))))
-        .or(scan.samples.first());
-    let Some(sample) = sample else {
-        return;
-    };
-    let location = Location {
-        file_offset: Some(sample.file_offset),
-        virtual_address: Some(sample.virtual_address),
-        section: Some(sample.section.clone()),
-        symbol_or_function: sample.function.clone(),
+        .find(|sample| !sample.startup && sample.features.iter().any(|f| missing_set.contains(f)));
+    let (example, features_used, location) = match sample {
+        Some(sample) => (
+            format!(
+                "{} at {:#x} in {}",
+                sample.code, sample.virtual_address, sample.section
+            ),
+            sample.features.join(", "),
+            Some(Location {
+                file_offset: Some(sample.file_offset),
+                virtual_address: Some(sample.virtual_address),
+                section: Some(sample.section.clone()),
+                symbol_or_function: sample.function.clone(),
+            }),
+        ),
+        None => ("observed instructions".to_string(), String::new(), None),
     };
     push_finding_at(
         findings,
@@ -672,13 +684,11 @@ fn evaluate_observed_isa(
         FindingClass::UnguardedIsa,
         Severity::Violation,
         format!(
-            "observed instructions need CPU features beyond the target baseline (observed level {}; missing on some affected targets: {}); e.g. {} at {:#x} in {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
+            "observed instructions need CPU features beyond the target baseline (observed level {}; missing on some affected targets: {}); e.g. {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
             scan.observed_level.as_deref().unwrap_or("unknown"),
             missing.join(", "),
-            sample.code,
-            sample.virtual_address,
-            sample.section,
-            sample.features.join(", ")
+            example,
+            features_used
         ),
         Some(Requirement::Cpu(CpuRequirement {
             features: scan.observed_features.clone(),
@@ -686,7 +696,7 @@ fn evaluate_observed_isa(
             observed_level: scan.observed_level.clone(),
             effective_unguarded_level: scan.observed_level.clone(),
         })),
-        Some(location),
+        location,
         affected_unguarded,
     );
 }

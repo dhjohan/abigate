@@ -12,6 +12,11 @@ Synthetic, never executed. Each fixture has one or two named functions in
 - no_eh_frame.elf:     AVX2 but no .eh_frame and no symtab -> UNGUARDED_ISA plus
                        ANALYSIS_LIMIT (function recovery unavailable)
 - malformed_eh_frame.elf: corrupt .eh_frame -> controlled input error, no panic
+- many_sse_then_startup_avx2.elf: >8 SSE samples in a helper, AVX2 in _start;
+                       startup evidence must still cite _start, not the helper
+- empty_eh_frame.elf:  .eh_frame with a CIE but zero FDEs, no symtab, AVX2;
+                       counts as recovery-unavailable (ANALYSIS_LIMIT)
+- init_array_partial.elf: .init_array with trailing partial bytes -> coverage note
 """
 
 from pathlib import Path
@@ -26,6 +31,7 @@ FUNC_ALIGN = 16
 
 BASELINE = bytes([0x55, 0x48, 0x89, 0xE5, 0xC3])        # push rbp; mov rbp,rsp; ret
 AVX2 = bytes([0xC4, 0xE2, 0x7D, 0x58, 0xC0])            # vpbroadcastd ymm0, xmm0
+MOVAPS = bytes([0x0F, 0x28, 0xC1])                       # movaps xmm0, xmm1 (SSE)
 
 
 def align_up(value: int, alignment: int) -> int:
@@ -79,6 +85,7 @@ def build_elf(
     *,
     entry: int | None = None,
     init_array: list[int] | None = None,
+    init_array_trailing: bytes = b"",
     with_symtab: bool = True,
     eh_frame: bool = True,
     eh_frame_override: bytes | None = None,
@@ -122,7 +129,7 @@ def build_elf(
     if eh_frame or eh_frame_override is not None:
         cursor = align_up(cursor + len(eh_frame_data), 8)
     init_array_off = cursor
-    init_array_data = b"".join(struct.pack("<Q", a) for a in init_array)
+    init_array_data = b"".join(struct.pack("<Q", a) for a in init_array) + init_array_trailing
     if init_array:
         cursor = align_up(cursor + len(init_array_data), 8)
     symtab_off = cursor
@@ -221,6 +228,23 @@ FIXTURES = {
         with_symtab=False,
         eh_frame=False,
         eh_frame_override=b"\xff\xff\xff\xffgarbage",
+    ),
+    "many_sse_then_startup_avx2.elf": build_elf(
+        [("helper", MOVAPS * 10 + b"\xC3"), ("_start", START + AVX2 + b"\xC3")],
+        entry=addr_of(2),
+    ),
+    "empty_eh_frame.elf": build_elf(
+        [("_start", START + AVX2 + b"\xC3")],
+        entry=addr_of(0),
+        with_symtab=False,
+        eh_frame=False,
+        eh_frame_override=build_eh_frame([]),
+    ),
+    "init_array_partial.elf": build_elf(
+        [("_start", START)],
+        entry=addr_of(0),
+        init_array=[addr_of(0)],
+        init_array_trailing=b"\x00\x00\x00",
     ),
 }
 
