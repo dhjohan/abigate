@@ -156,6 +156,8 @@ pub struct PolicyEcho {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub allow_incomplete: bool,
+    // Additive in the Phase 2 follow-up; default so older reports still parse.
+    #[serde(default)]
     pub require_static: bool,
 }
 

@@ -286,6 +286,23 @@ fn without_require_static_dynamic_binary_keeps_normal_verdicts() {
 }
 
 #[test]
+fn rpath_note_only_when_rpath_or_runpath_present() {
+    let (_code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("static_no_interp.elf"),
+        "--target",
+        "rhel8",
+    ]);
+    let notes = report["coverage"]["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .all(|n| !n.as_str().unwrap().contains("RPATH/RUNPATH recorded")),
+        "unexpected RPATH note in {notes:?}"
+    );
+}
+
+#[test]
 fn malformed_elf_is_input_error_even_when_incomplete_allowed() {
     let (code, _stdout, stderr) = check(&["check", &fixture("truncated.elf"), "--target", "rhel8"]);
     assert_eq!(code, Some(2));

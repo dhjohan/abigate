@@ -545,7 +545,7 @@ fn evaluate_observed_isa(
         return;
     };
     let location = Location {
-        file_offset: None,
+        file_offset: Some(sample.file_offset),
         virtual_address: Some(sample.virtual_address),
         section: Some(sample.section.clone()),
         symbol_or_function: None,
@@ -556,7 +556,7 @@ fn evaluate_observed_isa(
         FindingClass::UnguardedIsa,
         Severity::Violation,
         format!(
-            "observed instructions need CPU features beyond the target baseline (observed level {}; missing here: {}); e.g. {} at {:#x} in {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
+            "observed instructions need CPU features beyond the target baseline (observed level {}; missing on some affected targets: {}); e.g. {} at {:#x} in {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
             scan.observed_level.as_deref().unwrap_or("unknown"),
             missing.join(", "),
             sample.code,

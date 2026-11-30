@@ -94,6 +94,7 @@ pub struct ElfFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstructionSample {
     pub virtual_address: u64,
+    pub file_offset: u64,
     pub section: String,
     pub code: String,
     pub features: Vec<String>,
@@ -279,6 +280,7 @@ pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
 fn scan_slice(
     data: &[u8],
     base_ip: u64,
+    base_file_offset: u64,
     section_name: &str,
     scan: &mut InstructionScan,
     max_bytes: u64,
@@ -317,6 +319,7 @@ fn scan_slice(
         if scan.samples.len() < max_samples && !mapped.is_empty() {
             scan.samples.push(InstructionSample {
                 virtual_address: instruction.ip(),
+                file_offset: base_file_offset + pos as u64,
                 section: section_name.to_string(),
                 code: format!("{:?}", instruction.code()),
                 features: mapped.iter().cloned().collect(),
@@ -352,9 +355,11 @@ fn scan_executable_regions(
         if data.is_empty() {
             continue;
         }
+        let base_file_offset = section.file_range().map(|range| range.0).unwrap_or(0);
         scan_slice(
             data,
             section.address(),
+            base_file_offset,
             name,
             &mut scan,
             max_bytes,
@@ -414,7 +419,7 @@ mod tests {
 
     fn scan_bytes(data: &[u8]) -> InstructionScan {
         let mut scan = InstructionScan::default();
-        scan_slice(data, 0x1000, ".text", &mut scan, u64::MAX, u64::MAX, 8);
+        scan_slice(data, 0x1000, 0, ".text", &mut scan, u64::MAX, u64::MAX, 8);
         scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
         scan
     }
@@ -450,8 +455,29 @@ mod tests {
     #[test]
     fn scan_respects_instruction_cap() {
         let mut scan = InstructionScan::default();
-        scan_slice(&[0x90; 16], 0x1000, ".text", &mut scan, u64::MAX, 4, 8);
+        scan_slice(&[0x90; 16], 0x1000, 0, ".text", &mut scan, u64::MAX, 4, 8);
         assert!(scan.truncated);
         assert_eq!(scan.instruction_count, 4);
+    }
+
+    #[test]
+    fn scan_records_file_offset_of_samples() {
+        // vpbroadcastd ymm0, xmm0 at file offset 0x40 within the slice
+        let mut scan = InstructionScan::default();
+        let mut data = vec![0x90; 0x40];
+        data.extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x58, 0xC0]);
+        scan_slice(
+            &data,
+            0x1000,
+            0x1000,
+            ".text",
+            &mut scan,
+            u64::MAX,
+            u64::MAX,
+            8,
+        );
+        assert_eq!(scan.samples.len(), 1);
+        assert_eq!(scan.samples[0].file_offset, 0x1000 + 0x40);
+        assert_eq!(scan.samples[0].virtual_address, 0x1000 + 0x40);
     }
 }
