@@ -518,8 +518,7 @@ fn evaluate_observed_isa(
     if affected.is_empty() {
         return;
     }
-    let sample = &scan.samples[0];
-    let missing: Vec<String> = affected
+    let missing_set: BTreeSet<String> = affected
         .iter()
         .filter_map(|id| profiles.iter().find(|p| &p.id == id))
         .flat_map(|profile| {
@@ -528,9 +527,23 @@ fn evaluate_observed_isa(
                 .cloned()
                 .collect::<Vec<_>>()
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
+    let missing: Vec<String> = missing_set.iter().cloned().collect();
+    // Evidence must point at an instruction that is actually unsupported on an
+    // affected target, not merely the first feature-carrying instruction.
+    let Some(sample) = scan
+        .samples
+        .iter()
+        .find(|sample| {
+            sample
+                .features
+                .iter()
+                .any(|feature| missing_set.contains(feature))
+        })
+        .or(scan.samples.first())
+    else {
+        return;
+    };
     let location = Location {
         file_offset: None,
         virtual_address: Some(sample.virtual_address),

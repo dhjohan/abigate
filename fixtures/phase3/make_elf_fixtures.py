@@ -10,6 +10,9 @@ scanning has exact expectations:
 - avx512_text.elf: contains vmovdqu64 zmm0, zmm1 (AVX512F)
 - mixed_junk.elf:  valid code plus undecodable bytes (FF FF)
 - rodata_avx2.elf: AVX2 bytes only in non-executable .rodata (must be ignored)
+- rdtscp_text.elf: contains rdtscp (unmapped feature -> ANALYSIS_LIMIT)
+- sse_then_avx2.elf: movaps (SSE) before vpbroadcastd (AVX2); evidence must
+  point at the AVX2 instruction, not the baseline SSE one
 """
 
 from pathlib import Path
@@ -23,6 +26,8 @@ BASELINE = bytes([0x55, 0x48, 0x89, 0xE5, 0xC3])        # push rbp; mov rbp,rsp;
 AVX2 = bytes([0xC4, 0xE2, 0x7D, 0x58, 0xC0])            # vpbroadcastd ymm0, xmm0
 AVX512 = bytes([0x62, 0xF1, 0xFD, 0x48, 0x6F, 0xC1])    # vmovdqu64 zmm0, zmm1
 JUNK = bytes([0xFF, 0xFF])                               # undecodable
+RDTSCP = bytes([0x0F, 0x01, 0xF9])                       # rdtscp
+MOVAPS = bytes([0x0F, 0x28, 0xC1])                       # movaps xmm0, xmm1 (SSE)
 
 BASE_ADDR = 0x400000
 
@@ -79,6 +84,8 @@ FIXTURES = {
     "avx512_text.elf": build_elf(BASELINE + AVX512 + b"\xC3"),
     "mixed_junk.elf": build_elf(BASELINE + JUNK + b"\xC3"),
     "rodata_avx2.elf": build_elf(BASELINE, rodata=AVX2),
+    "rdtscp_text.elf": build_elf(BASELINE + RDTSCP + b"\xC3"),
+    "sse_then_avx2.elf": build_elf(BASELINE + MOVAPS + AVX2 + b"\xC3"),
 }
 
 

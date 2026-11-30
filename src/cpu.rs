@@ -84,7 +84,6 @@ const BASELINE_IGNORED: &[CpuidFeature] = &[
     CpuidFeature::CLFSH,
     CpuidFeature::MULTIBYTENOP,
     CpuidFeature::PAUSE,
-    CpuidFeature::RDTSCP,
 ];
 
 /// Map one iced-x86 CPUID feature into the dataset feature vocabulary.
@@ -167,6 +166,18 @@ mod tests {
         map_cpuid_features(&[CpuidFeature::AMX_TILE], &mut mapped, &mut unmapped);
         assert!(mapped.is_empty());
         assert_eq!(unmapped, vec!["amx_tile".to_string()]);
+    }
+
+    #[test]
+    fn rdtscp_is_not_treated_as_baseline() {
+        // RDTSCP is CPUID.80000001H:EDX.RDTSCP[bit 27], not universal on x86-64
+        // (pre-Nehalem Intel, older AMD). It must surface as unmapped, never be
+        // silently ignored.
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(&[CpuidFeature::RDTSCP], &mut mapped, &mut unmapped);
+        assert!(mapped.is_empty());
+        assert_eq!(unmapped, vec!["rdtscp".to_string()]);
     }
 
     #[test]

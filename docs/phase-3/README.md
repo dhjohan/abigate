@@ -49,8 +49,9 @@ narrows this. Never use “certain SIGILL” here.
   sse3/sse4_1/sse4_2/ssse3; v3 +avx/avx2/bmi1/bmi2/f16c/fma/lzcnt/movbe/
   osxsave/xsave; v4 +avx512bw/cd/dq/f/vl;
 - baseline features present on every x86-64 CPU (X64, FPU, legacy INTEL*/FPU*
-  flags, CPUID, MSR, TSC, SYSCALL, SEP, CLFSH, MULTIBYTENOP, PAUSE, RDTSCP)
-  carry no requirement;
+  flags, CPUID, MSR, TSC, SYSCALL, SEP, CLFSH, MULTIBYTENOP, PAUSE)
+  carry no requirement; RDTSCP is deliberately **not** baseline (not universal
+  on older x86-64 CPUs) and is reported as unmapped;
 - anything else is preserved raw (lowercased debug name) in
   `unmapped_features` and reported as `ANALYSIS_LIMIT`, never silently dropped.
 
@@ -91,8 +92,9 @@ abigate check fixtures/phase3/mixed_junk.elf --target cpu:x86-64-v1
 Verified locally with Rust on 2026-11-30:
 
 - `cargo fmt -- --check` passes.
-- `cargo test` passes: 22 library tests, 10 generic CLI tests, 14 Phase 2 tests,
-  7 Phase 3 integration tests.
+- `cargo test` passes: 23 library tests, 10 generic CLI tests, 14 Phase 2 tests,
+  9 Phase 3 integration tests (including the RDTSCP unmapped-feature test and
+  the evidence-example selection regression test).
 - Linux-target dependency audit adds only `iced-x86 1.22.0` and `lazy_static`;
   no `cc`, `zstd-sys`, `libc`, or `capstone` pattern is present.
 - JSON output is byte-stable across repeated runs.

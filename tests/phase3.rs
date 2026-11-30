@@ -173,6 +173,66 @@ fn observed_scan_applies_to_os_targets_too() {
 }
 
 #[test]
+fn rdtscp_is_incomplete_not_silent_pass() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("rdtscp_text.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == "ANALYSIS_LIMIT")
+        .expect("ANALYSIS_LIMIT finding");
+    assert!(
+        finding["evidence"].as_str().unwrap().contains("rdtscp"),
+        "evidence: {}",
+        finding["evidence"]
+    );
+
+    let (code, _report, _stderr) = check(&[
+        "check",
+        &fixture("rdtscp_text.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+        "--allow-incomplete",
+    ]);
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn evidence_points_at_the_unsupported_instruction_not_the_first_mapped_one() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("sse_then_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == "UNGUARDED_ISA")
+        .expect("UNGUARDED_ISA finding");
+    let evidence = finding["evidence"].as_str().unwrap().to_lowercase();
+    assert!(
+        evidence.contains("vpbroadcastd"),
+        "evidence must name the AVX2 instruction: {evidence}"
+    );
+    assert!(
+        !evidence.contains("movaps"),
+        "baseline SSE instruction must not be the example: {evidence}"
+    );
+    // AVX2 starts at 0x400000 + 5 (baseline) + 3 (movaps).
+    assert_eq!(finding["location"]["virtual_address"], 0x400008);
+}
+
+#[test]
 fn phase3_output_is_deterministic() {
     let args = [
         "check",
