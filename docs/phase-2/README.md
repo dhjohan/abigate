@@ -20,9 +20,9 @@ Supported:
   `LINKAGE_POLICY_VIOLATION` on every requested target;
 - per-target `PASS`/`FAIL`/`INCOMPLETE`, JSON findings, deterministic output, exit codes.
 
-Not supported yet:
+Not supported in Phase 2 (instruction scanning landed in Phase 3, see
+`docs/phase-3/README.md`):
 
-- instruction decoding or observed CPU requirements;
 - archives, wheels, Node packages, container images;
 - bundled `$ORIGIN` dependency resolution;
 - waivers/policy files;

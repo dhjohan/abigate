@@ -1,11 +1,14 @@
 use std::collections::BTreeSet;
 
+use iced_x86::{Decoder, DecoderOptions, Instruction};
 use object::elf;
 use object::read::elf::{ElfFile64, ProgramHeader};
-use object::read::{ImportFlags, NameOrOrdinal, Object, ObjectSymbol};
-use object::{Architecture, Endianness};
+use object::read::{ImportFlags, NameOrOrdinal, Object, ObjectSection, ObjectSymbol};
+use object::{Architecture, Endianness, SectionFlags};
 
+use crate::cpu;
 use crate::error::{AppError, Result};
+use crate::input::{MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VersionKind {
@@ -82,7 +85,37 @@ pub struct ElfFacts {
     pub ifunc_symbols: Vec<String>,
     pub gnu_property_isa_needed_bits: Option<u32>,
     pub declared_isa_level: Option<String>,
+    pub instruction_scan: Option<InstructionScan>,
     pub notes: Vec<String>,
+}
+
+/// One decoded instruction kept as evidence (capped at MAX_EVIDENCE_SAMPLES,
+/// in decode order, so output is deterministic).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionSample {
+    pub virtual_address: u64,
+    pub section: String,
+    pub code: String,
+    pub features: Vec<String>,
+}
+
+/// Result of the Phase 3 linear sweep over SHF_EXECINSTR sections.
+///
+/// The sweep decodes raw bytes, so it may include non-code data (jump tables,
+/// constant pools); evaluators must word findings accordingly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstructionScan {
+    pub observed_features: BTreeSet<String>,
+    /// CPUID features outside the curated mapping, preserved raw so the
+    /// evaluator can report ANALYSIS_LIMIT instead of dropping them.
+    pub unmapped_features: Vec<String>,
+    pub observed_level: Option<String>,
+    pub executable_bytes: u64,
+    pub decoded_bytes: u64,
+    pub instruction_count: u64,
+    pub unknown_instructions: u32,
+    pub truncated: bool,
+    pub samples: Vec<InstructionSample>,
 }
 
 fn input_error(context: &str, error: impl std::fmt::Display) -> AppError {
@@ -230,38 +263,112 @@ pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
             facts.gnu_property_isa_needed_bits.unwrap()
         ));
     }
+    if facts.architecture_supported {
+        facts.instruction_scan = Some(scan_executable_regions(
+            &file,
+            MAX_DECODE_BYTES,
+            MAX_INSTRUCTIONS,
+            MAX_EVIDENCE_SAMPLES,
+        )?);
+    }
     Ok(facts)
 }
 
-pub fn feature_set_for_declared_level(level: &str) -> BTreeSet<String> {
-    // Kept in sync with data/targets/build_dataset.py; the dataset remains the
-    // authoritative source used by evaluation.
-    let v1 = ["cmov", "cx8", "fxsr", "mmx", "sse", "sse2"];
-    let v2 = [
-        "cx16", "lahf_lm", "popcnt", "sse3", "sse4_1", "sse4_2", "ssse3",
-    ];
-    let v3 = [
-        "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "lzcnt", "movbe", "osxsave", "xsave",
-    ];
-    let v4 = ["avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512vl"];
-    match level {
-        "x86-64-v1" => v1.iter().map(|s| s.to_string()).collect(),
-        "x86-64-v2" => v1.iter().chain(v2.iter()).map(|s| s.to_string()).collect(),
-        "x86-64-v3" => v1
-            .iter()
-            .chain(v2.iter())
-            .chain(v3.iter())
-            .map(|s| s.to_string())
-            .collect(),
-        "x86-64-v4" => v1
-            .iter()
-            .chain(v2.iter())
-            .chain(v3.iter())
-            .chain(v4.iter())
-            .map(|s| s.to_string())
-            .collect(),
-        _ => BTreeSet::new(),
+/// Linear-sweep decode of one executable slice. Undecodable bytes are counted
+/// and skipped one byte at a time (resync); decode caps set `truncated`.
+fn scan_slice(
+    data: &[u8],
+    base_ip: u64,
+    section_name: &str,
+    scan: &mut InstructionScan,
+    max_bytes: u64,
+    max_instructions: u64,
+    max_samples: usize,
+) {
+    scan.executable_bytes += data.len() as u64;
+    let mut pos = 0usize;
+    while pos < data.len() {
+        if scan.decoded_bytes >= max_bytes || scan.instruction_count >= max_instructions {
+            scan.truncated = true;
+            return;
+        }
+        let mut decoder =
+            Decoder::with_ip(64, &data[pos..], base_ip + pos as u64, DecoderOptions::NONE);
+        let mut instruction = Instruction::default();
+        decoder.decode_out(&mut instruction);
+        let len = instruction.len();
+        if instruction.is_invalid() || len == 0 {
+            scan.unknown_instructions += 1;
+            scan.decoded_bytes += 1;
+            pos += 1;
+            continue;
+        }
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        cpu::map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
+        for feature in &mapped {
+            scan.observed_features.insert(feature.clone());
+        }
+        for feature in &unmapped {
+            if !scan.unmapped_features.contains(feature) {
+                scan.unmapped_features.push(feature.clone());
+            }
+        }
+        if scan.samples.len() < max_samples && !mapped.is_empty() {
+            scan.samples.push(InstructionSample {
+                virtual_address: instruction.ip(),
+                section: section_name.to_string(),
+                code: format!("{:?}", instruction.code()),
+                features: mapped.iter().cloned().collect(),
+            });
+        }
+        scan.instruction_count += 1;
+        scan.decoded_bytes += len as u64;
+        pos += len;
     }
+}
+
+fn scan_executable_regions(
+    file: &ElfFile64<Endianness>,
+    max_bytes: u64,
+    max_instructions: u64,
+    max_samples: usize,
+) -> Result<InstructionScan> {
+    let mut scan = InstructionScan::default();
+    for section in file.sections() {
+        let executable = match section.flags() {
+            SectionFlags::Elf { sh_flags, .. } => sh_flags.contains(elf::SHF_EXECINSTR),
+            _ => false,
+        };
+        if !executable {
+            continue;
+        }
+        let name = section
+            .name()
+            .map_err(|error| input_error("section name", error))?;
+        let data = section
+            .data()
+            .map_err(|error| input_error("section data", error))?;
+        if data.is_empty() {
+            continue;
+        }
+        scan_slice(
+            data,
+            section.address(),
+            name,
+            &mut scan,
+            max_bytes,
+            max_instructions,
+            max_samples,
+        );
+        if scan.truncated {
+            break;
+        }
+    }
+    scan.unmapped_features.sort();
+    scan.unmapped_features.dedup();
+    scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
+    Ok(scan)
 }
 
 #[cfg(test)]
@@ -303,5 +410,48 @@ mod tests {
             declared_level_from_bits(elf::GNU_PROPERTY_X86_ISA_1_V4),
             Some("x86-64-v4")
         );
+    }
+
+    fn scan_bytes(data: &[u8]) -> InstructionScan {
+        let mut scan = InstructionScan::default();
+        scan_slice(data, 0x1000, ".text", &mut scan, u64::MAX, u64::MAX, 8);
+        scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
+        scan
+    }
+
+    #[test]
+    fn scan_detects_avx2_instruction() {
+        // vpbroadcastd ymm0, xmm0
+        let scan = scan_bytes(&[0xC4, 0xE2, 0x7D, 0x58, 0xC0]);
+        assert!(scan.observed_features.contains("avx2"));
+        assert_eq!(scan.observed_level.as_deref(), Some("x86-64-v3"));
+        assert_eq!(scan.unknown_instructions, 0);
+        assert_eq!(scan.samples.len(), 1);
+        assert!(scan.samples[0].code.to_lowercase().contains("vpbroadcastd"));
+    }
+
+    #[test]
+    fn scan_detects_avx512_instruction() {
+        // vmovdqu64 zmm0, zmm1
+        let scan = scan_bytes(&[0x62, 0xF1, 0xFD, 0x48, 0x6F, 0xC1]);
+        assert!(scan.observed_features.contains("avx512f"));
+        assert_eq!(scan.observed_level.as_deref(), Some("x86-64-v4"));
+    }
+
+    #[test]
+    fn scan_counts_undecodable_bytes_and_resyncs() {
+        // push rbp; mov rbp,rsp; <invalid FF FF>; ret
+        let scan = scan_bytes(&[0x55, 0x48, 0x89, 0xE5, 0xFF, 0xFF, 0xC3]);
+        assert!(scan.unknown_instructions >= 1);
+        assert!(scan.instruction_count >= 3);
+        assert!(!scan.truncated);
+    }
+
+    #[test]
+    fn scan_respects_instruction_cap() {
+        let mut scan = InstructionScan::default();
+        scan_slice(&[0x90; 16], 0x1000, ".text", &mut scan, u64::MAX, 4, 8);
+        assert!(scan.truncated);
+        assert_eq!(scan.instruction_count, 4);
     }
 }

@@ -11,7 +11,7 @@ Modern CI runners usually have new CPUs and new system libraries. Compilers can 
 
 abigate inspects build outputs **without executing them** and produces a deterministic, evidence-backed verdict per target.
 
-> **Status:** alpha. Phase 2 is implemented and merged. The analyzer currently supports raw x86-64 ELF ABI/linkage/declared-ISA checks. Instruction scanning, archives, wheels, Node addons, and container images are planned but not implemented yet.
+> **Status:** alpha. Phases 2–3 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, and instruction-level observed CPU requirements. Dispatch-guard analysis, archives, wheels, Node addons, and container images are planned but not implemented yet.
 
 ## What it does today
 
@@ -23,15 +23,15 @@ abigate inspects build outputs **without executing them** and produces a determi
   - `CXXABI`
   - dedicated `GLIBC_PRIVATE` violation
 - Treats unsupported version namespaces as `ANALYSIS_LIMIT`, not false failures.
-- Checks glibc vs musl loader compatibility.
+- Checks glibc vs musl loader compatibility and enforces `--require-static` policies.
 - Checks declared `GNU_PROPERTY_X86_ISA_1_NEEDED` CPU requirements.
+- Scans executable sections with a pure-Rust decoder (`iced-x86`) and reports **observed** CPU requirements as `UNGUARDED_ISA` findings with instruction-level evidence ("may fault if executed").
 - Produces per-target `PASS` / `FAIL` / `INCOMPLETE` verdicts with root causes.
 - Emits deterministic human or JSON output.
 
 ## What it does not do yet
 
-- Instruction-level observed/unguarded CPU requirement scanning.
-- `.eh_frame` function recovery or CFG/dispatch analysis.
+- `.eh_frame` function recovery or CFG/dispatch analysis (guarded-dispatch paths may still be flagged).
 - tar/zip/wheel/Node package/Docker/OCI inputs.
 - Bundled `$ORIGIN` dependency resolution.
 - `.abigate.toml` waivers.
@@ -142,7 +142,7 @@ Fixtures:
 
 ## Roadmap
 
-- **Phase 3:** x86-64 instruction scanning and observed CPU requirements.
+- **Phase 3:** x86-64 instruction scanning and observed CPU requirements — **done**.
 - **Phase 4:** stripped function recovery and startup-code classification.
 - **Phase 5:** dispatch-aware CFG and conservative guard recognition.
 - **Phase 6:** streaming archives and local dependency resolution.

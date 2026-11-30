@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use crate::analyze::AnalyzedArtifact;
 use crate::elf::{ElfFacts, VersionKind};
 use crate::model::{
-    AnalysisCoverage, CpuRequirement, Finding, FindingClass, Requirement, Severity,
+    AnalysisCoverage, CpuRequirement, Finding, FindingClass, Location, Requirement, Severity,
     SymbolRequirement, TargetVerdict, Verdict,
 };
 use crate::targets::{AbiKind, Dataset, TargetKind, TargetProfile};
@@ -60,6 +62,29 @@ fn push_finding(
     requirement: Option<Requirement>,
     targets: Vec<String>,
 ) {
+    push_finding_at(
+        findings,
+        artifact_path,
+        class,
+        severity,
+        evidence,
+        requirement,
+        None,
+        targets,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_finding_at(
+    findings: &mut Vec<Finding>,
+    artifact_path: &str,
+    class: FindingClass,
+    severity: Severity,
+    evidence: String,
+    requirement: Option<Requirement>,
+    location: Option<Location>,
+    targets: Vec<String>,
+) {
     if targets.is_empty() {
         return;
     }
@@ -70,7 +95,7 @@ fn push_finding(
         severity,
         artifact_path: artifact_path.to_string(),
         object_path: artifact_path.to_string(),
-        location: None,
+        location,
         evidence,
         requirement,
         targets,
@@ -156,11 +181,18 @@ pub fn evaluate(
             );
         }
 
+        if let Some(scan) = elf.instruction_scan.as_ref() {
+            coverage.executable_bytes += scan.executable_bytes;
+            coverage.decoded_bytes += scan.decoded_bytes;
+            coverage.unknown_instructions += scan.unknown_instructions;
+        }
+
         evaluate_declared_isa(dataset, profiles, &path, elf, &mut findings);
         evaluate_needed(profiles, &path, elf, &mut findings);
         evaluate_imports(profiles, &path, elf, &mut findings);
         evaluate_linkage(profiles, &path, elf, &mut findings);
         evaluate_static_policy(profiles, &path, elf, &mut findings, policy.require_static);
+        evaluate_observed_isa(profiles, &path, elf, &mut findings);
     }
 
     let targets = build_target_verdicts(profiles, &findings);
@@ -417,6 +449,116 @@ fn evaluate_static_policy(
         ),
         None,
         target_ids(profiles, |_| true),
+    );
+}
+
+/// Phase 3 observed-CPU evaluation. The scan is a linear sweep of executable
+/// sections, so findings are worded "may fault if executed"; dispatch-guard
+/// and startup-path analysis are later phases. No dispatch guard is recognized
+/// yet, so the effective unguarded requirement equals the observed one.
+fn evaluate_observed_isa(
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+) {
+    let Some(scan) = elf.instruction_scan.as_ref() else {
+        return;
+    };
+    let arch_targets = target_ids(profiles, |p| p.architecture == elf.architecture);
+
+    for feature in &scan.unmapped_features {
+        push_finding(
+            findings,
+            path,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            format!(
+                "instruction uses CPU feature {feature} outside the curated x86-64 mapping; requirement not evaluated (linear sweep of executable sections)"
+            ),
+            None,
+            arch_targets.clone(),
+        );
+    }
+    if scan.unknown_instructions > 0 {
+        push_finding(
+            findings,
+            path,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            format!(
+                "{} undecodable byte(s) in executable sections (linear sweep; may include non-code bytes)",
+                scan.unknown_instructions
+            ),
+            None,
+            arch_targets.clone(),
+        );
+    }
+    if scan.truncated {
+        push_finding(
+            findings,
+            path,
+            FindingClass::ResourceLimit,
+            Severity::Warning,
+            format!(
+                "instruction scan truncated at decode caps ({} decoded bytes, {} instructions)",
+                scan.decoded_bytes, scan.instruction_count
+            ),
+            None,
+            arch_targets.clone(),
+        );
+    }
+
+    if scan.observed_features.is_empty() {
+        return;
+    }
+    let affected = target_ids(profiles, |p| {
+        p.architecture == elf.architecture && !p.cpu.features.is_superset(&scan.observed_features)
+    });
+    if affected.is_empty() {
+        return;
+    }
+    let sample = &scan.samples[0];
+    let missing: Vec<String> = affected
+        .iter()
+        .filter_map(|id| profiles.iter().find(|p| &p.id == id))
+        .flat_map(|profile| {
+            scan.observed_features
+                .difference(&profile.cpu.features)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let location = Location {
+        file_offset: None,
+        virtual_address: Some(sample.virtual_address),
+        section: Some(sample.section.clone()),
+        symbol_or_function: None,
+    };
+    push_finding_at(
+        findings,
+        path,
+        FindingClass::UnguardedIsa,
+        Severity::Violation,
+        format!(
+            "observed instructions need CPU features beyond the target baseline (observed level {}; missing here: {}); e.g. {} at {:#x} in {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
+            scan.observed_level.as_deref().unwrap_or("unknown"),
+            missing.join(", "),
+            sample.code,
+            sample.virtual_address,
+            sample.section,
+            sample.features.join(", ")
+        ),
+        Some(Requirement::Cpu(CpuRequirement {
+            features: scan.observed_features.clone(),
+            declared_level: elf.declared_isa_level.clone(),
+            observed_level: scan.observed_level.clone(),
+            effective_unguarded_level: scan.observed_level.clone(),
+        })),
+        Some(location),
+        affected,
     );
 }
 
