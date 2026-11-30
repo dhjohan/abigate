@@ -11,6 +11,8 @@ or external downloads. They are never executed.
 | `avx512_text.elf` | baseline + `vmovdqu64 zmm0, zmm1` | requires AVX512F (level x86-64-v4) |
 | `mixed_junk.elf` | baseline + `FF FF` + `ret` | undecodable bytes counted, resync continues |
 | `rodata_avx2.elf` | baseline `.text`, AVX2 bytes in non-exec `.rodata` | scan must ignore non-executable bytes |
+| `rdtscp_text.elf` | baseline + `rdtscp` | unmapped feature → `ANALYSIS_LIMIT`, INCOMPLETE (never silent PASS) |
+| `sse_then_avx2.elf` | baseline + `movaps` (SSE) + `vpbroadcastd` (AVX2) | `UNGUARDED_ISA` evidence must cite the AVX2 instruction, not the baseline SSE one |
 
 Regenerate with:
 
