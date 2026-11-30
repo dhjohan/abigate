@@ -71,6 +71,7 @@ cargo run -- check fixtures/phase2/gnu_property_v3.elf --target cpu:x86-64-v2,cp
 
 ## Coding rules
 
+- Agents must not add comments to code (no `//`, `///`, or `/* */`). Rationale and design notes belong in `docs/` or commit messages, not in source files. When editing existing code, do not add new comments; removing stale ones is allowed.
 - Keep `Verdict`, `FindingClass`, and report schema stable unless a contract change is explicitly documented.
 - Findings must include artifact path, object path, evidence, requirement when applicable, and affected target IDs.
 - Waived findings remain visible; waivers must be narrow and auditable.
