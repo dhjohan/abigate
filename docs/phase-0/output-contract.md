@@ -60,7 +60,7 @@ Top-level JSON object:
   "schema_version": "abigate.report/0.1.0-alpha.1",
   "tool_version": "0.1.0-alpha.1",
   "dataset_version": "2026-11-28.1",
-  "policy": {"path": ".abigate.toml", "allow_incomplete": false},
+  "policy": {"path": ".abigate.toml", "allow_incomplete": false, "require_static": false},
   "targets": [],
   "artifacts": [],
   "findings": [],
@@ -72,6 +72,7 @@ Top-level JSON object:
 Rules:
 
 - `schema_version` is frozen separately from tool version.
+- `policy.require_static` echoes the `--require-static` CLI flag (additive field introduced with the Phase 2 static-policy flag).
 - All arrays are deterministically sorted by stable keys.
 - No wall-clock timestamp is emitted by default.
 - `findings[].targets` lists every affected target; findings are not duplicated per target.

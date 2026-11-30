@@ -16,6 +16,8 @@ Supported:
 - unsupported version namespaces reported as `ANALYSIS_LIMIT`, not false failures;
 - glibc/musl loader compatibility;
 - `GNU_PROPERTY_X86_ISA_1_NEEDED` as a declared CPU requirement;
+- `--require-static` policy flag: any `PT_INTERP` or `DT_NEEDED` is a
+  `LINKAGE_POLICY_VIOLATION` on every requested target;
 - per-target `PASS`/`FAIL`/`INCOMPLETE`, JSON findings, deterministic output, exit codes.
 
 Not supported yet:
@@ -44,6 +46,9 @@ The raw version string is retained in report evidence.
 - musl target: musl loader allowed, glibc loader fails, unknown loader is incomplete.
 - no `PT_INTERP` is treated as “no dynamic interpreter requirement”, not proof of static musl vs static glibc.
 - CPU-only targets skip OS ABI and loader checks.
+- `--require-static` is target-independent: dynamic linkage fails all requested
+  targets (OS and CPU-only) with `LINKAGE_POLICY_VIOLATION`; the evidence string
+  lists the offending `PT_INTERP`/`DT_NEEDED` entries.
 
 ## Fixtures and tests
 
@@ -76,6 +81,12 @@ abigate check fixtures/phase2/glibc_private.elf --target rhel8
 abigate check fixtures/phase2/musl_loader.elf --target rhel8,alpine
 # FAIL, exit 1: rhel8 linkage FAIL, alpine PASS
 
+abigate check fixtures/phase2/glibc_loader.elf --target rhel8 --require-static
+# FAIL, exit 1: LINKAGE_POLICY_VIOLATION (PT_INTERP/DT_NEEDED present)
+
+abigate check fixtures/phase2/static_no_interp.elf --target rhel8 --require-static
+# PASS, exit 0
+
 abigate check fixtures/phase2/not_elf.bin --target rhel8
 # INCOMPLETE, exit 2 strict; exit 0 with --allow-incomplete
 
@@ -88,6 +99,7 @@ abigate check fixtures/phase2/truncated.elf --target rhel8
 Verified locally with Rust `1.100.1` on 2026-11-29:
 
 - `cargo fmt -- --check` passes.
-- `cargo test` passes: 13 library tests, 10 generic CLI tests, 11 Phase 2 integration tests.
+- `cargo test` passes: 13 library tests, 10 generic CLI tests, 14 Phase 2 integration tests
+  (including the three `--require-static` policy tests).
 - Linux-target dependency audit adds only `object 0.41.0` and `memchr`; no `cc`, `zstd-sys`, `libc`, or `capstone` pattern is present.
 - Human and JSON outputs show per-target verdicts and root causes; repeated runs remain deterministic.

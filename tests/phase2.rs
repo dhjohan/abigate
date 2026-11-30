@@ -230,6 +230,62 @@ fn unsupported_non_elf_is_incomplete_strict_and_allowed() {
 }
 
 #[test]
+fn require_static_fails_dynamic_binary_on_all_targets() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("glibc_loader.elf"),
+        "--target",
+        "rhel8,cpu:x86-64-v2",
+        "--require-static",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["policy"]["require_static"], true);
+    assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "FAIL");
+    assert_eq!(target_verdict(&report, "cpu:x86-64-v2")["verdict"], "FAIL");
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == "LINKAGE_POLICY_VIOLATION")
+        .expect("LINKAGE_POLICY_VIOLATION finding");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("--require-static"),
+        "evidence: {evidence}"
+    );
+    assert!(evidence.contains("PT_INTERP"), "evidence: {evidence}");
+    assert!(evidence.contains("DT_NEEDED"), "evidence: {evidence}");
+    assert_eq!(
+        finding["targets"].as_array().unwrap().len(),
+        2,
+        "static policy applies to every requested target"
+    );
+}
+
+#[test]
+fn require_static_passes_fully_static_binary() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("static_no_interp.elf"),
+        "--target",
+        "rhel8",
+        "--require-static",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn without_require_static_dynamic_binary_keeps_normal_verdicts() {
+    let (code, report, _stderr) =
+        check_json(&["check", &fixture("glibc_loader.elf"), "--target", "rhel8"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["policy"]["require_static"], false);
+    assert_eq!(report["verdict"], "PASS");
+}
+
+#[test]
 fn malformed_elf_is_input_error_even_when_incomplete_allowed() {
     let (code, _stdout, stderr) = check(&["check", &fixture("truncated.elf"), "--target", "rhel8"]);
     assert_eq!(code, Some(2));

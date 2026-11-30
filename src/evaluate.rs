@@ -13,6 +13,13 @@ pub struct Evaluation {
     pub coverage: AnalysisCoverage,
 }
 
+/// CLI-invoked policy switches that affect evaluation. File-based policy
+/// (`.abigate.toml`) is a later phase; this keeps the shape stable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Policy {
+    pub require_static: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LoaderKind {
     Glibc,
@@ -86,6 +93,7 @@ pub fn evaluate(
     dataset: &Dataset,
     profiles: &[TargetProfile],
     artifacts: &[AnalyzedArtifact],
+    policy: Policy,
 ) -> Evaluation {
     let mut findings: Vec<Finding> = Vec::new();
     let mut coverage = AnalysisCoverage::default();
@@ -152,6 +160,7 @@ pub fn evaluate(
         evaluate_needed(profiles, &path, elf, &mut findings);
         evaluate_imports(profiles, &path, elf, &mut findings);
         evaluate_linkage(profiles, &path, elf, &mut findings);
+        evaluate_static_policy(profiles, &path, elf, &mut findings, policy.require_static);
     }
 
     let targets = build_target_verdicts(profiles, &findings);
@@ -375,6 +384,40 @@ fn evaluate_linkage(
             );
         }
     }
+}
+
+fn evaluate_static_policy(
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+    require_static: bool,
+) {
+    if !require_static {
+        return;
+    }
+    let mut linkage = Vec::new();
+    if let Some(interpreter) = elf.interpreter.as_ref() {
+        linkage.push(format!("PT_INTERP {interpreter}"));
+    }
+    for needed in &elf.needed {
+        linkage.push(format!("DT_NEEDED {needed}"));
+    }
+    if linkage.is_empty() {
+        return;
+    }
+    push_finding(
+        findings,
+        path,
+        FindingClass::LinkagePolicyViolation,
+        Severity::Violation,
+        format!(
+            "--require-static: dynamic linkage is not allowed ({})",
+            linkage.join(", ")
+        ),
+        None,
+        target_ids(profiles, |_| true),
+    );
 }
 
 fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Vec<TargetVerdict> {
