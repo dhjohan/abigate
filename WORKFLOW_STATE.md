@@ -19,6 +19,8 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 3 | `phase-3-x86-instruction-scanning` | [#6](https://github.com/dhjohan/abigate/pull/6) | merged | iced-x86 linear sweep of executable sections, curated CPUID mapping (`src/cpu.rs`), `UNGUARDED_ISA` observed requirements, fixtures/phase3, tests/phase3.rs |
 | 3+ | `phase-3-review-fixes` | [#7](https://github.com/dhjohan/abigate/pull/7) | merged | RDTSCP no longer ignored (silent-PASS fix); UNGUARDED_ISA evidence example now cites the actually-unsupported instruction; 2 regression tests |
 | 3++ | `phase-3-cleanup` | [#9](https://github.com/dhjohan/abigate/pull/9) | merged | `serde(default)` on `require_static`; `file_offset` in UNGUARDED_ISA locations; evidence wording; RPATH-note pinning test |
+| docs | `docs/agents-no-code-comments` | [#11](https://github.com/dhjohan/abigate/pull/11) | merged | AGENTS.md rule: agents must not add code comments |
+| 4 | `phase-4-eh-frame-function-recovery` | [#12](https://github.com/dhjohan/abigate/pull/12) | merged | gimli FDE recovery (symtab fallback, synthetic names), per-function decode, startup set (entry/.init_array/.init/_init/_start) → `STARTUP_ISA_UNSUPPORTED`, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -34,7 +36,8 @@ Implemented:
 - unsupported version namespaces → `ANALYSIS_LIMIT`;
 - glibc/musl loader compatibility; `--require-static` linkage policy;
 - `GNU_PROPERTY_X86_ISA_1_NEEDED` declared CPU requirement;
-- instruction-level observed CPU requirements: bounded linear sweep of executable sections, curated CPUID-feature mapping, `UNGUARDED_ISA` with instruction evidence ("may fault if executed"), unmapped features / undecodable bytes / cap truncation → `ANALYSIS_LIMIT`/`RESOURCE_LIMIT`;
+- instruction-level observed CPU requirements: bounded per-function decode with linear-sweep fallback, curated CPUID-feature mapping, `UNGUARDED_ISA` with instruction evidence ("may fault if executed"), unmapped features / undecodable bytes / cap truncation → `ANALYSIS_LIMIT`/`RESOURCE_LIMIT`;
+- `.eh_frame` function recovery (gimli, symtab fallback, synthetic names for stripped binaries) and startup-path classification → `STARTUP_ISA_UNSUPPORTED`;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
 - human + JSON output;
 - deterministic sorting and byte-stable repeated runs;
@@ -42,7 +45,6 @@ Implemented:
 
 Not implemented yet:
 
-- `.eh_frame` function recovery, startup-path classification (`STARTUP_ISA_UNSUPPORTED`);
 - CFG/dispatch-aware guard analysis (`SAFE_DISPATCHED`/`UNKNOWN_DISPATCH`); linear sweep may flag non-code bytes as unguarded;
 - tar/zip/wheel/Node/container inputs;
 - `$ORIGIN` bundled dependency resolution;
@@ -53,20 +55,21 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (03ae1d3), locally with Rust `1.100.1` on 2026-11-30:
+On merged `main` (f238c7f), locally with Rust `1.100.1` on 2026-11-30:
 
 ```text
 cargo fmt -- --check: passed
 cargo test: passed
 
-24 library tests
+26 library tests
 10 generic CLI tests
 15 Phase 2 integration tests
 9 Phase 3 integration tests
+7 Phase 4 integration tests
 0 failures
 ```
 
-Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` pattern. Production deps: `clap`, `serde`, `serde_json`, `object 0.41.0` (compression disabled), `iced-x86 1.22.0` (+`lazy_static`).
+Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` pattern. Production deps: `clap`, `serde`, `serde_json`, `object 0.41.0` (compression disabled), `iced-x86 1.22.0` (+`lazy_static`), `gimli 0.34.0` (+`stable_deref_trait`, `fallible-iterator`).
 
 ## Phase plan status
 
@@ -76,8 +79,8 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 1 — skeleton + target model | done | src skeleton, data/targets, tests/cli.rs |
 | 2 — raw ELF ABI checker | done | src/elf.rs, evaluate.rs, fixtures/phase2, tests/phase2.rs |
 | 3 — x86-64 instruction scanning | done | src/cpu.rs, elf.rs scan, evaluate.rs, fixtures/phase3, tests/phase3.rs, docs/phase-3 |
-| 4 — stripped function recovery + startup | next | `.eh_frame` FDE recovery, dynsym/PLT, init arrays, `STARTUP_ISA_UNSUPPORTED` |
-| 5 — dispatch-aware CFG | not started | CPUID/XGETBV/IFUNC recognizers, conservative SAFE_DISPATCHED |
+| 4 — stripped function recovery + startup | done | src/ehframe.rs, elf.rs function decode, evaluate.rs startup classification, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
+| 5 — dispatch-aware CFG | next | CPUID/XGETBV/IFUNC recognizers, call edges from startup functions, conservative SAFE_DISPATCHED |
 | 6 — archives + local deps | not started | tar/gz/zst/zip streaming, `$ORIGIN`, resource limits |
 | 7 — wheels + Node addons | not started | PEP 600/825 checks, `.libs`, `.node` |
 | 8 — Docker/OCI images | not started | Docker save + OCI layout, whiteouts, final FS visibility |
@@ -88,13 +91,13 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 
 ## Next action
 
-Create the Phase 4 branch before writing code:
+Create the Phase 5 branch before writing code:
 
 ```sh
-git switch -c phase-4-eh-frame-function-recovery
+git switch -c phase-5-dispatch-aware-cfg
 ```
 
-Then implement `.eh_frame` FDE recovery + startup-path classification, update tests/fixtures, run:
+Then implement call-graph edges and dispatch-guard recognition (CPUID/XGETBV/IFUNC), update tests/fixtures, run:
 
 ```sh
 cargo fmt -- --check
@@ -102,7 +105,7 @@ cargo test
 cargo tree --target x86_64-unknown-linux-gnu -e normal,build
 ```
 
-Open one PR for Phase 4, merge it, and update this file.
+Open one PR for Phase 5, merge it, and update this file.
 
 ## Open risks / release gates
 
