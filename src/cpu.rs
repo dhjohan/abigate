@@ -1,0 +1,216 @@
+//! Curated x86-64 CPU feature model.
+//!
+//! The dataset (`data/targets/build_dataset.py`) is the authoritative source
+//! for level feature sets; the tables below are kept in sync with it. iced-x86
+//! `CpuidFeature` values are mapped into that vocabulary by hand: per
+//! `docs/phase-0/dependency-decisions.md`, `cpuid_features()` alone is not
+//! sufficient for final verdicts. Any `CpuidFeature` outside the curated
+//! mapping is preserved as a raw name and surfaced as `ANALYSIS_LIMIT`, never
+//! silently dropped.
+
+use std::collections::BTreeSet;
+
+use iced_x86::CpuidFeature;
+
+/// Feature sets per x86-64 level, kept in sync with
+/// `data/targets/build_dataset.py`.
+pub fn x86_64_feature_set(level: &str) -> BTreeSet<String> {
+    let v1 = ["cmov", "cx8", "fxsr", "mmx", "sse", "sse2"];
+    let v2 = [
+        "cx16", "lahf_lm", "popcnt", "sse3", "sse4_1", "sse4_2", "ssse3",
+    ];
+    let v3 = [
+        "avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "lzcnt", "movbe", "osxsave", "xsave",
+    ];
+    let v4 = ["avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512vl"];
+    match level {
+        "x86-64-v1" => v1.iter().map(|s| s.to_string()).collect(),
+        "x86-64-v2" => v1.iter().chain(v2.iter()).map(|s| s.to_string()).collect(),
+        "x86-64-v3" => v1
+            .iter()
+            .chain(v2.iter())
+            .chain(v3.iter())
+            .map(|s| s.to_string())
+            .collect(),
+        "x86-64-v4" => v1
+            .iter()
+            .chain(v2.iter())
+            .chain(v3.iter())
+            .chain(v4.iter())
+            .map(|s| s.to_string())
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Levels in increasing order of features.
+pub const X86_64_LEVELS: [&str; 4] = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4"];
+
+/// Lowest level whose feature set contains all of `features`, or `None` when
+/// the features exceed even x86-64-v4 (or are unknown to the level model).
+pub fn observed_level_for(features: &BTreeSet<String>) -> Option<&'static str> {
+    X86_64_LEVELS
+        .iter()
+        .copied()
+        .find(|level| x86_64_feature_set(level).is_superset(features))
+}
+
+/// Features present on every x86-64 CPU; they carry no compatibility
+/// requirement and are mapped to nothing. This covers the legacy 8086–486
+/// feature flags iced-x86 reports for old instructions such as `inc`.
+const BASELINE_IGNORED: &[CpuidFeature] = &[
+    CpuidFeature::X64,
+    CpuidFeature::INTEL8086,
+    CpuidFeature::INTEL8086_ONLY,
+    CpuidFeature::INTEL186,
+    CpuidFeature::INTEL286,
+    CpuidFeature::INTEL286_ONLY,
+    CpuidFeature::INTEL386,
+    CpuidFeature::INTEL386_ONLY,
+    CpuidFeature::INTEL386_A0_ONLY,
+    CpuidFeature::INTEL486,
+    CpuidFeature::INTEL486_A_ONLY,
+    CpuidFeature::UMOV,
+    CpuidFeature::FPU,
+    CpuidFeature::FPU287,
+    CpuidFeature::FPU287XL_ONLY,
+    CpuidFeature::FPU387,
+    CpuidFeature::FPU387SL_ONLY,
+    CpuidFeature::CPUID,
+    CpuidFeature::MSR,
+    CpuidFeature::TSC,
+    CpuidFeature::SYSCALL,
+    CpuidFeature::SEP,
+    CpuidFeature::CLFSH,
+    CpuidFeature::MULTIBYTENOP,
+    CpuidFeature::PAUSE,
+    CpuidFeature::RDTSCP,
+];
+
+/// Map one iced-x86 CPUID feature into the dataset feature vocabulary.
+/// Returns `Some(feature_name)` for curated features, `None` for baseline
+/// features, and leaves unmapped features to the caller via `unmapped`.
+fn map_feature(feature: CpuidFeature, mapped: &mut BTreeSet<String>, unmapped: &mut Vec<String>) {
+    let name = match feature {
+        CpuidFeature::CMOV => Some("cmov"),
+        CpuidFeature::CX8 => Some("cx8"),
+        CpuidFeature::FXSR => Some("fxsr"),
+        CpuidFeature::MMX => Some("mmx"),
+        CpuidFeature::SSE => Some("sse"),
+        CpuidFeature::SSE2 => Some("sse2"),
+        CpuidFeature::CMPXCHG16B => Some("cx16"),
+        CpuidFeature::POPCNT => Some("popcnt"),
+        CpuidFeature::SSE3 => Some("sse3"),
+        CpuidFeature::SSE4_1 => Some("sse4_1"),
+        CpuidFeature::SSE4_2 => Some("sse4_2"),
+        CpuidFeature::SSSE3 => Some("ssse3"),
+        CpuidFeature::AVX => Some("avx"),
+        CpuidFeature::AVX2 => Some("avx2"),
+        CpuidFeature::BMI1 => Some("bmi1"),
+        CpuidFeature::BMI2 => Some("bmi2"),
+        CpuidFeature::F16C => Some("f16c"),
+        CpuidFeature::FMA => Some("fma"),
+        CpuidFeature::LZCNT => Some("lzcnt"),
+        CpuidFeature::MOVBE => Some("movbe"),
+        CpuidFeature::XSAVE => Some("xsave"),
+        CpuidFeature::AVX512F => Some("avx512f"),
+        CpuidFeature::AVX512BW => Some("avx512bw"),
+        CpuidFeature::AVX512CD => Some("avx512cd"),
+        CpuidFeature::AVX512DQ => Some("avx512dq"),
+        CpuidFeature::AVX512VL => Some("avx512vl"),
+        _ if BASELINE_IGNORED.contains(&feature) => None,
+        _ => {
+            unmapped.push(format!("{feature:?}").to_lowercase());
+            return;
+        }
+    };
+    if let Some(name) = name {
+        mapped.insert(name.to_string());
+    }
+}
+
+/// Map the CPUID features of one decoded instruction into the dataset
+/// vocabulary. Unmapped features are preserved raw in `unmapped` so the
+/// evaluator can report `ANALYSIS_LIMIT` instead of silently dropping them.
+pub fn map_cpuid_features(
+    features: &[CpuidFeature],
+    mapped: &mut BTreeSet<String>,
+    unmapped: &mut Vec<String>,
+) {
+    for feature in features {
+        map_feature(*feature, mapped, unmapped);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avx2_maps_into_dataset_vocabulary() {
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(
+            &[CpuidFeature::AVX, CpuidFeature::AVX2],
+            &mut mapped,
+            &mut unmapped,
+        );
+        assert!(mapped.contains("avx"));
+        assert!(mapped.contains("avx2"));
+        assert!(unmapped.is_empty());
+    }
+
+    #[test]
+    fn unmapped_features_are_preserved_raw() {
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(&[CpuidFeature::AMX_TILE], &mut mapped, &mut unmapped);
+        assert!(mapped.is_empty());
+        assert_eq!(unmapped, vec!["amx_tile".to_string()]);
+    }
+
+    #[test]
+    fn baseline_features_carry_no_requirement() {
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(
+            &[CpuidFeature::X64, CpuidFeature::TSC],
+            &mut mapped,
+            &mut unmapped,
+        );
+        assert!(mapped.is_empty());
+        assert!(unmapped.is_empty());
+    }
+
+    #[test]
+    fn observed_level_is_the_lowest_sufficient_level() {
+        let sse2: BTreeSet<String> = ["sse2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(observed_level_for(&sse2), Some("x86-64-v1"));
+
+        let avx2: BTreeSet<String> = ["avx", "avx2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(observed_level_for(&avx2), Some("x86-64-v3"));
+
+        let avx512: BTreeSet<String> = ["avx512f", "avx512vl"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(observed_level_for(&avx512), Some("x86-64-v4"));
+
+        let unknown: BTreeSet<String> = ["amx_tile"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(observed_level_for(&unknown), None);
+    }
+
+    #[test]
+    fn level_sets_are_nested() {
+        for pair in X86_64_LEVELS.windows(2) {
+            let lower = x86_64_feature_set(pair[0]);
+            let higher = x86_64_feature_set(pair[1]);
+            assert!(
+                higher.is_superset(&lower),
+                "{} must nest in {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+}

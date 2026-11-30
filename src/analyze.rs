@@ -31,7 +31,7 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                 ));
             }
             notes.push(
-                "Phase 2 evaluates ELF linkage and versioned symbols; instruction decoding is not implemented yet"
+                "Phase 3 scans executable sections linearly; observed CPU requirements are reported, dispatch-guard analysis is a later phase"
                     .to_string(),
             );
             Ok(AnalyzedArtifact {

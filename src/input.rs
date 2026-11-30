@@ -2,9 +2,17 @@ use std::path::Path;
 
 use crate::error::{AppError, Result};
 
-/// Phase 2 only reads raw files; archives are added in later phases. The limit
-/// is intentionally explicit so untrusted inputs cannot force unbounded reads.
+/// Raw-file inputs only in the current phases; archives are added later. The
+/// limit is intentionally explicit so untrusted inputs cannot force unbounded
+/// reads.
 pub const MAX_RAW_INPUT_BYTES: u64 = 1 << 30;
+
+/// Phase 3 instruction-scan caps. Executable sections are decoded linearly
+/// under these explicit bounds; exceeding them is a reported RESOURCE_LIMIT,
+/// never a panic or an unbounded loop.
+pub const MAX_DECODE_BYTES: u64 = 64 << 20;
+pub const MAX_INSTRUCTIONS: u64 = 2_000_000;
+pub const MAX_EVIDENCE_SAMPLES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputFormat {
