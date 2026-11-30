@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use iced_x86::{Decoder, DecoderOptions, Instruction};
 use object::elf;
@@ -7,6 +7,7 @@ use object::read::{ImportFlags, NameOrOrdinal, Object, ObjectSection, ObjectSymb
 use object::{Architecture, Endianness, SectionFlags};
 
 use crate::cpu;
+use crate::ehframe;
 use crate::error::{AppError, Result};
 use crate::input::{MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
 
@@ -98,6 +99,26 @@ pub struct InstructionSample {
     pub section: String,
     pub code: String,
     pub features: Vec<String>,
+    pub function: Option<String>,
+    pub startup: bool,
+    pub startup_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionRange {
+    pub start: u64,
+    pub end: u64,
+    pub section: String,
+    pub name: Option<String>,
+    pub startup: bool,
+    pub startup_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupRange {
+    pub start: u64,
+    pub end: u64,
+    pub reason: String,
 }
 
 /// Result of the Phase 3 linear sweep over SHF_EXECINSTR sections.
@@ -107,6 +128,7 @@ pub struct InstructionSample {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstructionScan {
     pub observed_features: BTreeSet<String>,
+    pub startup_features: BTreeSet<String>,
     /// CPUID features outside the curated mapping, preserved raw so the
     /// evaluator can report ANALYSIS_LIMIT instead of dropping them.
     pub unmapped_features: Vec<String>,
@@ -117,6 +139,15 @@ pub struct InstructionScan {
     pub unknown_instructions: u32,
     pub truncated: bool,
     pub samples: Vec<InstructionSample>,
+    pub functions: Vec<FunctionRange>,
+    pub startup_ranges: Vec<StartupRange>,
+    pub entry_point: Option<u64>,
+    pub has_eh_frame: bool,
+    pub has_symtab: bool,
+    pub functions_total_estimate: Option<u32>,
+    pub eh_frame_truncated: bool,
+    pub duplicate_functions: u32,
+    pub uncovered_executable_bytes: u64,
 }
 
 fn input_error(context: &str, error: impl std::fmt::Display) -> AppError {
@@ -275,13 +306,27 @@ pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
     Ok(facts)
 }
 
-/// Linear-sweep decode of one executable slice. Undecodable bytes are counted
+struct ScanUnit<'a> {
+    data: &'a [u8],
+    base_ip: u64,
+    base_file_offset: u64,
+    section: String,
+    function: Option<String>,
+    startup: bool,
+    startup_reason: Option<String>,
+}
+
+/// Decode one slice (function or fallback gap). Undecodable bytes are counted
 /// and skipped one byte at a time (resync); decode caps set `truncated`.
+#[allow(clippy::too_many_arguments)]
 fn scan_slice(
     data: &[u8],
     base_ip: u64,
     base_file_offset: u64,
     section_name: &str,
+    function: Option<&str>,
+    startup: bool,
+    startup_reason: Option<&str>,
     scan: &mut InstructionScan,
     max_bytes: u64,
     max_instructions: u64,
@@ -310,6 +355,9 @@ fn scan_slice(
         cpu::map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
         for feature in &mapped {
             scan.observed_features.insert(feature.clone());
+            if startup {
+                scan.startup_features.insert(feature.clone());
+            }
         }
         for feature in &unmapped {
             if !scan.unmapped_features.contains(feature) {
@@ -323,11 +371,57 @@ fn scan_slice(
                 section: section_name.to_string(),
                 code: format!("{:?}", instruction.code()),
                 features: mapped.iter().cloned().collect(),
+                function: function.map(str::to_string),
+                startup,
+                startup_reason: startup_reason.map(str::to_string),
             });
         }
         scan.instruction_count += 1;
         scan.decoded_bytes += len as u64;
         pos += len;
+    }
+}
+
+struct ExecSection {
+    name: String,
+    addr: u64,
+    data: Vec<u8>,
+    file_offset: u64,
+}
+
+fn add_startup_point(
+    addr: u64,
+    reason: String,
+    exec_sections: &[ExecSection],
+    functions: &mut [FunctionRange],
+    startup_ranges: &mut Vec<StartupRange>,
+) {
+    if functions.is_empty() {
+        return;
+    }
+    if let Some(function) = functions
+        .iter_mut()
+        .find(|f| addr >= f.start && addr < f.end)
+    {
+        function.startup = true;
+        function.startup_reason = Some(reason.clone());
+        startup_ranges.push(StartupRange {
+            start: function.start,
+            end: function.end,
+            reason,
+        });
+        return;
+    }
+    if let Some(section) = exec_sections
+        .iter()
+        .find(|s| addr >= s.addr && addr < s.addr + s.data.len() as u64)
+    {
+        let end = (addr + 32).min(section.addr + section.data.len() as u64);
+        startup_ranges.push(StartupRange {
+            start: addr,
+            end,
+            reason,
+        });
     }
 }
 
@@ -337,30 +431,250 @@ fn scan_executable_regions(
     max_instructions: u64,
     max_samples: usize,
 ) -> Result<InstructionScan> {
+    let endian = file.endian();
     let mut scan = InstructionScan::default();
+
+    let mut exec_sections: Vec<ExecSection> = Vec::new();
+    let mut eh_frame_data: Option<Vec<u8>> = None;
+    let mut init_array: Vec<u64> = Vec::new();
+    let mut init_section: Option<(u64, u64)> = None;
     for section in file.sections() {
-        let executable = match section.flags() {
-            SectionFlags::Elf { sh_flags, .. } => sh_flags.contains(elf::SHF_EXECINSTR),
-            _ => false,
+        let (sh_type, sh_flags) = match section.flags() {
+            SectionFlags::Elf { sh_type, sh_flags } => (sh_type, sh_flags),
+            _ => continue,
         };
-        if !executable {
-            continue;
-        }
         let name = section
             .name()
             .map_err(|error| input_error("section name", error))?;
         let data = section
             .data()
             .map_err(|error| input_error("section data", error))?;
-        if data.is_empty() {
+        if sh_type == elf::SHT_SYMTAB {
+            scan.has_symtab = true;
+        }
+        if sh_type == elf::SHT_INIT_ARRAY {
+            for chunk in data.chunks_exact(8) {
+                let bytes: [u8; 8] = chunk.try_into().map_err(|e| input_error("init_array", e))?;
+                init_array.push(u64::from_le_bytes(bytes));
+            }
+        }
+        if name == ".eh_frame" {
+            eh_frame_data = Some(data.to_vec());
+        }
+        if name == ".init" && sh_flags.contains(elf::SHF_EXECINSTR) {
+            init_section = Some((section.address(), section.address() + data.len() as u64));
+        }
+        if sh_flags.contains(elf::SHF_EXECINSTR) && !data.is_empty() {
+            let file_offset = section.file_range().map(|range| range.0).unwrap_or(0);
+            exec_sections.push(ExecSection {
+                name: name.to_string(),
+                addr: section.address(),
+                data: data.to_vec(),
+                file_offset,
+            });
+        }
+    }
+    scan.has_eh_frame = eh_frame_data.is_some();
+
+    let mut func_symbols: BTreeMap<u64, String> = BTreeMap::new();
+    let mut func_symbol_ranges: Vec<(u64, u64)> = Vec::new();
+    let mut symbol_func_count = 0u32;
+    for symbol in file.symbols().chain(file.dynamic_symbols()) {
+        let elf_symbol = symbol.elf_symbol();
+        let value = elf_symbol.st_value.get(endian);
+        if elf_symbol.st_type() != elf::STT_FUNC || value == 0 {
             continue;
         }
-        let base_file_offset = section.file_range().map(|range| range.0).unwrap_or(0);
+        let Ok(name) = symbol.name() else { continue };
+        symbol_func_count += 1;
+        func_symbol_ranges.push((value, value.saturating_add(elf_symbol.st_size.get(endian))));
+        func_symbols
+            .entry(value)
+            .or_insert_with(|| name.to_string());
+    }
+    if scan.has_symtab {
+        scan.functions_total_estimate = Some(symbol_func_count);
+    }
+
+    let entry_raw = file.elf_header().e_entry.get(endian);
+    if entry_raw != 0 {
+        scan.entry_point = Some(entry_raw);
+    }
+
+    let mut raw_ranges: Vec<(u64, u64)> = Vec::new();
+    if let Some(data) = &eh_frame_data {
+        let (ranges, truncated) = ehframe::fde_ranges(data)?;
+        scan.eh_frame_truncated = truncated;
+        raw_ranges.extend(ranges);
+    }
+    if raw_ranges.is_empty() && scan.has_symtab {
+        raw_ranges.extend(func_symbol_ranges.iter().copied().filter(|(s, e)| e > s));
+    }
+
+    let mut functions: Vec<FunctionRange> = Vec::new();
+    for (start_raw, end_raw) in raw_ranges {
+        let Some(section) = exec_sections
+            .iter()
+            .find(|s| start_raw >= s.addr && start_raw < s.addr + s.data.len() as u64)
+        else {
+            continue;
+        };
+        let start = start_raw.max(section.addr);
+        let end = end_raw.min(section.addr + section.data.len() as u64);
+        if end <= start {
+            continue;
+        }
+        functions.push(FunctionRange {
+            start,
+            end,
+            section: section.name.clone(),
+            name: func_symbols
+                .get(&start)
+                .cloned()
+                .or_else(|| Some(format!("fcn_{start:#x}"))),
+            startup: false,
+            startup_reason: None,
+        });
+    }
+    functions.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+    let mut deduped: Vec<FunctionRange> = Vec::with_capacity(functions.len());
+    for function in functions {
+        if let Some(last) = deduped.last() {
+            if function.start < last.end {
+                scan.duplicate_functions += 1;
+                continue;
+            }
+        }
+        deduped.push(function);
+    }
+    let mut functions = deduped;
+
+    let mut startup_ranges: Vec<StartupRange> = Vec::new();
+    if let Some(entry) = scan.entry_point {
+        add_startup_point(
+            entry,
+            "entry point".to_string(),
+            &exec_sections,
+            &mut functions,
+            &mut startup_ranges,
+        );
+    }
+    for pointer in init_array {
+        add_startup_point(
+            pointer,
+            ".init_array".to_string(),
+            &exec_sections,
+            &mut functions,
+            &mut startup_ranges,
+        );
+    }
+    if let Some((start, end)) = init_section {
+        startup_ranges.push(StartupRange {
+            start,
+            end,
+            reason: ".init section".to_string(),
+        });
+    }
+    let startup_symbols: Vec<(u64, String)> = func_symbols
+        .iter()
+        .filter(|(_, name)| name.as_str() == "_init" || name.as_str() == "_start")
+        .map(|(addr, name)| (*addr, name.clone()))
+        .collect();
+    for (addr, name) in startup_symbols {
+        add_startup_point(
+            addr,
+            format!("symbol {name}"),
+            &exec_sections,
+            &mut functions,
+            &mut startup_ranges,
+        );
+    }
+    for function in functions.iter_mut() {
+        if !function.startup {
+            if let Some(range) = startup_ranges
+                .iter()
+                .find(|r| r.start < function.end && function.start < r.end)
+            {
+                function.startup = true;
+                function.startup_reason = Some(range.reason.clone());
+            }
+        }
+    }
+    scan.startup_ranges = startup_ranges.clone();
+    scan.functions = functions.clone();
+
+    exec_sections.sort_by_key(|s| s.addr);
+    let mut units: Vec<ScanUnit> = Vec::new();
+    for function in &functions {
+        let Some(section) = exec_sections
+            .iter()
+            .find(|s| s.name == function.section && function.start >= s.addr)
+        else {
+            continue;
+        };
+        let offset = (function.start - section.addr) as usize;
+        let len = (function.end - function.start) as usize;
+        units.push(ScanUnit {
+            data: &section.data[offset..offset + len],
+            base_ip: function.start,
+            base_file_offset: section.file_offset + offset as u64,
+            section: section.name.clone(),
+            function: function.name.clone(),
+            startup: function.startup,
+            startup_reason: function.startup_reason.clone(),
+        });
+    }
+    for section in &exec_sections {
+        let section_end = section.addr + section.data.len() as u64;
+        let mut cursor = section.addr;
+        for function in functions.iter().filter(|f| f.section == section.name) {
+            if function.start > cursor {
+                let offset = (cursor - section.addr) as usize;
+                let len = (function.start - cursor) as usize;
+                let startup = startup_ranges
+                    .iter()
+                    .any(|r| r.start < function.start && cursor < r.end);
+                units.push(ScanUnit {
+                    data: &section.data[offset..offset + len],
+                    base_ip: cursor,
+                    base_file_offset: section.file_offset + offset as u64,
+                    section: section.name.clone(),
+                    function: None,
+                    startup,
+                    startup_reason: None,
+                });
+                scan.uncovered_executable_bytes += function.start - cursor;
+            }
+            cursor = cursor.max(function.end);
+        }
+        if cursor < section_end {
+            let offset = (cursor - section.addr) as usize;
+            let len = (section_end - cursor) as usize;
+            let startup = startup_ranges
+                .iter()
+                .any(|r| r.start < section_end && cursor < r.end);
+            units.push(ScanUnit {
+                data: &section.data[offset..offset + len],
+                base_ip: cursor,
+                base_file_offset: section.file_offset + offset as u64,
+                section: section.name.clone(),
+                function: None,
+                startup,
+                startup_reason: None,
+            });
+            scan.uncovered_executable_bytes += section_end - cursor;
+        }
+    }
+
+    for unit in &units {
         scan_slice(
-            data,
-            section.address(),
-            base_file_offset,
-            name,
+            unit.data,
+            unit.base_ip,
+            unit.base_file_offset,
+            &unit.section,
+            unit.function.as_deref(),
+            unit.startup,
+            unit.startup_reason.as_deref(),
             &mut scan,
             max_bytes,
             max_instructions,
@@ -419,7 +733,19 @@ mod tests {
 
     fn scan_bytes(data: &[u8]) -> InstructionScan {
         let mut scan = InstructionScan::default();
-        scan_slice(data, 0x1000, 0, ".text", &mut scan, u64::MAX, u64::MAX, 8);
+        scan_slice(
+            data,
+            0x1000,
+            0,
+            ".text",
+            None,
+            false,
+            None,
+            &mut scan,
+            u64::MAX,
+            u64::MAX,
+            8,
+        );
         scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
         scan
     }
@@ -455,7 +781,19 @@ mod tests {
     #[test]
     fn scan_respects_instruction_cap() {
         let mut scan = InstructionScan::default();
-        scan_slice(&[0x90; 16], 0x1000, 0, ".text", &mut scan, u64::MAX, 4, 8);
+        scan_slice(
+            &[0x90; 16],
+            0x1000,
+            0,
+            ".text",
+            None,
+            false,
+            None,
+            &mut scan,
+            u64::MAX,
+            4,
+            8,
+        );
         assert!(scan.truncated);
         assert_eq!(scan.instruction_count, 4);
     }
@@ -471,6 +809,9 @@ mod tests {
             0x1000,
             0x1000,
             ".text",
+            Some("main"),
+            true,
+            Some("entry point"),
             &mut scan,
             u64::MAX,
             u64::MAX,
@@ -479,5 +820,8 @@ mod tests {
         assert_eq!(scan.samples.len(), 1);
         assert_eq!(scan.samples[0].file_offset, 0x1000 + 0x40);
         assert_eq!(scan.samples[0].virtual_address, 0x1000 + 0x40);
+        assert_eq!(scan.samples[0].function.as_deref(), Some("main"));
+        assert!(scan.samples[0].startup);
+        assert!(scan.startup_features.contains("avx2"));
     }
 }

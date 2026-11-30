@@ -1,0 +1,77 @@
+# Phase 4 — `.eh_frame` function recovery + startup classification
+
+Phase 4 recovers function boundaries in stripped binaries and classifies
+startup-reachable code, enabling the stronger `STARTUP_ISA_UNSUPPORTED` verdict
+for instructions that provably run at startup.
+
+## Scope
+
+Supported:
+
+- `.eh_frame` FDE recovery with `gimli` (pinned pure-Rust, per
+  `docs/phase-0/dependency-decisions.md`), capped at `MAX_FUNCTIONS`; malformed
+  `.eh_frame` is a controlled input error (exit 2), never a panic;
+- symtab fallback for function ranges when `.eh_frame` is absent but a symbol
+  table exists;
+- deterministic synthetic names (`fcn_0x…`) for FDE-only stripped binaries;
+- de-overlap of duplicate/overlapping FDEs (counted in coverage notes);
+- per-function decoding via the Phase 3 scanner; uncovered executable bytes are
+  still linear-swept, so observed coverage is unchanged;
+- startup set = ELF entry point, `.init_array` targets, the `.init` section,
+  `_init`/`_start` symbols. A pointer outside every recovered function marks a
+  small conservative window — but only when at least one function was
+  recovered; with zero recovered functions nothing is proven startup;
+- `STARTUP_ISA_UNSUPPORTED` (violation) for unsupported instructions in startup
+  functions, worded "incompatible with target on startup path" (the stronger
+  wording is allowed only here, per `docs/phase-0/analysis-contract.md`);
+- `UNGUARDED_ISA` ("may fault if executed") for everything else;
+- findings carry `location.symbol_or_function`; coverage reports
+  `functions_recovered`, `functions_total_estimate`, uncovered bytes;
+- if `.eh_frame` and symtab are both absent, `ANALYSIS_LIMIT` is reported
+  whenever some observed feature is missing on a requested target (otherwise
+  the linear sweep already covers every executable byte and recovery could not
+  change the verdict).
+
+Not supported yet (Phase 5): call-graph edges, dispatch-guard recognition
+(CPUID/XGETBV/IFUNC), `SAFE_DISPATCHED`/`UNKNOWN_DISPATCH`.
+
+## Fixtures and tests
+
+- `fixtures/phase4/make_elf_fixtures.py` generates six synthetic ELFs (entry
+  AVX2, non-startup AVX2, `.init_array` AVX2, FDE-only stripped, no-`.eh_frame`,
+  malformed `.eh_frame`); checked in.
+- `tests/phase4.rs`: 7 integration tests (startup vs unguarded classes, init_array
+  reason, synthetic names, analysis-limit, malformed input, determinism).
+- Unit tests: `src/ehframe.rs` (FDE recovery, malformed input).
+
+## Exit gate
+
+```sh
+cargo fmt -- --check
+cargo test
+cargo tree --target x86_64-unknown-linux-gnu -e normal,build
+```
+
+Representative CLI checks:
+
+```sh
+abigate check fixtures/phase4/startup_avx2.elf --target cpu:x86-64-v2
+# FAIL, exit 1: STARTUP_ISA_UNSUPPORTED in _start
+
+abigate check fixtures/phase4/nonstartup_avx2.elf --target cpu:x86-64-v2,cpu:x86-64-v3
+# FAIL, exit 1: UNGUARDED_ISA in helper; v3 PASS
+
+abigate check fixtures/phase4/malformed_eh_frame.elf --target cpu:x86-64-v1
+# controlled input error, exit 2
+```
+
+## Verified result
+
+Verified locally on 2026-11-30:
+
+- `cargo fmt -- --check` passes.
+- `cargo test` passes: 26 library tests, 10 generic CLI tests, 15 Phase 2 tests,
+  9 Phase 3 tests, 7 Phase 4 integration tests.
+- Linux-target dependency audit adds only `gimli 0.34` (+`stable_deref_trait`,
+  `fallible-iterator`); no `cc`, `zstd-sys`, `libc`, or `capstone` pattern.
+- JSON output is byte-stable across repeated runs.

@@ -6,6 +6,7 @@
 pub mod analyze;
 pub mod cli;
 pub mod cpu;
+pub mod ehframe;
 pub mod elf;
 pub mod error;
 pub mod evaluate;

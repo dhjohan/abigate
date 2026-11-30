@@ -31,7 +31,7 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                 ));
             }
             notes.push(
-                "Phase 3 scans executable sections linearly; observed CPU requirements are reported, dispatch-guard analysis is a later phase"
+                "Phase 4 recovers functions from .eh_frame (symtab fallback) and scans per function; dispatch-guard analysis is a later phase"
                     .to_string(),
             );
             Ok(AnalyzedArtifact {
