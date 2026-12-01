@@ -31,7 +31,7 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                 ));
             }
             notes.push(
-                "Phase 4 recovers functions from .eh_frame (symtab fallback) and scans per function; dispatch-guard analysis is a later phase"
+                "Phase 5 follows direct call edges for startup reachability and reports CPUID/XGETBV/IFUNC idioms as UNKNOWN_DISPATCH; guard proof is a later phase"
                     .to_string(),
             );
             Ok(AnalyzedArtifact {

@@ -19,7 +19,7 @@ import struct
 ET_EXEC, EM_X86_64 = 2, 62
 SHT_NULL, SHT_PROGBITS, SHT_STRTAB, SHT_SYMTAB, SHT_INIT_ARRAY = 0, 1, 3, 2, 14
 SHF_WRITE, SHF_ALLOC, SHF_EXECINSTR = 0x1, 0x2, 0x4
-STB_GLOBAL, STT_FUNC = 1, 2
+STB_GLOBAL, STT_FUNC, STT_GNU_IFUNC = 1, 2, 10
 BASE_ADDR = 0x400000
 FUNC_ALIGN = 16
 
@@ -134,10 +134,12 @@ def build_elf(
     eh_frame: bool = True,
     eh_frame_override: bytes | None = None,
     extra_sections: list[tuple[bytes, int, bytes, int, int]] | None = None,
+    ifunc: list[str] | None = None,
 ) -> bytes:
     """Phase 4 layout: aligned functions in .text plus optional sections."""
     init_array = list(init_array or [])
     extra_sections = list(extra_sections or [])
+    ifunc = set(ifunc or [])
 
     text = bytearray()
     placed: list[tuple[str, int, int]] = []
@@ -192,8 +194,9 @@ def build_elf(
         for name, addr, size in placed:
             st_name = len(strtab)
             strtab += name.encode() + b"\0"
+            st_type = STT_GNU_IFUNC if name in ifunc else STT_FUNC
             symtab += struct.pack(
-                "<IBBHQQ", st_name, (STB_GLOBAL << 4) | STT_FUNC, 0, text_shndx, addr, size
+                "<IBBHQQ", st_name, (STB_GLOBAL << 4) | st_type, 0, text_shndx, addr, size
             )
         cursor = align_up(cursor + len(symtab), 8)
     strtab_off = cursor

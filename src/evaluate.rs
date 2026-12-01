@@ -205,6 +205,7 @@ pub fn evaluate(
             coverage.decoded_bytes += scan.decoded_bytes;
             coverage.unknown_instructions += scan.unknown_instructions;
             coverage.functions_recovered += scan.functions.len() as u32;
+            coverage.unresolved_indirect_edges += scan.unresolved_indirect_edges;
             if let Some(estimate) = scan.functions_total_estimate {
                 coverage.functions_total_estimate =
                     Some(coverage.functions_total_estimate.unwrap_or(0) + estimate);
@@ -234,6 +235,7 @@ pub fn evaluate(
         evaluate_linkage(profiles, &path, elf, &mut findings);
         evaluate_static_policy(profiles, &path, elf, &mut findings, policy.require_static);
         evaluate_observed_isa(profiles, &path, elf, &mut findings, &mut coverage);
+        evaluate_dispatch(profiles, &path, elf, &mut findings);
     }
 
     let targets = build_target_verdicts(profiles, &findings);
@@ -635,7 +637,7 @@ fn evaluate_observed_isa(
                         }),
                     )
                 }
-                None => ("startup-reachable code".to_string(), String::new(), None),
+                None => ("code".to_string(), String::new(), None),
             };
             push_finding_at(
                 findings,
@@ -720,6 +722,65 @@ fn evaluate_observed_isa(
         location,
         affected_unguarded,
     );
+}
+
+/// Phase 5: conservative dispatch reporting. IFUNC resolvers and CPUID/XGETBV
+/// idioms are dispatch idioms we do not analyze yet, so they are reported as
+/// UNKNOWN_DISPATCH (never an unproven SAFE_DISPATCHED). Only reported when
+/// some observed feature is missing on a requested target.
+fn evaluate_dispatch(
+    profiles: &[TargetProfile],
+    path: &str,
+    elf: &ElfFacts,
+    findings: &mut Vec<Finding>,
+) {
+    let Some(scan) = elf.instruction_scan.as_ref() else {
+        return;
+    };
+    let affected = target_ids(profiles, |p| {
+        p.architecture == elf.architecture && !p.cpu.features.is_superset(&scan.observed_features)
+    });
+    if affected.is_empty() {
+        return;
+    }
+    if !elf.ifunc_symbols.is_empty() {
+        push_finding(
+            findings,
+            path,
+            FindingClass::UnknownDispatch,
+            Severity::Warning,
+            format!(
+                "IFUNC resolver symbol(s) {} present; dispatch is not analyzed, guarded execution cannot be proven",
+                elf.ifunc_symbols.join(", ")
+            ),
+            None,
+            affected.clone(),
+        );
+    }
+    for idiom in &scan.dispatch {
+        let kind = match (idiom.cpuid, idiom.xgetbv) {
+            (true, true) => "CPUID/XGETBV",
+            (true, false) => "CPUID",
+            (false, true) => "XGETBV",
+            _ => continue,
+        };
+        let function = idiom
+            .function
+            .clone()
+            .unwrap_or_else(|| format!("{:#x}", idiom.start));
+        push_finding(
+            findings,
+            path,
+            FindingClass::UnknownDispatch,
+            Severity::Warning,
+            format!(
+                "{kind} idiom in function {function} at {:#x}; dispatch is not analyzed, guarded execution cannot be proven",
+                idiom.start
+            ),
+            None,
+            affected.clone(),
+        );
+    }
 }
 
 fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Vec<TargetVerdict> {

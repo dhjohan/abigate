@@ -49,6 +49,7 @@ Key docs:
 - `docs/phase-2/README.md`
 - `docs/phase-3/README.md`
 - `docs/phase-4/README.md`
+- `docs/phase-5/README.md`
 - `docs/git-workflow.md`
 - `WORKFLOW_STATE.md`
 
@@ -90,6 +91,7 @@ cargo run -- check fixtures/phase2/gnu_property_v3.elf --target cpu:x86-64-v2,cp
 - Regenerate Phase 2 ELF fixtures with `python fixtures/phase2/make_elf_fixtures.py`.
 - Regenerate Phase 3 ELF fixtures with `python fixtures/phase3/make_elf_fixtures.py`.
 - Regenerate Phase 4 ELF fixtures with `python fixtures/phase4/make_elf_fixtures.py`.
+- Regenerate Phase 5 ELF fixtures with `python fixtures/phase5/make_elf_fixtures.py`.
 - Add tests for every new verdict path: pass, fail, incomplete, malformed input, unsupported input, determinism, and exit codes.
 - Update `tests/phase2.rs` or add a new phase test file; keep CLI tests in `tests/`.
 

@@ -216,7 +216,7 @@ pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
         }
     }
 
-    for symbol in file.dynamic_symbols() {
+    for symbol in file.symbols().chain(file.dynamic_symbols()) {
         if symbol.elf_symbol().st_type() == elf::STT_GNU_IFUNC {
             let name = symbol
                 .name()

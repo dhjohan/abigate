@@ -14,6 +14,7 @@ pub const MAX_DECODE_BYTES: u64 = 64 << 20;
 pub const MAX_INSTRUCTIONS: u64 = 2_000_000;
 pub const MAX_EVIDENCE_SAMPLES: usize = 8;
 pub const MAX_FUNCTIONS: u64 = 1_000_000;
+pub const MAX_CALL_EDGES: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputFormat {
