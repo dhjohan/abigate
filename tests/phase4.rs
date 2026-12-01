@@ -250,3 +250,109 @@ fn phase4_output_is_deterministic() {
     assert_eq!(stdout_a, stdout_b);
     assert_eq!(stderr_a, stderr_b);
 }
+
+#[test]
+fn entry_point_outside_recovered_functions_is_startup_window() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("entry_outside_fde.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    assert!(finding_classes(&report).contains(&"STARTUP_ISA_UNSUPPORTED"));
+    assert!(!finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    assert_eq!(report["coverage"]["functions_recovered"], 1);
+    let finding = find_finding(&report, "STARTUP_ISA_UNSUPPORTED").unwrap();
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("startup-reachable"),
+        "evidence: {evidence}"
+    );
+    assert!(evidence.contains("avx2"), "evidence: {evidence}");
+    assert_eq!(finding["location"]["virtual_address"], 0x400010);
+    assert_eq!(finding["location"]["section"], ".text");
+}
+
+#[test]
+fn init_section_is_startup_classified() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("init_section_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    assert!(finding_classes(&report).contains(&"STARTUP_ISA_UNSUPPORTED"));
+    assert!(!finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    let finding = find_finding(&report, "STARTUP_ISA_UNSUPPORTED").unwrap();
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(evidence.contains(".init section"), "evidence: {evidence}");
+    assert_eq!(finding["location"]["section"], ".init");
+}
+
+#[test]
+fn duplicate_fdes_are_deoverlapped_with_coverage_note() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("duplicate_fdes.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["coverage"]["functions_recovered"], 1);
+    let notes = report["coverage"]["notes"].as_array().unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("overlapping/duplicate")),
+        "notes: {notes:?}"
+    );
+}
+
+#[test]
+fn cpu_override_raises_os_target_above_observed_isa() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("nonstartup_avx2.elf"),
+        "--target",
+        "rhel8",
+        "--cpu",
+        "x86-64-v3",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert!(!finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    let targets = report["targets"].as_array().unwrap();
+    let rhel8 = targets
+        .iter()
+        .find(|t| t["target"] == "rhel8-x86_64")
+        .unwrap();
+    assert_eq!(rhel8["verdict"], "PASS");
+    assert_eq!(rhel8["cpu"], "x86-64-v3");
+
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("nonstartup_avx2.elf"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    let finding = find_finding(&report, "UNGUARDED_ISA").unwrap();
+    assert!(finding["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t == "rhel8-x86_64"));
+    let targets = report["targets"].as_array().unwrap();
+    let rhel8 = targets
+        .iter()
+        .find(|t| t["target"] == "rhel8-x86_64")
+        .unwrap();
+    assert_eq!(rhel8["verdict"], "FAIL");
+    assert_eq!(rhel8["cpu"], "x86-64-v1");
+}
