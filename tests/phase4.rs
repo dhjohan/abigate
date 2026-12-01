@@ -144,15 +144,47 @@ fn no_eh_frame_and_no_symtab_reports_analysis_limit_when_unsupported_found() {
 }
 
 #[test]
-fn malformed_eh_frame_is_controlled_error() {
-    let (code, _stdout, stderr) = check(&[
+fn malformed_eh_frame_degrades_to_analysis_limit() {
+    let (code, report, _stderr) = check_json(&[
         "check",
         &fixture("malformed_eh_frame.elf"),
         "--target",
         "cpu:x86-64-v1",
     ]);
     assert_eq!(code, Some(2));
-    assert!(stderr.contains("malformed ELF"), "stderr was: {stderr}");
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").unwrap();
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("malformed .eh_frame"),
+        "evidence: {}",
+        finding["evidence"]
+    );
+
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("malformed_eh_frame.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+        "--allow-incomplete",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+}
+
+#[test]
+fn no_recovery_with_all_supported_features_stays_pass() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("no_eh_frame_baseline.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
 }
 
 #[test]

@@ -157,6 +157,7 @@ pub struct InstructionScan {
     pub duplicate_functions: u32,
     pub uncovered_executable_bytes: u64,
     pub init_array_partial: bool,
+    pub eh_frame_error: Option<String>,
 }
 
 fn input_error(context: &str, error: impl std::fmt::Display) -> AppError {
@@ -516,9 +517,15 @@ fn scan_executable_regions(
 
     let mut raw_ranges: Vec<(u64, u64)> = Vec::new();
     if let Some(data) = &eh_frame_data {
-        let (ranges, truncated) = ehframe::fde_ranges(data)?;
-        scan.eh_frame_truncated = truncated;
-        raw_ranges.extend(ranges);
+        match ehframe::fde_ranges(data) {
+            Ok((ranges, truncated)) => {
+                scan.eh_frame_truncated = truncated;
+                raw_ranges.extend(ranges);
+            }
+            Err(error) => {
+                scan.eh_frame_error = Some(error.to_string());
+            }
+        }
     }
     if raw_ranges.is_empty() && scan.has_symtab {
         raw_ranges.extend(func_symbol_ranges.iter().copied().filter(|(s, e)| e > s));
