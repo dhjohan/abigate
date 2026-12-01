@@ -1,12 +1,8 @@
 use gimli::read::{CieOrFde, UnwindSection};
 use gimli::{BaseAddresses, EhFrame, LittleEndian};
 
-use crate::error::{AppError, Result};
+use crate::error::{elf_input_error as input_error, Result};
 use crate::input::MAX_FUNCTIONS;
-
-fn input_error(context: &str, error: impl std::fmt::Display) -> AppError {
-    AppError::Input(format!("malformed ELF ({context}): {error}"))
-}
 
 pub fn fde_ranges(data: &[u8]) -> Result<(Vec<(u64, u64)>, bool)> {
     fde_ranges_with_limit(data, MAX_FUNCTIONS)

@@ -8,7 +8,7 @@ use object::{Endianness, SectionFlags};
 
 use crate::cpu;
 use crate::ehframe;
-use crate::elf::input_error;
+use crate::error::elf_input_error as input_error;
 use crate::error::Result;
 
 /// One decoded instruction kept as evidence (capped at MAX_EVIDENCE_SAMPLES,
