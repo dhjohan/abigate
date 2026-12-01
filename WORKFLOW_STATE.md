@@ -25,6 +25,7 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 4++ | `review-group-b` | [#16](https://github.com/dhjohan/abigate/pull/16) | merged | malformed .eh_frame degrades to ANALYSIS_LIMIT instead of aborting; missing_features() helper; no-recovery negative test |
 | 4+++ | `review-groups-cde` | [#18](https://github.com/dhjohan/abigate/pull/18) | merged | src/scan.rs split, decoder reuse, borrowed section data; test-gap fixtures/tests (entry window, .init, dup FDEs, FDE cap, --cpu+observed); CI workflow; shared fixtures/elfgen.py; 17 merged remote branches deleted |
 | cleanup | `cleanup-dead-code` | [#20](https://github.com/dhjohan/abigate/pull/20) | merged | input_error consolidated into error.rs; iced-x86 `intel` feature dropped; dead `AppError::Unsupported` variant removed |
+| 5 | `phase-5-dispatch-aware-cfg` | [#22](https://github.com/dhjohan/abigate/pull/22) | merged | direct call edges + transitive startup closure; CPUID/XGETBV/IFUNC → `UNKNOWN_DISPATCH` (no false SAFE); indirect-edge coverage; has_eh_frame bugfix; fixtures/phase5, tests/phase5.rs |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -41,7 +42,8 @@ Implemented:
 - glibc/musl loader compatibility; `--require-static` linkage policy;
 - `GNU_PROPERTY_X86_ISA_1_NEEDED` declared CPU requirement;
 - instruction-level observed CPU requirements: bounded per-function decode with linear-sweep fallback, curated CPUID-feature mapping, `UNGUARDED_ISA` with instruction evidence ("may fault if executed"), unmapped features / undecodable bytes / cap truncation → `ANALYSIS_LIMIT`/`RESOURCE_LIMIT`;
-- `.eh_frame` function recovery (gimli, symtab fallback, synthetic names for stripped binaries) and startup-path classification → `STARTUP_ISA_UNSUPPORTED`;
+- `.eh_frame` function recovery (gimli, symtab fallback, synthetic names for stripped binaries) and startup-path classification → `STARTUP_ISA_UNSUPPORTED`, extended through direct call edges (transitive closure);
+- conservative dispatch reporting: CPUID/XGETBV/IFUNC idioms → `UNKNOWN_DISPATCH`; indirect calls → `coverage.unresolved_indirect_edges`;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
 - human + JSON output;
 - deterministic sorting and byte-stable repeated runs;
@@ -49,7 +51,7 @@ Implemented:
 
 Not implemented yet:
 
-- CFG/dispatch-aware guard analysis (`SAFE_DISPATCHED`/`UNKNOWN_DISPATCH`); linear sweep may flag non-code bytes as unguarded;
+- proven dispatch-guard recognition (`SAFE_DISPATCHED`); indirect-edge following (GOT/PLT); tail-call edges;
 - tar/zip/wheel/Node/container inputs;
 - `$ORIGIN` bundled dependency resolution;
 - `.abigate.toml` waivers;
@@ -59,7 +61,7 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (f3d66ed), locally with Rust `1.100.1` on 2026-11-30:
+On merged `main` (de7a538), locally with Rust `1.100.1` on 2026-12-01:
 
 ```text
 cargo fmt -- --check: passed
@@ -70,6 +72,7 @@ cargo test: passed
 15 Phase 2 integration tests
 9 Phase 3 integration tests
 15 Phase 4 integration tests
+7 Phase 5 integration tests
 0 failures
 ```
 
@@ -86,7 +89,8 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 2 — raw ELF ABI checker | done | src/elf.rs, evaluate.rs, fixtures/phase2, tests/phase2.rs |
 | 3 — x86-64 instruction scanning | done | src/cpu.rs, elf.rs scan, evaluate.rs, fixtures/phase3, tests/phase3.rs, docs/phase-3 |
 | 4 — stripped function recovery + startup | done | src/ehframe.rs, elf.rs function decode, evaluate.rs startup classification, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
-| 5 — dispatch-aware CFG | next | CPUID/XGETBV/IFUNC recognizers, call edges from startup functions, conservative SAFE_DISPATCHED |
+| 5 — dispatch-aware CFG | done | scan.rs call edges + startup closure, evaluate.rs UNKNOWN_DISPATCH, fixtures/phase5, tests/phase5.rs, docs/phase-5 |
+| 6 — archives + local deps | next | tar/gz/zst/zip streaming, `$ORIGIN`, resource limits |
 | 6 — archives + local deps | not started | tar/gz/zst/zip streaming, `$ORIGIN`, resource limits |
 | 7 — wheels + Node addons | not started | PEP 600/825 checks, `.libs`, `.node` |
 | 8 — Docker/OCI images | not started | Docker save + OCI layout, whiteouts, final FS visibility |
@@ -97,13 +101,13 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 
 ## Next action
 
-Create the Phase 5 branch before writing code:
+Create the Phase 6 branch before writing code:
 
 ```sh
-git switch -c phase-5-dispatch-aware-cfg
+git switch -c phase-6-archives-local-deps
 ```
 
-Then implement call-graph edges and dispatch-guard recognition (CPUID/XGETBV/IFUNC), update tests/fixtures, run:
+Then implement streaming archives and local dependency resolution, update tests/fixtures, run:
 
 ```sh
 cargo fmt -- --check
