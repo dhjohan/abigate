@@ -23,6 +23,7 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 4 | `phase-4-eh-frame-function-recovery` | [#12](https://github.com/dhjohan/abigate/pull/12) | merged | gimli FDE recovery (symtab fallback, synthetic names), per-function decode, startup set (entry/.init_array/.init/_init/_start) → `STARTUP_ISA_UNSUPPORTED`, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
 | 4+ | `phase-4-review-fixes` | [#14](https://github.com/dhjohan/abigate/pull/14) | merged | per-class evidence samples, zero-FDE handling, dataset feature-set equality test, init_array/symbol-estimate edges |
 | 4++ | `review-group-b` | [#16](https://github.com/dhjohan/abigate/pull/16) | merged | malformed .eh_frame degrades to ANALYSIS_LIMIT instead of aborting; missing_features() helper; no-recovery negative test |
+| 4+++ | `review-groups-cde` | [#18](https://github.com/dhjohan/abigate/pull/18) | merged | src/scan.rs split, decoder reuse, borrowed section data; test-gap fixtures/tests (entry window, .init, dup FDEs, FDE cap, --cpu+observed); CI workflow; shared fixtures/elfgen.py; 17 merged remote branches deleted |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -57,19 +58,21 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (f768ae0), locally with Rust `1.100.1` on 2026-11-30:
+On merged `main` (7541a5c), locally with Rust `1.100.1` on 2026-11-30:
 
 ```text
 cargo fmt -- --check: passed
 cargo test: passed
 
-28 library tests
+29 library tests
 10 generic CLI tests
 15 Phase 2 integration tests
 9 Phase 3 integration tests
-11 Phase 4 integration tests
+15 Phase 4 integration tests
 0 failures
 ```
+
+CI: `.github/workflows/ci.yml` runs fmt/test/Linux-target dependency audit on push and PR to `main`.
 
 Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` pattern. Production deps: `clap`, `serde`, `serde_json`, `object 0.41.0` (compression disabled), `iced-x86 1.22.0` (+`lazy_static`), `gimli 0.34.0` (+`stable_deref_trait`, `fallible-iterator`).
 
