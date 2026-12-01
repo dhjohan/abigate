@@ -22,6 +22,7 @@ This file is the single living source for phase status and next actions; `AGENTS
 | docs | `docs/agents-no-code-comments` | [#11](https://github.com/dhjohan/abigate/pull/11) | merged | AGENTS.md rule: agents must not add code comments |
 | 4 | `phase-4-eh-frame-function-recovery` | [#12](https://github.com/dhjohan/abigate/pull/12) | merged | gimli FDE recovery (symtab fallback, synthetic names), per-function decode, startup set (entry/.init_array/.init/_init/_start) → `STARTUP_ISA_UNSUPPORTED`, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
 | 4+ | `phase-4-review-fixes` | [#14](https://github.com/dhjohan/abigate/pull/14) | merged | per-class evidence samples, zero-FDE handling, dataset feature-set equality test, init_array/symbol-estimate edges |
+| 4++ | `review-group-b` | [#16](https://github.com/dhjohan/abigate/pull/16) | merged | malformed .eh_frame degrades to ANALYSIS_LIMIT instead of aborting; missing_features() helper; no-recovery negative test |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -56,7 +57,7 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (afe80bc), locally with Rust `1.100.1` on 2026-11-30:
+On merged `main` (f768ae0), locally with Rust `1.100.1` on 2026-11-30:
 
 ```text
 cargo fmt -- --check: passed
@@ -66,7 +67,7 @@ cargo test: passed
 10 generic CLI tests
 15 Phase 2 integration tests
 9 Phase 3 integration tests
-10 Phase 4 integration tests
+11 Phase 4 integration tests
 0 failures
 ```
 
