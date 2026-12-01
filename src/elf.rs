@@ -3,7 +3,7 @@ use object::read::elf::{ElfFile64, ProgramHeader};
 use object::read::{ImportFlags, NameOrOrdinal, Object, ObjectSymbol};
 use object::{Architecture, Endianness};
 
-use crate::error::{AppError, Result};
+use crate::error::{elf_input_error as input_error, Result};
 use crate::input::{MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
 use crate::scan;
 
@@ -94,10 +94,6 @@ pub struct ElfFacts {
     pub declared_isa_level: Option<String>,
     pub instruction_scan: Option<InstructionScan>,
     pub notes: Vec<String>,
-}
-
-pub(crate) fn input_error(context: &str, error: impl std::fmt::Display) -> AppError {
-    AppError::Input(format!("malformed ELF ({context}): {error}"))
 }
 
 fn bytes_to_string(bytes: &[u8]) -> String {

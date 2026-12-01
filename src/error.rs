@@ -7,17 +7,20 @@ use std::fmt;
 pub enum AppError {
     Config(String),
     Input(String),
-    Unsupported(String),
     Io(std::io::Error),
 }
 
 impl AppError {
     pub fn exit_code(&self) -> i32 {
         match self {
-            AppError::Config(_) | AppError::Input(_) | AppError::Unsupported(_) => 2,
+            AppError::Config(_) | AppError::Input(_) => 2,
             AppError::Io(_) => 2,
         }
     }
+}
+
+pub(crate) fn elf_input_error(context: &str, error: impl std::fmt::Display) -> AppError {
+    AppError::Input(format!("malformed ELF ({context}): {error}"))
 }
 
 impl fmt::Display for AppError {
@@ -25,7 +28,6 @@ impl fmt::Display for AppError {
         match self {
             AppError::Config(message) => write!(f, "configuration error: {message}"),
             AppError::Input(message) => write!(f, "input error: {message}"),
-            AppError::Unsupported(message) => write!(f, "unsupported: {message}"),
             AppError::Io(error) => write!(f, "io error: {error}"),
         }
     }

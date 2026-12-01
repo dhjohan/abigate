@@ -6,7 +6,7 @@
 |---|---|---|---|
 | ELF/object parsing | `object` 0.41 | `default-features = false`, `features = ["read", "elf", "std"]` | Pure-Rust object reader. Compression support is intentionally disabled so no C compression dependency is pulled in; abigate will decompress streams itself. |
 | `.eh_frame` parsing | `gimli` 0.34 | `default-features = false`, `features = ["read", "endian-reader", "std"]` | Pure-Rust DWARF/CFI reader used for stripped function recovery. |
-| x86-64 decode/features | `iced-x86` 1.22 | `default-features = false`, `features = ["std", "decoder", "instr_info", "intel"]` | Pure-Rust decoder with CPUID feature metadata. Capstone is explicitly rejected. |
+| x86-64 decode/features | `iced-x86` 1.22 | `default-features = false`, `features = ["std", "decoder", "instr_info"]` | Pure-Rust decoder with CPUID feature metadata. Capstone is explicitly rejected. The `intel` formatter feature was dropped after Phase 4: evidence uses `Code` debug names, never `IntelFormatter`. |
 | zstd decompression | `ruzstd` 0.9 | default decoder | Pure-Rust zstd decoder. The normal `zstd` crate binds to C by default, so it is rejected for this product contract. |
 
 ## Explicitly rejected
