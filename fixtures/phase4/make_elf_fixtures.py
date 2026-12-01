@@ -11,7 +11,11 @@ Synthetic, never executed. Each fixture has one or two named functions in
 - stripped_fde_only.elf: no symtab, FDEs only -> synthetic function names
 - no_eh_frame.elf:     AVX2 but no .eh_frame and no symtab -> UNGUARDED_ISA plus
                        ANALYSIS_LIMIT (function recovery unavailable)
-- malformed_eh_frame.elf: corrupt .eh_frame -> controlled input error, no panic
+- malformed_eh_frame.elf: corrupt .eh_frame -> degrades to ANALYSIS_LIMIT
+                       (INCOMPLETE), analysis continues, no panic
+- no_eh_frame_baseline.elf: baseline code, no .eh_frame, no symtab -> PASS
+                       (missing recovery alone does not fail when nothing
+                       unsupported was observed)
 - many_sse_then_startup_avx2.elf: >8 SSE samples in a helper, AVX2 in _start;
                        startup evidence must still cite _start, not the helper
 - empty_eh_frame.elf:  .eh_frame with a CIE but zero FDEs, no symtab, AVX2;
@@ -245,6 +249,9 @@ FIXTURES = {
         entry=addr_of(0),
         init_array=[addr_of(0)],
         init_array_trailing=b"\x00\x00\x00",
+    ),
+    "no_eh_frame_baseline.elf": build_elf(
+        [("_start", START)], entry=addr_of(0), with_symtab=False, eh_frame=False
     ),
 }
 

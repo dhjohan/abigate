@@ -9,8 +9,9 @@ for instructions that provably run at startup.
 Supported:
 
 - `.eh_frame` FDE recovery with `gimli` (pinned pure-Rust, per
-  `docs/phase-0/dependency-decisions.md`), capped at `MAX_FUNCTIONS`; malformed
-  `.eh_frame` is a controlled input error (exit 2), never a panic;
+  `docs/phase-0/dependency-decisions.md`), capped at `MAX_FUNCTIONS`; a malformed
+  `.eh_frame` degrades to `ANALYSIS_LIMIT` (INCOMPLETE) with linear-sweep
+  fallback instead of aborting the whole analysis — never a panic;
 - symtab fallback for function ranges when `.eh_frame` is absent but a symbol
   table exists;
 - deterministic synthetic names (`fcn_0x…`) for FDE-only stripped binaries;
@@ -62,7 +63,7 @@ abigate check fixtures/phase4/nonstartup_avx2.elf --target cpu:x86-64-v2,cpu:x86
 # FAIL, exit 1: UNGUARDED_ISA in helper; v3 PASS
 
 abigate check fixtures/phase4/malformed_eh_frame.elf --target cpu:x86-64-v1
-# controlled input error, exit 2
+# INCOMPLETE (ANALYSIS_LIMIT), exit 2 strict; exit 0 with --allow-incomplete
 ```
 
 ## Verified result
@@ -71,8 +72,9 @@ Verified locally on 2026-11-30:
 
 - `cargo fmt -- --check` passes.
 - `cargo test` passes: 28 library tests, 10 generic CLI tests, 15 Phase 2 tests,
-  9 Phase 3 tests, 10 Phase 4 integration tests (including per-class evidence
-  sample pools, zero-FDE handling, and the dataset feature-set equality test).
+  9 Phase 3 tests, 11 Phase 4 integration tests (including per-class evidence
+  sample pools, zero-FDE handling, malformed-`.eh_frame` degradation, the
+  no-recovery negative case, and the dataset feature-set equality test).
 - Linux-target dependency audit adds only `gimli 0.34` (+`stable_deref_trait`,
   `fallible-iterator`); no `cc`, `zstd-sys`, `libc`, or `capstone` pattern.
 - JSON output is byte-stable across repeated runs.

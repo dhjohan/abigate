@@ -114,6 +114,25 @@ where
         .collect()
 }
 
+fn missing_features(
+    profiles: &[TargetProfile],
+    affected: &[String],
+    features: &BTreeSet<String>,
+    exclude: Option<&BTreeSet<String>>,
+) -> BTreeSet<String> {
+    affected
+        .iter()
+        .filter_map(|id| profiles.iter().find(|p| &p.id == id))
+        .flat_map(|profile| {
+            features
+                .difference(&profile.cpu.features)
+                .filter(|f| exclude.is_none_or(|e| !e.contains(*f)))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub fn evaluate(
     dataset: &Dataset,
     profiles: &[TargetProfile],
@@ -538,7 +557,23 @@ fn evaluate_observed_isa(
             arch_targets.clone(),
         );
     }
-    if !scan.has_eh_frame && !scan.has_symtab {
+    if let Some(error) = &scan.eh_frame_error {
+        coverage.notes.push(format!(
+            "{path}: malformed .eh_frame ({error}); function recovery unavailable, linear sweep only"
+        ));
+        push_finding(
+            findings,
+            path,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            format!(
+                "malformed .eh_frame ({error}); function recovery unavailable, linear sweep only"
+            ),
+            None,
+            arch_targets.clone(),
+        );
+    }
+    if !scan.has_eh_frame && !scan.has_symtab && scan.eh_frame_error.is_none() {
         let matters = target_ids(profiles, |p| {
             p.architecture == elf.architecture
                 && !p.cpu.features.is_superset(&scan.observed_features)
@@ -570,16 +605,7 @@ fn evaluate_observed_isa(
             p.architecture == elf.architecture && !p.cpu.features.is_superset(startup_features)
         });
         if !affected_startup.is_empty() {
-            let missing_set: BTreeSet<String> = affected_startup
-                .iter()
-                .filter_map(|id| profiles.iter().find(|p| &p.id == id))
-                .flat_map(|profile| {
-                    startup_features
-                        .difference(&profile.cpu.features)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+            let missing_set = missing_features(profiles, &affected_startup, startup_features, None);
             let sample = scan
                 .samples
                 .iter()
@@ -644,17 +670,12 @@ fn evaluate_observed_isa(
     if affected_unguarded.is_empty() {
         return;
     }
-    let missing_set: BTreeSet<String> = affected_unguarded
-        .iter()
-        .filter_map(|id| profiles.iter().find(|p| &p.id == id))
-        .flat_map(|profile| {
-            scan.observed_features
-                .difference(&profile.cpu.features)
-                .filter(|f| !startup_features.contains(*f))
-                .cloned()
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let missing_set = missing_features(
+        profiles,
+        &affected_unguarded,
+        &scan.observed_features,
+        Some(startup_features),
+    );
     let missing: Vec<String> = missing_set.iter().cloned().collect();
     // Evidence must point at an instruction that is actually unsupported on an
     // affected target, not merely the first feature-carrying instruction.
