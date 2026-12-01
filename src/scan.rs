@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use iced_x86::{Decoder, DecoderOptions, Instruction};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic};
 use object::elf;
 use object::read::elf::ElfFile64;
 use object::read::{Object, ObjectSection, ObjectSymbol};
@@ -33,6 +33,15 @@ pub struct FunctionRange {
     pub name: Option<String>,
     pub startup: bool,
     pub startup_reason: Option<String>,
+    pub features: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DispatchIdiom {
+    pub function: Option<String>,
+    pub start: u64,
+    pub cpuid: bool,
+    pub xgetbv: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +80,9 @@ pub struct InstructionScan {
     pub uncovered_executable_bytes: u64,
     pub init_array_partial: bool,
     pub eh_frame_error: Option<String>,
+    pub call_edges: Vec<(u64, u64)>,
+    pub unresolved_indirect_edges: u32,
+    pub dispatch: Vec<DispatchIdiom>,
 }
 
 struct ScanUnit<'a> {
@@ -79,6 +91,7 @@ struct ScanUnit<'a> {
     base_file_offset: u64,
     section: String,
     function: Option<String>,
+    function_index: Option<usize>,
     startup: bool,
     startup_reason: Option<String>,
 }
@@ -92,6 +105,7 @@ fn scan_slice(
     base_file_offset: u64,
     section_name: &str,
     function: Option<&str>,
+    function_index: Option<usize>,
     startup: bool,
     startup_reason: Option<&str>,
     scan: &mut InstructionScan,
@@ -102,6 +116,8 @@ fn scan_slice(
     scan.executable_bytes += data.len() as u64;
     let mut decoder = Decoder::with_ip(64, data, base_ip, DecoderOptions::NONE);
     let mut instruction = Instruction::default();
+    let mut has_cpuid = false;
+    let mut has_xgetbv = false;
     let mut pos = 0usize;
     while pos < data.len() {
         if scan.decoded_bytes >= max_bytes || scan.instruction_count >= max_instructions {
@@ -118,6 +134,23 @@ fn scan_slice(
             pos += 1;
             continue;
         }
+        match instruction.mnemonic() {
+            Mnemonic::Cpuid => has_cpuid = true,
+            Mnemonic::Xgetbv => has_xgetbv = true,
+            _ => {}
+        }
+        match instruction.flow_control() {
+            FlowControl::Call => {
+                if (scan.call_edges.len() as u64) < crate::input::MAX_CALL_EDGES {
+                    scan.call_edges
+                        .push((instruction.ip(), instruction.near_branch_target()));
+                }
+            }
+            FlowControl::IndirectCall => {
+                scan.unresolved_indirect_edges += 1;
+            }
+            _ => {}
+        }
         let mut mapped = BTreeSet::new();
         let mut unmapped = Vec::new();
         cpu::map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
@@ -126,6 +159,11 @@ fn scan_slice(
             if startup {
                 scan.startup_features.insert(feature.clone());
             }
+        }
+        if let Some(index) = function_index {
+            scan.functions[index]
+                .features
+                .extend(mapped.iter().cloned());
         }
         for feature in &unmapped {
             if !scan.unmapped_features.contains(feature) {
@@ -148,6 +186,14 @@ fn scan_slice(
         scan.instruction_count += 1;
         scan.decoded_bytes += len as u64;
         pos += len;
+    }
+    if has_cpuid || has_xgetbv {
+        scan.dispatch.push(DispatchIdiom {
+            function: function.map(str::to_string),
+            start: base_ip,
+            cpuid: has_cpuid,
+            xgetbv: has_xgetbv,
+        });
     }
 }
 
@@ -312,6 +358,7 @@ pub(crate) fn scan_executable_regions<'data>(
                 .or_else(|| Some(format!("fcn_{start:#x}"))),
             startup: false,
             startup_reason: None,
+            features: BTreeSet::new(),
         });
     }
     functions.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
@@ -379,13 +426,13 @@ pub(crate) fn scan_executable_regions<'data>(
         }
     }
     scan.startup_ranges = startup_ranges.clone();
-    scan.has_eh_frame = !scan.functions.is_empty();
+    scan.has_eh_frame = !functions.is_empty();
     scan.init_array_partial = init_array_partial;
     scan.functions = functions.clone();
 
     exec_sections.sort_by_key(|s| s.addr);
     let mut units: Vec<ScanUnit> = Vec::new();
-    for function in &functions {
+    for (index, function) in functions.iter().enumerate() {
         let Some(section) = exec_sections
             .iter()
             .find(|s| s.name == function.section && function.start >= s.addr)
@@ -400,6 +447,7 @@ pub(crate) fn scan_executable_regions<'data>(
             base_file_offset: section.file_offset + offset as u64,
             section: section.name.clone(),
             function: function.name.clone(),
+            function_index: Some(index),
             startup: function.startup,
             startup_reason: function.startup_reason.clone(),
         });
@@ -420,6 +468,7 @@ pub(crate) fn scan_executable_regions<'data>(
                     base_file_offset: section.file_offset + offset as u64,
                     section: section.name.clone(),
                     function: None,
+                    function_index: None,
                     startup,
                     startup_reason: None,
                 });
@@ -439,6 +488,7 @@ pub(crate) fn scan_executable_regions<'data>(
                 base_file_offset: section.file_offset + offset as u64,
                 section: section.name.clone(),
                 function: None,
+                function_index: None,
                 startup,
                 startup_reason: None,
             });
@@ -453,6 +503,7 @@ pub(crate) fn scan_executable_regions<'data>(
             unit.base_file_offset,
             &unit.section,
             unit.function.as_deref(),
+            unit.function_index,
             unit.startup,
             unit.startup_reason.as_deref(),
             &mut scan,
@@ -464,6 +515,58 @@ pub(crate) fn scan_executable_regions<'data>(
             break;
         }
     }
+
+    // Phase 5: startup reachability through direct call edges (transitive
+    // closure over recovered functions). No indirect-edge following.
+    let mut queue: Vec<usize> = scan
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.startup)
+        .map(|(i, _)| i)
+        .collect();
+    let mut visited: BTreeSet<usize> = queue.iter().copied().collect();
+    while let Some(index) = queue.pop() {
+        let (start, end) = (scan.functions[index].start, scan.functions[index].end);
+        for (from, to) in &scan.call_edges {
+            if *from < start || *from >= end {
+                continue;
+            }
+            let Some(target) = scan
+                .functions
+                .iter()
+                .position(|f| *to >= f.start && *to < f.end)
+            else {
+                continue;
+            };
+            if visited.insert(target) {
+                scan.functions[target].startup = true;
+                scan.functions[target].startup_reason = Some("startup call edge".to_string());
+                scan.functions[target]
+                    .features
+                    .clone()
+                    .iter()
+                    .for_each(|f| {
+                        scan.startup_features.insert(f.clone());
+                    });
+                queue.push(target);
+            }
+        }
+    }
+
+    for sample in scan.samples.iter_mut() {
+        if sample.function.is_some() {
+            if let Some(function) = scan
+                .functions
+                .iter()
+                .find(|f| sample.virtual_address >= f.start && sample.virtual_address < f.end)
+            {
+                sample.startup = function.startup;
+                sample.startup_reason = function.startup_reason.clone();
+            }
+        }
+    }
+
     scan.unmapped_features.sort();
     scan.unmapped_features.dedup();
     scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
@@ -481,6 +584,7 @@ mod tests {
             0x1000,
             0,
             ".text",
+            None,
             None,
             false,
             None,
@@ -530,6 +634,7 @@ mod tests {
             0,
             ".text",
             None,
+            None,
             false,
             None,
             &mut scan,
@@ -553,6 +658,7 @@ mod tests {
             0x1000,
             ".text",
             Some("main"),
+            None,
             true,
             Some("entry point"),
             &mut scan,

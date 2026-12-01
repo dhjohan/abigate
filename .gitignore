@@ -7,3 +7,5 @@ node_modules/
 .venv/
 *.log
 .DS_Store
+
+__pycache__/
