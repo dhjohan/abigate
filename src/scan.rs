@@ -29,7 +29,7 @@ pub struct InstructionSample {
 pub struct FunctionRange {
     pub start: u64,
     pub end: u64,
-    pub section: String,
+    pub section_index: usize,
     pub name: Option<String>,
     pub startup: bool,
     pub startup_reason: Option<String>,
@@ -51,8 +51,6 @@ pub struct StartupRange {
     pub reason: String,
 }
 
-/// Result of the Phase 3 linear sweep over SHF_EXECINSTR sections.
-///
 /// The sweep decodes raw bytes, so it may include non-code data (jump tables,
 /// constant pools); evaluators must word findings accordingly.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,8 +68,6 @@ pub struct InstructionScan {
     pub truncated: bool,
     pub samples: Vec<InstructionSample>,
     pub functions: Vec<FunctionRange>,
-    pub startup_ranges: Vec<StartupRange>,
-    pub entry_point: Option<u64>,
     pub has_eh_frame: bool,
     pub has_symtab: bool,
     pub functions_total_estimate: Option<u32>,
@@ -200,8 +196,45 @@ fn scan_slice(
 struct ExecSection<'a> {
     name: String,
     addr: u64,
+    end: u64,
     data: &'a [u8],
     file_offset: u64,
+}
+
+fn checked_address_end(addr: u64, len: usize, context: &str) -> Result<u64> {
+    addr.checked_add(len as u64)
+        .ok_or_else(|| input_error(context, "address range overflow"))
+}
+
+fn checked_section_slice<'data>(
+    section: &ExecSection<'data>,
+    start: u64,
+    end: u64,
+) -> Result<(u64, &'data [u8])> {
+    if start < section.addr || end < start || end > section.end {
+        return Err(input_error(
+            "executable section range",
+            format!(
+                "range {start:#x}..{end:#x} is outside {} at {:#x}..{:#x}",
+                section.name, section.addr, section.end
+            ),
+        ));
+    }
+    let offset = usize::try_from(start - section.addr)
+        .map_err(|error| input_error("executable section offset", error))?;
+    let end_offset = usize::try_from(end - section.addr)
+        .map_err(|error| input_error("executable section offset", error))?;
+    let data = section.data.get(offset..end_offset).ok_or_else(|| {
+        input_error(
+            "executable section range",
+            format!("range {start:#x}..{end:#x} exceeds the file-backed section data"),
+        )
+    })?;
+    let file_offset = section
+        .file_offset
+        .checked_add(offset as u64)
+        .ok_or_else(|| input_error("executable section file offset", "offset overflow"))?;
+    Ok((file_offset, data))
 }
 
 fn add_startup_point(
@@ -229,9 +262,9 @@ fn add_startup_point(
     }
     if let Some(section) = exec_sections
         .iter()
-        .find(|s| addr >= s.addr && addr < s.addr + s.data.len() as u64)
+        .find(|s| addr >= s.addr && addr < s.end)
     {
-        let end = (addr + 32).min(section.addr + section.data.len() as u64);
+        let end = addr.saturating_add(32).min(section.end);
         startup_ranges.push(StartupRange {
             start: addr,
             end,
@@ -279,18 +312,24 @@ pub(crate) fn scan_executable_regions<'data>(
             eh_frame_data = Some(data);
         }
         if name == ".init" && sh_flags.contains(elf::SHF_EXECINSTR) {
-            init_section = Some((section.address(), section.address() + data.len() as u64));
+            let start = section.address();
+            let end = checked_address_end(start, data.len(), ".init section address")?;
+            init_section = Some((start, end));
         }
         if sh_flags.contains(elf::SHF_EXECINSTR) && !data.is_empty() {
             let file_offset = section.file_range().map(|range| range.0).unwrap_or(0);
+            let addr = section.address();
+            let end = checked_address_end(addr, data.len(), "executable section address")?;
             exec_sections.push(ExecSection {
                 name: name.to_string(),
-                addr: section.address(),
+                addr,
+                end,
                 data,
                 file_offset,
             });
         }
     }
+    exec_sections.sort_by_key(|section| section.addr);
 
     let mut func_symbols: BTreeMap<u64, String> = BTreeMap::new();
     let mut func_symbol_ranges: Vec<(u64, u64)> = Vec::new();
@@ -311,13 +350,11 @@ pub(crate) fn scan_executable_regions<'data>(
             .or_insert_with(|| name.to_string());
     }
     if scan.has_symtab {
-        scan.functions_total_estimate = Some(seen_symbols.len() as u32);
+        scan.functions_total_estimate = Some(u32::try_from(seen_symbols.len()).unwrap_or(u32::MAX));
     }
 
     let entry_raw = file.elf_header().e_entry.get(endian);
-    if entry_raw != 0 {
-        scan.entry_point = Some(entry_raw);
-    }
+    let entry_point = (entry_raw != 0).then_some(entry_raw);
 
     let mut raw_ranges: Vec<(u64, u64)> = Vec::new();
     if let Some(data) = &eh_frame_data {
@@ -337,21 +374,22 @@ pub(crate) fn scan_executable_regions<'data>(
 
     let mut functions: Vec<FunctionRange> = Vec::new();
     for (start_raw, end_raw) in raw_ranges {
-        let Some(section) = exec_sections
+        let Some((section_index, section)) = exec_sections
             .iter()
-            .find(|s| start_raw >= s.addr && start_raw < s.addr + s.data.len() as u64)
+            .enumerate()
+            .find(|(_, section)| start_raw >= section.addr && start_raw < section.end)
         else {
             continue;
         };
         let start = start_raw.max(section.addr);
-        let end = end_raw.min(section.addr + section.data.len() as u64);
+        let end = end_raw.min(section.end);
         if end <= start {
             continue;
         }
         functions.push(FunctionRange {
             start,
             end,
-            section: section.name.clone(),
+            section_index,
             name: func_symbols
                 .get(&start)
                 .cloned()
@@ -375,7 +413,7 @@ pub(crate) fn scan_executable_regions<'data>(
     let mut functions = deduped;
 
     let mut startup_ranges: Vec<StartupRange> = Vec::new();
-    if let Some(entry) = scan.entry_point {
+    if let Some(entry) = entry_point {
         add_startup_point(
             entry,
             "entry point".to_string(),
@@ -425,26 +463,24 @@ pub(crate) fn scan_executable_regions<'data>(
             }
         }
     }
-    scan.startup_ranges = startup_ranges.clone();
     scan.has_eh_frame = !functions.is_empty();
     scan.init_array_partial = init_array_partial;
     scan.functions = functions.clone();
 
-    exec_sections.sort_by_key(|s| s.addr);
     let mut units: Vec<ScanUnit> = Vec::new();
     for (index, function) in functions.iter().enumerate() {
-        let Some(section) = exec_sections
-            .iter()
-            .find(|s| s.name == function.section && function.start >= s.addr)
-        else {
-            continue;
-        };
-        let offset = (function.start - section.addr) as usize;
-        let len = (function.end - function.start) as usize;
+        let section = exec_sections.get(function.section_index).ok_or_else(|| {
+            input_error(
+                "executable section index",
+                format!("missing section {}", function.section_index),
+            )
+        })?;
+        let (base_file_offset, data) =
+            checked_section_slice(section, function.start, function.end)?;
         units.push(ScanUnit {
-            data: &section.data[offset..offset + len],
+            data,
             base_ip: function.start,
-            base_file_offset: section.file_offset + offset as u64,
+            base_file_offset,
             section: section.name.clone(),
             function: function.name.clone(),
             function_index: Some(index),
@@ -452,20 +488,23 @@ pub(crate) fn scan_executable_regions<'data>(
             startup_reason: function.startup_reason.clone(),
         });
     }
-    for section in &exec_sections {
-        let section_end = section.addr + section.data.len() as u64;
+    for (section_index, section) in exec_sections.iter().enumerate() {
+        let section_end = section.end;
         let mut cursor = section.addr;
-        for function in functions.iter().filter(|f| f.section == section.name) {
+        for function in functions
+            .iter()
+            .filter(|function| function.section_index == section_index)
+        {
             if function.start > cursor {
-                let offset = (cursor - section.addr) as usize;
-                let len = (function.start - cursor) as usize;
                 let startup = startup_ranges
                     .iter()
-                    .any(|r| r.start < function.start && cursor < r.end);
+                    .any(|range| range.start < function.start && cursor < range.end);
+                let (base_file_offset, data) =
+                    checked_section_slice(section, cursor, function.start)?;
                 units.push(ScanUnit {
-                    data: &section.data[offset..offset + len],
+                    data,
                     base_ip: cursor,
-                    base_file_offset: section.file_offset + offset as u64,
+                    base_file_offset,
                     section: section.name.clone(),
                     function: None,
                     function_index: None,
@@ -477,15 +516,14 @@ pub(crate) fn scan_executable_regions<'data>(
             cursor = cursor.max(function.end);
         }
         if cursor < section_end {
-            let offset = (cursor - section.addr) as usize;
-            let len = (section_end - cursor) as usize;
             let startup = startup_ranges
                 .iter()
-                .any(|r| r.start < section_end && cursor < r.end);
+                .any(|range| range.start < section_end && cursor < range.end);
+            let (base_file_offset, data) = checked_section_slice(section, cursor, section_end)?;
             units.push(ScanUnit {
-                data: &section.data[offset..offset + len],
+                data,
                 base_ip: cursor,
-                base_file_offset: section.file_offset + offset as u64,
+                base_file_offset,
                 section: section.name.clone(),
                 function: None,
                 function_index: None,
@@ -516,8 +554,6 @@ pub(crate) fn scan_executable_regions<'data>(
         }
     }
 
-    // Phase 5: startup reachability through direct call edges (transitive
-    // closure over recovered functions). No indirect-edge following.
     let mut queue: Vec<usize> = scan
         .functions
         .iter()
@@ -542,13 +578,8 @@ pub(crate) fn scan_executable_regions<'data>(
             if visited.insert(target) {
                 scan.functions[target].startup = true;
                 scan.functions[target].startup_reason = Some("startup call edge".to_string());
-                scan.functions[target]
-                    .features
-                    .clone()
-                    .iter()
-                    .for_each(|f| {
-                        scan.startup_features.insert(f.clone());
-                    });
+                scan.startup_features
+                    .extend(scan.functions[target].features.iter().cloned());
                 queue.push(target);
             }
         }

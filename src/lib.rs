@@ -1,7 +1,4 @@
 //! abigate core library.
-//!
-//! Phase 1 intentionally exposes the frozen contracts and target model. Later
-//! phases plug ELF/archive/image analysis into the same report model.
 
 pub mod analyze;
 pub mod cli;

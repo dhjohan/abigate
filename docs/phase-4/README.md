@@ -33,16 +33,19 @@ Supported:
   the linear sweep already covers every executable byte and recovery could not
   change the verdict).
 
-Not supported yet (Phase 5): call-graph edges, dispatch-guard recognition
-(CPUID/XGETBV/IFUNC), `SAFE_DISPATCHED`/`UNKNOWN_DISPATCH`.
+Implemented later beyond Phase 4: call-graph edges and conservative
+`UNKNOWN_DISPATCH` reporting (Phase 5). Still not supported: a proven
+`SAFE_DISPATCHED` verdict, indirect-edge following (GOT/PLT), and tail-call
+edges.
 
 ## Fixtures and tests
 
-- `fixtures/phase4/make_elf_fixtures.py` generates six synthetic ELFs (entry
-  AVX2, non-startup AVX2, `.init_array` AVX2, FDE-only stripped, no-`.eh_frame`,
-  malformed `.eh_frame`); checked in.
-- `tests/phase4.rs`: 7 integration tests (startup vs unguarded classes, init_array
-  reason, synthetic names, analysis-limit, malformed input, determinism).
+- `fixtures/phase4/make_elf_fixtures.py` generates 17 synthetic ELFs covering
+  startup classification, recovery fallbacks, malformed unwind data, duplicate
+  section names, and address-range bounds; checked in.
+- `tests/phase4.rs`: 19 integration tests covering startup vs unguarded classes,
+  recovery and analysis-limit paths, malformed input, section identity, address
+  bounds, CPU overrides, and determinism.
 - Unit tests: `src/ehframe.rs` (FDE recovery, malformed input).
 
 ## Exit gate
@@ -68,13 +71,14 @@ abigate check fixtures/phase4/malformed_eh_frame.elf --target cpu:x86-64-v1
 
 ## Verified result
 
-Verified locally on 2026-11-30:
+Verified locally on 2026-12-01 with Rust `1.100.1` after the scan-robustness fix and cleanups:
 
 - `cargo fmt -- --check` passes.
-- `cargo test` passes: 28 library tests, 10 generic CLI tests, 15 Phase 2 tests,
-  9 Phase 3 tests, 11 Phase 4 integration tests (including per-class evidence
+- `cargo test` passes: 29 library tests, 10 generic CLI tests, 15 Phase 2 tests,
+  9 Phase 3 tests, 19 Phase 4 integration tests (including per-class evidence
   sample pools, zero-FDE handling, malformed-`.eh_frame` degradation, the
-  no-recovery negative case, and the dataset feature-set equality test).
+  no-recovery negative case, the dataset feature-set equality test, plus
+  duplicate-section identity and address-bounds regressions), and 7 Phase 5 tests.
 - Linux-target dependency audit adds only `gimli 0.34` (+`stable_deref_trait`,
   `fallible-iterator`); no `cc`, `zstd-sys`, `libc`, or `capstone` pattern.
 - JSON output is byte-stable across repeated runs.

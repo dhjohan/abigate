@@ -61,7 +61,7 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (de7a538), locally with Rust `1.100.1` on 2026-12-01:
+On merged `main` (62c4a95), locally with Rust `1.100.1` on 2026-12-01:
 
 ```text
 cargo fmt -- --check: passed
@@ -72,6 +72,21 @@ cargo test: passed
 15 Phase 2 integration tests
 9 Phase 3 integration tests
 15 Phase 4 integration tests
+7 Phase 5 integration tests
+0 failures
+```
+
+Current working tree (uncommitted scan-robustness fix plus cleanups) on the same toolchain, 2026-12-01:
+
+```text
+cargo fmt -- --check: passed
+cargo test: passed
+
+29 library tests
+10 generic CLI tests
+15 Phase 2 integration tests
+9 Phase 3 integration tests
+19 Phase 4 integration tests
 7 Phase 5 integration tests
 0 failures
 ```
@@ -91,7 +106,6 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 4 — stripped function recovery + startup | done | src/ehframe.rs, elf.rs function decode, evaluate.rs startup classification, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
 | 5 — dispatch-aware CFG | done | scan.rs call edges + startup closure, evaluate.rs UNKNOWN_DISPATCH, fixtures/phase5, tests/phase5.rs, docs/phase-5 |
 | 6 — archives + local deps | next | tar/gz/zst/zip streaming, `$ORIGIN`, resource limits |
-| 6 — archives + local deps | not started | tar/gz/zst/zip streaming, `$ORIGIN`, resource limits |
 | 7 — wheels + Node addons | not started | PEP 600/825 checks, `.libs`, `.node` |
 | 8 — Docker/OCI images | not started | Docker save + OCI layout, whiteouts, final FS visibility |
 | 9 — policy + reports | not started | `.abigate.toml`, waivers, SARIF 2.1.0, HTML |
@@ -115,13 +129,12 @@ cargo test
 cargo tree --target x86_64-unknown-linux-gnu -e normal,build
 ```
 
-Open one PR for Phase 5, merge it, and update this file.
+Open one PR for Phase 6, merge it, and update this file.
 
 ## Open risks / release gates
 
 - Dataset values for newer distros are provisional and need provenance verification before v0.1.
 - `ruzstd` is pure Rust but slower than C zstd; benchmark before performance claims.
 - Add `LICENSE-MIT` and `LICENSE-APACHE` files before the first public release.
-- Add CI workflow for fmt/test/dependency audit before release.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
 - Wrapper downloads must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.

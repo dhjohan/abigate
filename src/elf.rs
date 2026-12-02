@@ -24,9 +24,6 @@ pub struct NormalizedVersion {
     pub version: Option<String>,
 }
 
-/// Normalize ELF version-need strings. Known glibc namespaces are split into
-/// namespace/version for dataset lookup; GLIBC_PRIVATE is dedicated; all other
-/// namespaces are preserved raw and treated as unsupported in Phase 2.
 pub fn normalize_version(raw: &str) -> NormalizedVersion {
     let raw = raw.to_string();
     if raw == "GLIBC_PRIVATE" {
@@ -231,11 +228,10 @@ pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
                 .to_string(),
         );
     }
-    if facts.gnu_property_isa_needed_bits.is_some() {
-        facts.notes.push(format!(
-            "GNU_PROPERTY_X86_ISA_1_NEEDED bits {:#x}",
-            facts.gnu_property_isa_needed_bits.unwrap()
-        ));
+    if let Some(bits) = facts.gnu_property_isa_needed_bits {
+        facts
+            .notes
+            .push(format!("GNU_PROPERTY_X86_ISA_1_NEEDED bits {bits:#x}"));
     }
     if facts.architecture_supported {
         facts.instruction_scan = Some(scan::scan_executable_regions(

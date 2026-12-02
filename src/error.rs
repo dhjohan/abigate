@@ -1,8 +1,5 @@
 use std::fmt;
 
-/// Application errors. In Phase 1 every operational/configuration error maps
-/// to exit code 2; compatibility violations (exit code 1) are introduced by the
-/// analysis pipeline in later phases.
 #[derive(Debug)]
 pub enum AppError {
     Config(String),

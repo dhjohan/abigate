@@ -68,24 +68,7 @@ mod tests {
     }
 
     fn sample_eh_frame(addr: u64, len: u64) -> Vec<u8> {
-        let cie_body = [
-            0u32.to_le_bytes().to_vec(),
-            vec![1, 0],
-            uleb(1),
-            sleb(-8),
-            uleb(16),
-        ]
-        .concat();
-        let mut cie = (cie_body.len() as u32).to_le_bytes().to_vec();
-        cie.extend_from_slice(&cie_body);
-        let fde_cie_pointer = cie.len() as u32 + 4;
-        let mut fde_body = fde_cie_pointer.to_le_bytes().to_vec();
-        fde_body.extend_from_slice(&addr.to_le_bytes());
-        fde_body.extend_from_slice(&len.to_le_bytes());
-        let mut fde = (fde_body.len() as u32).to_le_bytes().to_vec();
-        fde.extend_from_slice(&fde_body);
-        cie.extend_from_slice(&fde);
-        cie
+        sample_eh_frame_many(&[(addr, len)])
     }
 
     #[test]
