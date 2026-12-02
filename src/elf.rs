@@ -4,10 +4,7 @@ use object::read::{ImportFlags, NameOrOrdinal, Object, ObjectSymbol};
 use object::{Architecture, Endianness};
 
 use crate::error::{elf_input_error as input_error, Result};
-use crate::input::{MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
-use crate::scan;
-
-pub use crate::scan::{FunctionRange, InstructionSample, InstructionScan, StartupRange};
+use crate::scan::InstructionScan;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VersionKind {
@@ -111,9 +108,11 @@ fn declared_level_from_bits(bits: u32) -> Option<&'static str> {
     }
 }
 
-pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
-    let file =
-        ElfFile64::<Endianness>::parse(bytes).map_err(|error| input_error("header", error))?;
+pub fn parse(bytes: &[u8]) -> Result<ElfFile64<'_, Endianness>> {
+    ElfFile64::<Endianness>::parse(bytes).map_err(|error| input_error("header", error))
+}
+
+pub fn inspect(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
     let endian = file.endian();
     let data = file.data();
 
@@ -232,14 +231,6 @@ pub fn inspect(bytes: &[u8]) -> Result<ElfFacts> {
         facts
             .notes
             .push(format!("GNU_PROPERTY_X86_ISA_1_NEEDED bits {bits:#x}"));
-    }
-    if facts.architecture_supported {
-        facts.instruction_scan = Some(scan::scan_executable_regions(
-            &file,
-            MAX_DECODE_BYTES,
-            MAX_INSTRUCTIONS,
-            MAX_EVIDENCE_SAMPLES,
-        )?);
     }
     Ok(facts)
 }

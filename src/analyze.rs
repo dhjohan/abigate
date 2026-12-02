@@ -2,7 +2,8 @@ use std::path::Path;
 
 use crate::elf::{self, ElfFacts};
 use crate::error::Result;
-use crate::input::InputFormat;
+use crate::input::{InputFormat, MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
+use crate::scan;
 
 #[derive(Clone, Debug)]
 pub struct AnalyzedArtifact {
@@ -16,7 +17,16 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
     let path_string = path.display().to_string();
     match format {
         InputFormat::RawElf => {
-            let facts = elf::inspect(bytes)?;
+            let file = elf::parse(bytes)?;
+            let mut facts = elf::inspect(&file)?;
+            if facts.architecture_supported {
+                facts.instruction_scan = Some(scan::scan_executable_regions(
+                    &file,
+                    MAX_DECODE_BYTES,
+                    MAX_INSTRUCTIONS,
+                    MAX_EVIDENCE_SAMPLES,
+                )?);
+            }
             let mut notes = facts.notes.clone();
             if !facts.unversioned_imports.is_empty() {
                 notes.push(format!(
