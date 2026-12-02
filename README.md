@@ -124,17 +124,18 @@ docs/git-workflow.md phase-branch/PR workflow
 AGENTS.md            durable coding-agent rules
 WORKFLOW_STATE.md    living phase status
 spikes/              Phase 0 dependency proofs
+scripts/check.py     unified verification gate
 ```
 
 ## Development
 
 ```sh
-cargo fmt -- --check
-cargo test
-cargo tree --target x86_64-unknown-linux-gnu -e normal,build
+python scripts/check.py
 ```
 
-Dependency rule: keep the runtime dependency graph pure Rust. Do not add `capstone`, `zstd-sys`, `cc`, or C compression/disassembler crates. Review `cargo tree --target x86_64-unknown-linux-gnu` for forbidden patterns.
+The gate runs formatting, compilation/type-checking, Clippy with warnings denied, the full test suite, and the Linux-target dependency audit. It requires Python 3, `rustfmt`, and `clippy`.
+
+Dependency rule: keep the runtime dependency graph pure Rust. Do not add `capstone`, `zstd-sys`, `cc`, or C compression/disassembler crates. `scripts/check.py` enforces the forbidden-pattern audit.
 
 Fixtures:
 

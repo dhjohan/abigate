@@ -14,20 +14,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
-      - name: Check formatting
-        run: cargo fmt -- --check
-
-      - name: Run tests
-        run: cargo test
-
-      - name: Dependency audit
-        run: |
-          tree="$(cargo tree --target x86_64-unknown-linux-gnu -e normal,build)"
-          echo "$tree"
-          if echo "$tree" | grep -E 'zstd-sys|capstone|libc|cc v[0-9]'; then
-            echo "Native/C build dependency detected; the production stack must remain pure Rust."
-            exit 1
-          fi
-          exit 0
+      - name: Run unified checks
+        run: python3 scripts/check.py
