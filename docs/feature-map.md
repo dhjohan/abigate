@@ -83,6 +83,7 @@ cargo test --test phase5
 - `src/model.rs` report, finding, requirement, location, and coverage contracts.
 - `src/targets.rs` embedded target dataset schema, validation, lookup, and resolution.
 - `scripts/check.py` unified verification gate.
+- `deny.toml` dependency bans, license, and source policy for the CI supply-chain check.
 - `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support.
 
 Boundaries:
