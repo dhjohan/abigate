@@ -38,6 +38,16 @@ These conditions are illustrative of observable proof. Automated proof is mapped
 
 The existing integration tests exercise the compiled CLI, so they are the canonical runtime proof. Add or change tests here only when a capability row has no existing automated proof.
 
+Run the existing compiled-CLI suites with:
+
+```sh
+cargo test --test cli
+cargo test --test phase2
+cargo test --test phase3
+cargo test --test phase4
+cargo test --test phase5
+```
+
 | Capability | Automated proof |
 |---|---|
 | Raw-ELF compatibility verdict | `tests/phase2.rs::static_no_interp_passes_abi_and_cpu_targets`, `tests/phase2.rs::glibc_2_38_fails_rhel8_and_passes_ubuntu24`, `tests/phase3.rs::observed_scan_applies_to_os_targets_too` |

@@ -16,5 +16,5 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Run unified checks
+      - name: Run static checks and runtime integration tests
         run: python3 scripts/check.py

@@ -136,6 +136,14 @@ python scripts/check.py
 
 The gate runs formatting, compilation/type-checking, Clippy with warnings denied, the full test suite, and the Linux-target dependency audit. It requires Python 3, `rustfmt`, and `clippy`.
 
+The test suite includes compiled-CLI integration tests. For fast runtime checks, run:
+
+```sh
+cargo test --test cli
+```
+
+Phase-specific runtime suites are documented in `docs/feature-map.md`.
+
 Dependency rule: keep the runtime dependency graph pure Rust. Do not add `capstone`, `zstd-sys`, `cc`, or C compression/disassembler crates. `scripts/check.py` enforces the forbidden-pattern audit.
 
 Fixtures:
