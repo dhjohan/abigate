@@ -200,7 +200,12 @@ fn json_file_is_created_and_matches_stdout() {
         .expect("run abigate");
     assert_eq!(output.status.code(), Some(0));
     let stdout_json = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-    let file_json = std::fs::read_to_string(&path).expect("json file exists");
+    let file_bytes = abigate::input::read_bounded(
+        std::path::Path::new(&path),
+        abigate::input::MAX_RAW_INPUT_BYTES,
+    )
+    .expect("json file exists");
+    let file_json = String::from_utf8(file_bytes).expect("json file is UTF-8");
     assert_eq!(stdout_json.trim_end(), file_json);
     let parsed: serde_json::Value = serde_json::from_str(&file_json).expect("file is JSON");
     assert_eq!(parsed["verdict"], "INCOMPLETE");
