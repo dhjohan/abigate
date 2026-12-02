@@ -41,6 +41,14 @@ Run before any PR:
 python scripts/check.py
 ```
 
+Runtime verification runs the existing compiled CLI integration tests. The current phase-specific suite list lives in `docs/feature-map.md`. Use the main CLI suite for fast checks:
+
+```sh
+cargo test --test cli
+```
+
+Do not add a separate runtime harness for capabilities already covered by these tests.
+
 Runtime smoke:
 
 ```sh
