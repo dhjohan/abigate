@@ -356,3 +356,70 @@ fn cpu_override_raises_os_target_above_observed_isa() {
     assert_eq!(rhel8["verdict"], "FAIL");
     assert_eq!(rhel8["cpu"], "x86-64-v1");
 }
+
+#[test]
+fn duplicate_executable_section_names_use_the_owning_section() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("duplicate_text_sections.elf"),
+        "--target",
+        "cpu:x86-64-v2",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["coverage"]["functions_recovered"], 2);
+    assert_eq!(report["coverage"]["decoded_bytes"], 11);
+    let finding = find_finding(&report, "UNGUARDED_ISA").unwrap();
+    assert_eq!(finding["location"]["virtual_address"], 0x401000);
+    assert_eq!(finding["location"]["symbol_or_function"], "fcn_0x401000");
+}
+
+#[test]
+fn oversized_function_range_is_clamped_to_file_backed_section_data() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("oversized_fde_range.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["coverage"]["functions_recovered"], 1);
+    assert_eq!(report["coverage"]["decoded_bytes"], 5);
+}
+
+#[test]
+fn startup_window_near_address_limit_does_not_overflow() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("entry_near_address_limit.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["coverage"]["decoded_bytes"], 9);
+    let notes = report["coverage"]["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|note| note
+            .as_str()
+            .unwrap()
+            .contains("4 executable byte(s) outside recovered functions")),
+        "notes: {notes:?}"
+    );
+}
+
+#[test]
+fn overflowing_executable_section_address_is_a_controlled_input_error() {
+    let (code, stdout, stderr) = check(&[
+        "check",
+        &fixture("section_address_overflow.elf"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(stdout.is_empty(), "stdout was: {stdout}");
+    assert!(
+        stderr.contains("address range overflow"),
+        "stderr was: {stderr}"
+    );
+}

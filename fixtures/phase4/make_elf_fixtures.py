@@ -54,6 +54,8 @@ START = BASELINE
 HELPER_AVX2 = AVX2 + b"\xC3"
 INIT_ADDR = BASE_ADDR + 0x1000
 INIT_CODE = AVX2 + b"\xC3"
+SECOND_TEXT_ADDR = BASE_ADDR + 0x1000
+ADDRESS_LIMIT = (1 << 64) - 1
 
 
 def addr_of(index: int) -> int:
@@ -133,6 +135,59 @@ FIXTURES = {
         eh_frame_override=build_eh_frame(
             [(addr_of(0), FUNC_ALIGN), (addr_of(0), 2 * FUNC_ALIGN)]
         ),
+    ),
+    "duplicate_text_sections.elf": build_elf(
+        [("_start", START)],
+        entry=addr_of(0),
+        with_symtab=False,
+        eh_frame=False,
+        eh_frame_override=build_eh_frame(
+            [(addr_of(0), len(START)), (SECOND_TEXT_ADDR, len(HELPER_AVX2))]
+        ),
+        extra_sections=[
+            (
+                b".text",
+                SECOND_TEXT_ADDR,
+                HELPER_AVX2,
+                SHT_PROGBITS,
+                SHF_ALLOC | SHF_EXECINSTR,
+            )
+        ],
+    ),
+    "oversized_fde_range.elf": build_elf(
+        [("_start", START)],
+        entry=addr_of(0),
+        with_symtab=False,
+        eh_frame=False,
+        eh_frame_override=build_eh_frame([(addr_of(0), 0x100)]),
+    ),
+    "entry_near_address_limit.elf": build_elf(
+        [("_start", START)],
+        entry=ADDRESS_LIMIT - 4,
+        extra_sections=[
+            (
+                b".text",
+                ADDRESS_LIMIT - 4,
+                b"\x90" * 4,
+                SHT_PROGBITS,
+                SHF_ALLOC | SHF_EXECINSTR,
+            )
+        ],
+    ),
+    "section_address_overflow.elf": build_elf(
+        [],
+        entry=0,
+        with_symtab=False,
+        eh_frame=False,
+        extra_sections=[
+            (
+                b".text",
+                ADDRESS_LIMIT - 4,
+                b"\x90" * 5,
+                SHT_PROGBITS,
+                SHF_ALLOC | SHF_EXECINSTR,
+            )
+        ],
     ),
 }
 

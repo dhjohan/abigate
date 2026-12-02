@@ -13,15 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import elfgen
 
 BASE = elfgen.BASE_ADDR
-PROLOGUE = bytes([0x55, 0x48, 0x89, 0xE5])
-RET = b"\xC3"
-AVX2 = bytes([0xC4, 0xE2, 0x7D, 0x58, 0xC0])
+PROLOGUE = elfgen.BASELINE[:-1]
+RET = elfgen.BASELINE[-1:]
+AVX2 = elfgen.AVX2
 CPUID = bytes([0x0F, 0xA2])
 INDIRECT_CALL = bytes([0xFF, 0xD0])
 
 
 def addr_of(index: int) -> int:
-    return BASE + index * 16
+    return BASE + index * elfgen.FUNC_ALIGN
 
 
 def call_rel32(from_addr: int, to_addr: int) -> bytes:

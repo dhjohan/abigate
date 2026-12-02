@@ -204,7 +204,9 @@ pub fn evaluate(
             coverage.executable_bytes += scan.executable_bytes;
             coverage.decoded_bytes += scan.decoded_bytes;
             coverage.unknown_instructions += scan.unknown_instructions;
-            coverage.functions_recovered += scan.functions.len() as u32;
+            coverage.functions_recovered = coverage
+                .functions_recovered
+                .saturating_add(u32::try_from(scan.functions.len()).unwrap_or(u32::MAX));
             coverage.unresolved_indirect_edges += scan.unresolved_indirect_edges;
             if let Some(estimate) = scan.functions_total_estimate {
                 coverage.functions_total_estimate =
@@ -724,10 +726,6 @@ fn evaluate_observed_isa(
     );
 }
 
-/// Phase 5: conservative dispatch reporting. IFUNC resolvers and CPUID/XGETBV
-/// idioms are dispatch idioms we do not analyze yet, so they are reported as
-/// UNKNOWN_DISPATCH (never an unproven SAFE_DISPATCHED). Only reported when
-/// some observed feature is missing on a requested target.
 fn evaluate_dispatch(
     profiles: &[TargetProfile],
     path: &str,
