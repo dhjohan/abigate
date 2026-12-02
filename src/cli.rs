@@ -60,11 +60,12 @@ struct CheckArgs {
     #[arg(long = "allow-incomplete")]
     allow_incomplete: bool,
 
-    /// Fail artifacts that are dynamically linked (PT_INTERP or DT_NEEDED).
+    /// Fail artifacts that are dynamically linked (`PT_INTERP` or `DT_NEEDED`).
     #[arg(long = "require-static")]
     require_static: bool,
 }
 
+#[must_use]
 pub fn run() -> i32 {
     let args = std::env::args().collect::<Vec<_>>();
     run_with(args)
@@ -93,11 +94,11 @@ where
 
 fn run_command(cli: Cli) -> Result<i32> {
     match cli.command {
-        Commands::Check(args) => run_check(args),
+        Commands::Check(args) => run_check(&args),
     }
 }
 
-fn run_check(args: CheckArgs) -> Result<i32> {
+fn run_check(args: &CheckArgs) -> Result<i32> {
     let dataset = Dataset::embedded()?;
     let profiles = dataset.resolve_targets(&args.targets, args.cpu.as_deref())?;
 

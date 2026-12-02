@@ -11,7 +11,7 @@ use crate::ehframe;
 use crate::error::elf_input_error as input_error;
 use crate::error::Result;
 
-/// One decoded instruction kept as evidence (capped at MAX_EVIDENCE_SAMPLES,
+/// One decoded instruction kept as evidence (capped at `MAX_EVIDENCE_SAMPLES`,
 /// in decode order, so output is deterministic).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstructionSample {
@@ -58,7 +58,7 @@ pub struct InstructionScan {
     pub observed_features: BTreeSet<String>,
     pub startup_features: BTreeSet<String>,
     /// CPUID features outside the curated mapping, preserved raw so the
-    /// evaluator can report ANALYSIS_LIMIT instead of dropping them.
+    /// evaluator can report `ANALYSIS_LIMIT` instead of dropping them.
     pub unmapped_features: Vec<String>,
     pub observed_level: Option<String>,
     pub executable_bytes: u64,
@@ -93,9 +93,9 @@ struct ScanUnit<'a> {
 }
 
 struct ScanLimits {
-    max_bytes: u64,
-    max_instructions: u64,
-    max_samples: usize,
+    bytes: u64,
+    instructions: u64,
+    samples: usize,
 }
 
 fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionScan) -> Result<()> {
@@ -106,9 +106,7 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
     let mut has_xgetbv = false;
     let mut pos = 0usize;
     while pos < unit.data.len() {
-        if scan.decoded_bytes >= limits.max_bytes
-            || scan.instruction_count >= limits.max_instructions
-        {
+        if scan.decoded_bytes >= limits.bytes || scan.instruction_count >= limits.instructions {
             scan.truncated = true;
             return Ok(());
         }
@@ -169,7 +167,7 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
             .iter()
             .filter(|s| s.startup == unit.startup)
             .count();
-        if class_samples < limits.max_samples && !mapped.is_empty() {
+        if class_samples < limits.samples && !mapped.is_empty() {
             scan.samples.push(InstructionSample {
                 virtual_address: instruction.ip(),
                 file_offset: unit.base_file_offset + pos as u64,
@@ -278,9 +276,9 @@ fn add_startup_point(
 
 pub(crate) fn scan_executable_regions<'data>(
     file: &ElfFile64<'data, Endianness>,
-    max_bytes: u64,
-    max_instructions: u64,
-    max_samples: usize,
+    byte_limit: u64,
+    instruction_limit: u64,
+    sample_limit: usize,
 ) -> Result<InstructionScan> {
     let endian = file.endian();
     let mut scan = InstructionScan::default();
@@ -291,9 +289,8 @@ pub(crate) fn scan_executable_regions<'data>(
     let mut init_array: Vec<u64> = Vec::new();
     let mut init_section: Option<(u64, u64)> = None;
     for section in file.sections() {
-        let (sh_type, sh_flags) = match section.flags() {
-            SectionFlags::Elf { sh_type, sh_flags } => (sh_type, sh_flags),
-            _ => continue,
+        let SectionFlags::Elf { sh_type, sh_flags } = section.flags() else {
+            continue;
         };
         let name = section
             .name()
@@ -320,7 +317,7 @@ pub(crate) fn scan_executable_regions<'data>(
             init_section = Some((start, end));
         }
         if sh_flags.contains(elf::SHF_EXECINSTR) && !data.is_empty() {
-            let file_offset = section.file_range().map(|range| range.0).unwrap_or(0);
+            let file_offset = section.file_range().map_or(0, |range| range.0);
             let addr = section.address();
             let end = checked_address_end(addr, data.len(), "executable section address")?;
             exec_sections.push(ExecSection {
@@ -455,7 +452,7 @@ pub(crate) fn scan_executable_regions<'data>(
             &mut startup_ranges,
         );
     }
-    for function in functions.iter_mut() {
+    for function in &mut functions {
         if !function.startup {
             if let Some(range) = startup_ranges
                 .iter()
@@ -468,10 +465,10 @@ pub(crate) fn scan_executable_regions<'data>(
     }
     scan.has_eh_frame = !functions.is_empty();
     scan.init_array_partial = init_array_partial;
-    scan.functions = functions.clone();
+    scan.functions = functions;
 
     let mut units: Vec<ScanUnit> = Vec::new();
-    for (index, function) in functions.iter().enumerate() {
+    for (index, function) in scan.functions.iter().enumerate() {
         let section = exec_sections.get(function.section_index).ok_or_else(|| {
             input_error(
                 "executable section index",
@@ -494,7 +491,8 @@ pub(crate) fn scan_executable_regions<'data>(
     for (section_index, section) in exec_sections.iter().enumerate() {
         let section_end = section.end;
         let mut cursor = section.addr;
-        for function in functions
+        for function in scan
+            .functions
             .iter()
             .filter(|function| function.section_index == section_index)
         {
@@ -538,9 +536,9 @@ pub(crate) fn scan_executable_regions<'data>(
     }
 
     let limits = ScanLimits {
-        max_bytes,
-        max_instructions,
-        max_samples,
+        bytes: byte_limit,
+        instructions: instruction_limit,
+        samples: sample_limit,
     };
     for unit in &units {
         scan_slice(unit, &limits, &mut scan)?;
@@ -592,7 +590,7 @@ pub(crate) fn scan_executable_regions<'data>(
         }
     }
 
-    for sample in scan.samples.iter_mut() {
+    for sample in &mut scan.samples {
         if sample.function.is_some() {
             if let Some(function) = scan
                 .functions
@@ -628,9 +626,9 @@ mod tests {
             startup_reason: None,
         };
         let limits = ScanLimits {
-            max_bytes: u64::MAX,
-            max_instructions: u64::MAX,
-            max_samples: 8,
+            bytes: u64::MAX,
+            instructions: u64::MAX,
+            samples: 8,
         };
         scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
@@ -680,9 +678,9 @@ mod tests {
             startup_reason: None,
         };
         let limits = ScanLimits {
-            max_bytes: u64::MAX,
-            max_instructions: 4,
-            max_samples: 8,
+            bytes: u64::MAX,
+            instructions: 4,
+            samples: 8,
         };
         scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         assert!(scan.truncated);
@@ -706,9 +704,9 @@ mod tests {
             startup_reason: Some("entry point".to_string()),
         };
         let limits = ScanLimits {
-            max_bytes: u64::MAX,
-            max_instructions: u64::MAX,
-            max_samples: 8,
+            bytes: u64::MAX,
+            instructions: u64::MAX,
+            samples: 8,
         };
         scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         assert_eq!(scan.samples.len(), 1);

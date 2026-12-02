@@ -10,7 +10,7 @@ use crate::error::{AppError, Result};
 pub const MAX_RAW_INPUT_BYTES: u64 = 1 << 30;
 
 /// Phase 3 instruction-scan caps. Executable sections are decoded linearly
-/// under these explicit bounds; exceeding them is a reported RESOURCE_LIMIT,
+/// under these explicit bounds; exceeding them is a reported `RESOURCE_LIMIT`,
 /// never a panic or an unbounded loop.
 pub const MAX_DECODE_BYTES: u64 = 64 << 20;
 pub const MAX_INSTRUCTIONS: u64 = 2_000_000;
@@ -25,6 +25,7 @@ pub enum InputFormat {
 }
 
 impl InputFormat {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             InputFormat::RawElf => "raw-elf",
@@ -33,6 +34,7 @@ impl InputFormat {
     }
 }
 
+#[must_use]
 pub fn classify(bytes: &[u8]) -> InputFormat {
     if bytes.starts_with(b"\x7fELF") {
         InputFormat::RawElf
@@ -96,7 +98,7 @@ mod tests {
     fn read_bounded_accepts_empty_input_at_zero_limit() {
         let path = write_fixture("empty", b"");
         let bytes = read_bounded(&path, 0).expect("empty input is allowed");
-        assert!(bytes.is_empty());
+        assert_eq!(bytes, [] as [u8; 0]);
         cleanup(&path);
     }
 

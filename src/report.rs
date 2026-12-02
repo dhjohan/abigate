@@ -1,18 +1,23 @@
+use std::fmt::Write;
+
 use crate::model::Report;
 
+#[must_use]
 pub fn render_human(report: &Report) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
+    let _ = writeln!(
+        out,
         "abigate {} | dataset {} | verdict {}\n",
         report.tool_version,
         report.dataset_version,
         report.display_verdict()
-    ));
+    );
     for artifact in &report.artifacts {
-        out.push_str(&format!(
+        let _ = writeln!(
+            out,
             "artifact: {} ({}, {} bytes)\n",
             artifact.logical_path, artifact.format, artifact.size_bytes
-        ));
+        );
     }
     for target in &report.targets {
         let root_causes = if target.root_causes.is_empty() {
@@ -20,7 +25,8 @@ pub fn render_human(report: &Report) -> String {
         } else {
             target.root_causes.join("; ")
         };
-        out.push_str(&format!(
+        let _ = writeln!(
+            out,
             "target: {} arch={} cpu={} abi={} status={} root_cause={}\n",
             target.target,
             target.architecture,
@@ -28,13 +34,14 @@ pub fn render_human(report: &Report) -> String {
             target.abi_kind,
             target.verdict.as_str(),
             root_causes
-        ));
+        );
     }
     for finding in &report.findings {
-        out.push_str(&format!(
+        let _ = writeln!(
+            out,
             "finding: {:?} severity={:?} artifact={} evidence={}\n",
             finding.class, finding.severity, finding.artifact_path, finding.evidence
-        ));
+        );
     }
     out
 }

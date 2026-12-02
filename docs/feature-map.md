@@ -85,6 +85,7 @@ cargo test --test phase5
 - `scripts/check.py` unified verification gate.
 - `deny.toml` dependency bans, license, and source policy for the CI supply-chain check.
 - `Cargo.toml` root package manifest plus single-package workspace and workspace lint inheritance.
+- `clippy.toml` disallowed methods/types, test-only lint carve-outs, and explicit pedantic exceptions.
 - `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support.
 
 Boundaries:
@@ -113,6 +114,7 @@ Boundaries:
 - Do not evaluate musl targets with glibc symbol-version sets.
 - Avoid `unwrap`/`expect` on untrusted input paths; return `AppError` with exit code 2.
 - Production paths must not use panicking indexing, `panic!`, `unwrap`, `expect`, non-dropped futures, or locks held across await; internal invariant failures return controlled `AppError` values.
+- Pedantic lint policy allows only `missing_errors_doc`, `struct_excessive_bools`, and `too_many_lines`; all other pedantic lints are denied through the unified `-D warnings` gate.
 - Keep stdout clean: human output or JSON only; diagnostics go to stderr.
 
 ## Tests and verification coverage

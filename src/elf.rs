@@ -21,6 +21,7 @@ pub struct NormalizedVersion {
     pub version: Option<String>,
 }
 
+#[must_use]
 pub fn normalize_version(raw: &str) -> NormalizedVersion {
     let raw = raw.to_string();
     if raw == "GLIBC_PRIVATE" {
@@ -166,7 +167,7 @@ pub fn inspect(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
     let dynamic = file
         .elf_dynamic_table()
         .map_err(|error| input_error("dynamic table", error))?;
-    for entry in dynamic.iter() {
+    for entry in &dynamic {
         let value = || dynamic.string(entry).map(bytes_to_string);
         match entry.tag {
             elf::DT_NEEDED => facts
