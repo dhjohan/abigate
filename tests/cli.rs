@@ -132,6 +132,32 @@ fn unknown_cpu_for_os_target_exits_2() {
 }
 
 #[test]
+fn invalid_output_format_exits_2_with_diagnostic_only_on_stderr() {
+    let output = abigate()
+        .args([
+            "check",
+            &fixture(),
+            "--target",
+            "rhel8",
+            "--format",
+            "bogus",
+        ])
+        .output()
+        .expect("run abigate");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        output.stdout.is_empty(),
+        "stdout was: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid value") && stderr.contains("--format"),
+        "stderr was: {stderr}"
+    );
+}
+
+#[test]
 fn duplicate_cli_targets_are_deduplicated() {
     let output = abigate()
         .args([
