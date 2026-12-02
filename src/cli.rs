@@ -137,7 +137,7 @@ fn run_check(args: CheckArgs) -> Result<i32> {
         evaluate::Policy {
             require_static: args.require_static,
         },
-    );
+    )?;
     let report = Report::new(
         dataset.dataset_version.clone(),
         PolicyEcho {

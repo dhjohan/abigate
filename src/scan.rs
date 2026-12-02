@@ -151,9 +151,13 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
             }
         }
         if let Some(index) = unit.function_index {
-            scan.functions[index]
-                .features
-                .extend(mapped.iter().cloned());
+            let Some(function) = scan.functions.get_mut(index) else {
+                return Err(input_error(
+                    "scan function index",
+                    format!("index {index} is out of bounds"),
+                ));
+            };
+            function.features.extend(mapped.iter().cloned());
         }
         for feature in &unmapped {
             if !scan.unmapped_features.contains(feature) {
@@ -554,7 +558,13 @@ pub(crate) fn scan_executable_regions<'data>(
         .collect();
     let mut visited: BTreeSet<usize> = queue.iter().copied().collect();
     while let Some(index) = queue.pop() {
-        let (start, end) = (scan.functions[index].start, scan.functions[index].end);
+        let Some(function) = scan.functions.get(index) else {
+            return Err(input_error(
+                "startup function index",
+                format!("index {index} is out of bounds"),
+            ));
+        };
+        let (start, end) = (function.start, function.end);
         for (from, to) in &scan.call_edges {
             if *from < start || *from >= end {
                 continue;
@@ -567,10 +577,16 @@ pub(crate) fn scan_executable_regions<'data>(
                 continue;
             };
             if visited.insert(target) {
-                scan.functions[target].startup = true;
-                scan.functions[target].startup_reason = Some("startup call edge".to_string());
+                let Some(function) = scan.functions.get_mut(target) else {
+                    return Err(input_error(
+                        "startup call-edge target",
+                        format!("index {target} is out of bounds"),
+                    ));
+                };
+                function.startup = true;
+                function.startup_reason = Some("startup call edge".to_string());
                 scan.startup_features
-                    .extend(scan.functions[target].features.iter().cloned());
+                    .extend(function.features.iter().cloned());
                 queue.push(target);
             }
         }

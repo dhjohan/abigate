@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::analyze::AnalyzedArtifact;
 use crate::elf::{ElfFacts, VersionKind};
+use crate::error::{AppError, Result};
 use crate::model::{
     AnalysisCoverage, CpuRequirement, Finding, FindingClass, Location, Requirement, Severity,
     SymbolRequirement, TargetVerdict, Verdict,
@@ -139,7 +140,7 @@ pub fn evaluate(
     profiles: &[TargetProfile],
     artifacts: &[AnalyzedArtifact],
     policy: Policy,
-) -> Evaluation {
+) -> Result<Evaluation> {
     let mut findings: Vec<Finding> = Vec::new();
     let mut coverage = AnalysisCoverage::default();
     for artifact in artifacts {
@@ -241,12 +242,12 @@ pub fn evaluate(
         evaluate_dispatch(profiles, &path, elf, &mut findings);
     }
 
-    let targets = build_target_verdicts(profiles, &findings);
-    Evaluation {
+    let targets = build_target_verdicts(profiles, &findings)?;
+    Ok(Evaluation {
         findings,
         targets,
         coverage,
-    }
+    })
 }
 
 fn evaluate_declared_isa(
@@ -786,7 +787,10 @@ fn evaluate_dispatch(
     }
 }
 
-fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Vec<TargetVerdict> {
+fn build_target_verdicts(
+    profiles: &[TargetProfile],
+    findings: &[Finding],
+) -> Result<Vec<TargetVerdict>> {
     let mut states: Vec<(Verdict, Vec<String>)> = profiles
         .iter()
         .map(|_| (Verdict::Pass, Vec::new()))
@@ -794,9 +798,15 @@ fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Ve
     for finding in findings {
         for target_id in &finding.targets {
             let Some(index) = profiles.iter().position(|p| &p.id == target_id) else {
-                continue;
+                return Err(AppError::Input(format!(
+                    "evaluation produced unknown target: {target_id}"
+                )));
             };
-            let state = &mut states[index];
+            let Some(state) = states.get_mut(index) else {
+                return Err(AppError::Input(format!(
+                    "evaluation produced missing target state: {target_id}"
+                )));
+            };
             match finding.severity {
                 Severity::Violation => {
                     state.0 = Verdict::Fail;
@@ -812,7 +822,7 @@ fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Ve
             }
         }
     }
-    profiles
+    Ok(profiles
         .iter()
         .zip(states)
         .map(|(profile, (verdict, mut root_causes))| {
@@ -827,5 +837,32 @@ fn build_target_verdicts(profiles: &[TargetProfile], findings: &[Finding]) -> Ve
                 root_causes,
             }
         })
-        .collect()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_evaluation_target_is_controlled_error() {
+        let profiles = Vec::new();
+        let findings = vec![Finding {
+            id: "F-001".to_string(),
+            class: FindingClass::UnsupportedInput,
+            severity: Severity::Warning,
+            artifact_path: "artifact".to_string(),
+            object_path: "artifact".to_string(),
+            location: None,
+            evidence: "evidence".to_string(),
+            requirement: None,
+            targets: vec!["absent".to_string()],
+            waiver: None,
+        }];
+
+        let error = build_target_verdicts(&profiles, &findings)
+            .expect_err("unknown evaluation targets must not silently pass");
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("unknown target"));
+    }
 }
