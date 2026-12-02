@@ -120,6 +120,7 @@ tests/               CLI and phase integration tests
 docs/phase-0/        frozen contracts
 docs/phase-1/        Phase 1 notes
 docs/phase-2/        Phase 2 notes
+docs/feature-map.md  current module ownership and boundaries
 docs/git-workflow.md phase-branch/PR workflow
 AGENTS.md            durable coding-agent rules
 WORKFLOW_STATE.md    living phase status
