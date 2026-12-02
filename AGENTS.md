@@ -2,121 +2,64 @@
 
 Instructions for coding agents working on **abigate**.
 
-## Project purpose
+## Purpose
 
-abigate is a static pre-release compatibility gate for Linux release artifacts. It must never execute, load, or emulate the artifact. It reports evidence-backed `PASS` / `FAIL` / `INCOMPLETE` verdicts for explicit targets: architecture + CPU baseline + OS/ABI baseline.
+abigate is a static pre-release compatibility gate for Linux artifacts. It never executes, loads, or emulates an artifact. It reports evidence-backed `PASS` / `FAIL` / `INCOMPLETE` verdicts for explicit architecture + CPU + OS/ABI targets.
 
-Core invariants:
+## Core invariants
 
-- No silent unknowns: unsupported input/constructs produce `INCOMPLETE`, never a silent `PASS`.
-- Deterministic output: same input, policy, tool version, and dataset produce byte-stable JSON.
-- Untrusted input is parsed under explicit bounds; malformed input is a controlled error, not a panic.
-- Magic bytes over filenames for native object detection.
-- Pure-Rust runtime dependency graph. Do not add C dependencies such as `capstone`, `zstd-sys`, `cc`, or C compression libraries.
-- Do not claim universal runtime safety. Report compatibility evidence and uncertainty.
+- No silent unknowns: unsupported input or constructs produce `INCOMPLETE`, never a silent `PASS`.
+- Deterministic output for the same input, policy, tool version, and dataset.
+- Untrusted input is parsed under explicit bounds; malformed input is a controlled error.
+- Magic bytes, not filenames, identify native objects.
+- Runtime dependencies stay pure Rust; `scripts/check.py` audits this.
+- Report compatibility evidence and uncertainty; never claim universal runtime safety.
 
-## Current status
+## Repository map and boundaries
 
-This file contains durable agent rules only. For current phase status, latest verification, and the next planned phase, see `WORKFLOW_STATE.md`.
+- `src/analyze.rs` orchestrates artifact analysis.
+- `src/cli.rs` and `src/report.rs` are interface and rendering.
+- `src/elf.rs`, `src/scan.rs`, `src/cpu.rs`, and `src/ehframe.rs` inspect and decode artifacts.
+- `src/evaluate.rs` applies target policy and builds verdicts.
+- `src/model.rs` and `src/targets.rs` are shared contracts and dataset types.
+- `src/input.rs` and `src/error.rs` are bounded input and controlled errors.
+- `scripts/`, `tests/`, `fixtures/`, and `data/targets/` are support and test data.
 
-## Repository map
+Boundary summary: orchestration calls feature modules; feature modules do not orchestrate each other. Shared contracts do not import feature internals. Detailed ownership, examples, and domain rules: `docs/feature-map.md`.
 
-```text
-src/
-  cli.rs        CLI parsing, artifact validation, report emission
-  input.rs      bounded input reading, magic classification, scan caps
-  cpu.rs        curated x86-64 CPUID-feature mapping and level model
-  ehframe.rs    .eh_frame FDE recovery (gimli)
-  elf.rs        raw ELF parsing, ABI/linkage facts, declared ISA
-  scan.rs       bounded instruction scanning + startup classification
-  analyze.rs    artifact analysis orchestration (parse, inspect, scan)
-  evaluate.rs   target evaluation, findings, per-target verdicts
-  targets.rs    embedded dataset model, validation, resolution
-  model.rs      report/finding/domain types
-  report.rs     human renderer
-  error.rs      error type and exit-code mapping
-data/targets/   dataset.json + build_dataset.py
-docs/           phase contracts and phase notes
-fixtures/       synthetic fixtures + generators
-tests/          CLI/integration tests
-spikes/         Phase 0 dependency proofs
-scripts/check.py unified verification gate
-```
-
-Key docs:
+Authoritative contracts:
 
 - `docs/phase-0/analysis-contract.md`
 - `docs/phase-0/output-contract.md`
 - `docs/phase-0/target-model.md`
-- `docs/phase-2/README.md`
-- `docs/phase-3/README.md`
-- `docs/phase-4/README.md`
-- `docs/phase-5/README.md`
-- `docs/git-workflow.md`
-- `WORKFLOW_STATE.md`
 
 ## Commands
 
-Always run before opening a PR:
+Run before any PR:
 
 ```sh
 python scripts/check.py
 ```
 
-This gate runs `cargo fmt -- --check`, `cargo check`, Clippy with `-D warnings`, the full test suite, and the Linux-target dependency audit. It requires Python 3, `rustfmt`, and `clippy`; CI installs both Rust components.
-
-Dependency audit rule: inspect the Linux-target tree for `cc`, `zstd-sys`, `libc` as a native build dependency, or `capstone`. The production stack should remain pure Rust. `scripts/check.py` enforces this automatically.
-
-Useful manual checks:
+Runtime smoke:
 
 ```sh
-cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
-cargo run -- check fixtures/phase2/gnu_property_v3.elf --target cpu:x86-64-v2,cpu:x86-64-v3,rhel10
+cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8
 ```
 
-## Coding rules
+Expected: `PASS`, exit code `0`.
 
-- Agents must not add comments to code (no `//`, `///`, or `/* */`). Rationale and design notes belong in `docs/` or commit messages, not in source files. When editing existing code, do not add new comments; removing stale ones is allowed.
-- Keep `Verdict`, `FindingClass`, and report schema stable unless a contract change is explicitly documented.
-- Findings must include artifact path, object path, evidence, requirement when applicable, and affected target IDs.
-- Waived findings remain visible; waivers must be narrow and auditable.
-- CPU analysis must distinguish declared, observed, and effective unguarded requirements.
-- Do not describe ordinary unguarded instructions as “certain SIGILL”; only startup-reachable unsupported instructions get the stronger wording.
-- Handle GLIBC_PRIVATE separately; do not fold it into normal GLIBC version lookup.
-- musl targets must not be evaluated with glibc symbol-version sets.
-- Avoid `unwrap`/`expect` on untrusted input paths; return `AppError` with exit code 2.
-- Keep CLI stdout clean: human output or JSON only; diagnostics go to stderr.
+## Engineering standards
 
-## Fixtures and tests
+- Treat code as memory: do not copy hacks or questionable patterns.
+- Clean adjacent debt when a change touches the same area.
+- Fix root causes; do not add suppressions or timing workarounds.
+- Rationale belongs in docs or commit messages, not new code comments.
+- Promote recurring corrections into deterministic checks instead of adding prose.
+- Static checks do not finish a task: also run the runtime command and record exit code and representative output.
 
-- Synthetic fixtures are generated by committed scripts and checked in; tests must run without Docker or external downloads.
-- Regenerate Phase 2 ELF fixtures with `python fixtures/phase2/make_elf_fixtures.py`.
-- Regenerate Phase 3 ELF fixtures with `python fixtures/phase3/make_elf_fixtures.py`.
-- Regenerate Phase 4 ELF fixtures with `python fixtures/phase4/make_elf_fixtures.py`.
-- Regenerate Phase 5 ELF fixtures with `python fixtures/phase5/make_elf_fixtures.py`.
-- Add tests for every new verdict path: pass, fail, incomplete, malformed input, unsupported input, determinism, and exit codes.
-- Update `tests/phase2.rs` or add a new phase test file; keep CLI tests in `tests/`.
+## Workflow
 
-## Git / PR workflow
-
-Follow `docs/git-workflow.md`:
-
-1. Branch before starting a phase: `git switch -c phase-N-short-name`.
-2. Keep one phase per PR.
-3. Run `cargo fmt -- --check` and `cargo test`.
-4. Use `.github/pull_request_template.md`.
-5. Merge phase PRs in order into `main`.
-6. Commit generated artifacts that tests depend on: `Cargo.lock`, `data/targets/dataset.json`, `fixtures/**/*.elf`.
-7. Do not commit `target/` or `spikes/**/Cargo.lock`.
-8. Do not force-push `main`. Force-push only your own unmerged phase branch if it must be rewritten.
-9. Update `WORKFLOW_STATE.md` after each merged phase.
-
-## Release hygiene
-
-Before the first public release:
-
-- add `LICENSE-MIT` and `LICENSE-APACHE`;
-- verify dataset provenance values;
-- add CI workflow running fmt/test/dependency audit;
-- benchmark `ruzstd` on real archives before making speed claims;
-- pin release downloads/checksums in wrappers/action.
+- Branch before changing work; keep one logical change per PR.
+- Follow `docs/git-workflow.md`.
+- Track phase status and release gates in `WORKFLOW_STATE.md`.
