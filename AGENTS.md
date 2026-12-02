@@ -25,7 +25,7 @@ abigate is a static pre-release compatibility gate for Linux artifacts. It never
 - `src/input.rs` and `src/error.rs` are bounded input and controlled errors.
 - `scripts/`, `tests/`, `fixtures/`, and `data/targets/` are support and test data.
 
-Boundary summary: orchestration calls feature modules; feature modules do not orchestrate each other. Shared contracts do not import feature internals. Detailed ownership, examples, and domain rules: `docs/feature-map.md`.
+Boundary summary: orchestration calls feature modules; feature modules do not orchestrate each other. Shared contracts do not import feature internals. External capability matrix and internal ownership map: `docs/feature-map.md`.
 
 Authoritative contracts:
 
