@@ -24,7 +24,7 @@ The current external surface is the `check` command for raw x86-64 ELF artifacts
 | Malformed, missing, or oversize input | `abigate check <missing-or-malformed-artifact> --target <target>` | stdout has no report, stderr contains a controlled diagnostic, exit is `2`, and `--allow-incomplete` does not turn malformed data into a pass. |
 | CLI diagnostics | Invalid command, missing artifact, unknown target, or invalid `--format` | stdout has no report, stderr contains usage/diagnostic output, and exit code is `2`. |
 
-These conditions are illustrative of observable proof. Automated proof lives in the test files listed below.
+These conditions are illustrative of observable proof. Automated proof is mapped by capability below and organized by test file under “Tests and verification coverage”; do not add a duplicate runtime harness for rules already covered there.
 
 ## Runtime verification examples
 
@@ -33,6 +33,28 @@ These conditions are illustrative of observable proof. Automated proof lives in 
 - `cargo run -- check fixtures/phase2/not_elf.bin --target rhel8` expects `INCOMPLETE`, strict exit `2`; `--allow-incomplete` makes the same case exit `0`.
 - `cargo run -- check fixtures/phase2/dynamic_glibc_2_28.elf --target rhel8 --require-static` expects `LINKAGE_POLICY_VIOLATION` and exit `1`.
 - `cargo run -- check fixtures/phase2/truncated.elf --target rhel8 --allow-incomplete` expects a controlled malformed-ELF error and exit `2`.
+
+## Capability-to-test mapping
+
+The existing integration tests exercise the compiled CLI, so they are the canonical runtime proof. Add or change tests here only when a capability row has no existing automated proof.
+
+| Capability | Automated proof |
+|---|---|
+| Raw-ELF compatibility verdict | `tests/phase2.rs::static_no_interp_passes_abi_and_cpu_targets`, `tests/phase2.rs::glibc_2_38_fails_rhel8_and_passes_ubuntu24`, `tests/phase3.rs::observed_scan_applies_to_os_targets_too` |
+| Human and JSON reporting | `tests/cli.rs::strict_incomplete_exits_2_and_allow_incomplete_exits_0`, `tests/cli.rs::human_output_and_diagnostics_use_correct_streams`, `tests/cli.rs::identical_cli_invocations_produce_byte_identical_json` |
+| Deterministic output | `tests/cli.rs::identical_cli_invocations_produce_byte_identical_json`, `tests/phase3.rs::phase3_output_is_deterministic`, `tests/phase4.rs::phase4_output_is_deterministic`, `tests/phase5.rs::phase5_output_is_deterministic` |
+| Persisted JSON report | `tests/cli.rs::json_file_is_created_and_matches_stdout` |
+| Multiple artifacts and targets | `tests/cli.rs::multiple_artifacts_have_separate_findings`, `tests/cli.rs::duplicate_cli_targets_are_deduplicated` |
+| ABI loader and glibc symbol compatibility | `tests/phase2.rs::glibc_2_28_passes_rhel8_and_fails_al2`, `tests/phase2.rs::glibc_2_38_fails_rhel8_and_passes_ubuntu24`, `tests/phase2.rs::glibcxx_and_cxxabi_are_evaluated_independently`, `tests/phase2.rs::glibc_private_is_a_dedicated_violation`, `tests/phase2.rs::linkage_rules_separate_glibc_and_musl_loaders` |
+| Declared CPU ISA requirement | `tests/phase2.rs::gnu_property_v3_fails_v2_and_passes_v3_and_rhel10`, `tests/phase2.rs::no_gnu_property_does_not_fail_declared_isa` |
+| Observed CPU ISA requirement | `tests/phase3.rs::avx2_text_fails_v2_with_evidence_and_passes_v3`, `tests/phase3.rs::avx512_text_fails_v3_and_passes_v4`, `tests/phase3.rs::rdtscp_is_incomplete_not_silent_pass`, `tests/phase3.rs::evidence_points_at_the_unsupported_instruction_not_the_first_mapped_one` |
+| Startup-path classification | `tests/phase4.rs::avx2_in_entry_function_is_startup_violation`, `tests/phase4.rs::avx2_in_normal_function_is_unguarded_not_startup`, `tests/phase4.rs::init_array_constructor_is_startup_reachable`, `tests/phase5.rs::direct_call_edge_makes_helper_startup_reachable`, `tests/phase5.rs::transitive_call_edges_extend_startup_reachability` |
+| Conservative dispatch reporting | `tests/phase5.rs::cpuid_idiom_is_unknown_dispatch_not_safe_dispatched`, `tests/phase5.rs::ifunc_resolver_is_unknown_dispatch_not_safe_dispatched` |
+| Static-linkage policy | `tests/phase2.rs::require_static_fails_dynamic_binary_on_all_targets`, `tests/phase2.rs::require_static_passes_fully_static_binary` |
+| CPU baseline override | `tests/cli.rs::cpu_override_is_visible_in_json`, `tests/phase4.rs::cpu_override_raises_os_target_above_observed_isa`, `tests/cli.rs::unknown_cpu_for_os_target_exits_2` |
+| Unsupported input and incomplete analysis | `tests/phase2.rs::non_x86_elf_is_incomplete_not_pass`, `tests/phase2.rs::unsupported_non_elf_is_incomplete_strict_and_allowed`, `tests/cli.rs::strict_incomplete_exits_2_and_allow_incomplete_exits_0` |
+| Malformed, missing, or oversize input | `tests/phase2.rs::malformed_elf_is_input_error_even_when_incomplete_allowed`, `tests/cli.rs::missing_artifact_exits_2`, `src/input.rs::read_bounded_accepts_input_at_exact_limit`, `src/input.rs::read_bounded_rejects_input_above_limit`, `src/input.rs::read_bounded_missing_file_is_io_error` |
+| CLI diagnostics | `tests/cli.rs::unknown_target_exits_2`, `tests/cli.rs::missing_artifact_exits_2`, `tests/cli.rs::unknown_cpu_for_os_target_exits_2`, `tests/cli.rs::invalid_output_format_exits_2_with_diagnostic_only_on_stderr`, `tests/cli.rs::human_output_and_diagnostics_use_correct_streams` |
 
 ## Module ownership and boundaries
 
@@ -82,7 +104,7 @@ Boundaries:
 
 ## Tests and verification coverage
 
-- `tests/cli.rs`: CLI exit codes, output formats, JSON file output, target deduplication, and byte-identical JSON.
+- `tests/cli.rs`: CLI exit codes, output formats, JSON file output, target deduplication, byte-identical JSON, missing/unknown-target diagnostics, and invalid `--format` diagnostics.
 - `tests/phase2.rs`: raw-ELF ABI, loader and versioned-symbol checks, unsupported architecture, bounded/malformed input, and `--require-static`.
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, and scan limits.
 - `tests/phase4.rs`: function recovery, startup classification, and malformed unwind data.
