@@ -33,12 +33,16 @@ unsafe_code = "forbid"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
 dbg_macro = "deny"
+expect_used = "deny"
 indexing_slicing = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 string_slice = "deny"
+unwrap_used = "deny"
+await_holding_lock = "deny"
+let_underscore_future = "deny"
 
 [lints]
 workspace = true

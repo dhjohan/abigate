@@ -112,7 +112,7 @@ Boundaries:
 - Handle `GLIBC_PRIVATE` separately from normal `GLIBC` version lookup.
 - Do not evaluate musl targets with glibc symbol-version sets.
 - Avoid `unwrap`/`expect` on untrusted input paths; return `AppError` with exit code 2.
-- Production paths must not use panicking indexing or `panic!`; internal invariant failures return controlled `AppError` values.
+- Production paths must not use panicking indexing, `panic!`, `unwrap`, `expect`, non-dropped futures, or locks held across await; internal invariant failures return controlled `AppError` values.
 - Keep stdout clean: human output or JSON only; diagnostics go to stderr.
 
 ## Tests and verification coverage
