@@ -18,3 +18,9 @@ jobs:
 
       - name: Run static checks and runtime integration tests
         run: python3 scripts/check.py
+
+      - name: Install pinned cargo-deny
+        run: cargo install cargo-deny --version 0.22.2 --locked
+
+      - name: Run supply-chain checks
+        run: cargo deny check bans licenses sources
