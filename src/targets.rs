@@ -262,7 +262,12 @@ fn validate_abi_versions(profile: &TargetProfile) -> Result<()> {
                 profile.id
             ))
         })?;
-        let computed = &computed_max[namespace].0;
+        let Some(computed) = computed_max.get(namespace).map(|(parsed, _)| parsed) else {
+            return Err(AppError::Config(format!(
+                "target {} is missing computed maximum version for {namespace}",
+                profile.id
+            )));
+        };
         if declared != *computed {
             return Err(AppError::Config(format!(
                 "target {} maximum {namespace} does not match its provided set",
