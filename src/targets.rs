@@ -58,10 +58,7 @@ impl Dataset {
         if targets.is_empty() {
             return Err(AppError::Config("--target is required".into()));
         }
-        let override_cpu = match cpu_override {
-            Some(raw) => Some(normalize_cpu_id(raw)),
-            None => None,
-        };
+        let override_cpu = cpu_override.map(normalize_cpu_id);
         let mut resolved: Vec<TargetProfile> = Vec::new();
         for raw in targets {
             let profile = self

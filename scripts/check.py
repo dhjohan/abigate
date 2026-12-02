@@ -1,0 +1,85 @@
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CARGO = shutil.which("cargo") or "cargo"
+FORBIDDEN = re.compile(r"zstd-sys|capstone|libc|\bcc v[0-9]")
+COMMANDS = (
+    [CARGO, "fmt", "--", "--check"],
+    [
+        CARGO,
+        "check",
+        "--workspace",
+        "--all-targets",
+        "--all-features",
+        "--locked",
+    ],
+    [
+        CARGO,
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--all-features",
+        "--locked",
+        "--",
+        "-D",
+        "warnings",
+    ],
+    [CARGO, "test", "--workspace", "--all-targets", "--locked"],
+)
+
+
+def run(command):
+    print(f"+ {' '.join(command)}", flush=True)
+    try:
+        return subprocess.run(command, cwd=ROOT).returncode
+    except FileNotFoundError as error:
+        print(f"verification failed: {error}", file=sys.stderr)
+        return 1
+
+
+def dependency_audit():
+    command = [
+        CARGO,
+        "tree",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "-e",
+        "normal,build",
+    ]
+    print(f"+ {' '.join(command)}", flush=True)
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError as error:
+        print(f"verification failed: {error}", file=sys.stderr)
+        return 1
+    print(completed.stdout, end="")
+    if completed.returncode != 0:
+        print(completed.stderr, file=sys.stderr, end="")
+        return completed.returncode
+    if FORBIDDEN.search(completed.stdout):
+        print(
+            "forbidden native build dependency detected; keep the runtime graph pure Rust",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def main():
+    for command in COMMANDS:
+        if run(command) != 0:
+            return 1
+    return dependency_audit()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -40,6 +40,7 @@ docs/           phase contracts and phase notes
 fixtures/       synthetic fixtures + generators
 tests/          CLI/integration tests
 spikes/         Phase 0 dependency proofs
+scripts/check.py unified verification gate
 ```
 
 Key docs:
@@ -59,12 +60,12 @@ Key docs:
 Always run before opening a PR:
 
 ```sh
-cargo fmt -- --check
-cargo test
-cargo tree --target x86_64-unknown-linux-gnu -e normal,build
+python scripts/check.py
 ```
 
-Dependency audit rule: inspect the Linux-target tree for `cc`, `zstd-sys`, `libc` as a native build dependency, or `capstone`. The production stack should remain pure Rust.
+This gate runs `cargo fmt -- --check`, `cargo check`, Clippy with `-D warnings`, the full test suite, and the Linux-target dependency audit. It requires Python 3, `rustfmt`, and `clippy`; CI installs both Rust components.
+
+Dependency audit rule: inspect the Linux-target tree for `cc`, `zstd-sys`, `libc` as a native build dependency, or `capstone`. The production stack should remain pure Rust. `scripts/check.py` enforces this automatically.
 
 Useful manual checks:
 
