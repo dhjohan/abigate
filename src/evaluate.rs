@@ -53,6 +53,15 @@ fn is_core_soname(soname: &str) -> bool {
     )
 }
 
+struct FindingDraft {
+    class: FindingClass,
+    severity: Severity,
+    evidence: String,
+    requirement: Option<Requirement>,
+    location: Option<Location>,
+    targets: Vec<String>,
+}
+
 fn push_finding(
     findings: &mut Vec<Finding>,
     artifact_path: &str,
@@ -65,40 +74,32 @@ fn push_finding(
     push_finding_at(
         findings,
         artifact_path,
-        class,
-        severity,
-        evidence,
-        requirement,
-        None,
-        targets,
+        FindingDraft {
+            class,
+            severity,
+            evidence,
+            requirement,
+            location: None,
+            targets,
+        },
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_finding_at(
-    findings: &mut Vec<Finding>,
-    artifact_path: &str,
-    class: FindingClass,
-    severity: Severity,
-    evidence: String,
-    requirement: Option<Requirement>,
-    location: Option<Location>,
-    targets: Vec<String>,
-) {
-    if targets.is_empty() {
+fn push_finding_at(findings: &mut Vec<Finding>, artifact_path: &str, draft: FindingDraft) {
+    if draft.targets.is_empty() {
         return;
     }
     let id = format!("F-{:03}", findings.len() + 1);
     findings.push(Finding {
         id,
-        class,
-        severity,
+        class: draft.class,
+        severity: draft.severity,
         artifact_path: artifact_path.to_string(),
         object_path: artifact_path.to_string(),
-        location,
-        evidence,
-        requirement,
-        targets,
+        location: draft.location,
+        evidence: draft.evidence,
+        requirement: draft.requirement,
+        targets: draft.targets,
         waiver: None,
     });
 }
@@ -644,21 +645,23 @@ fn evaluate_observed_isa(
             push_finding_at(
                 findings,
                 path,
-                FindingClass::StartupIsaUnsupported,
-                Severity::Violation,
-                format!(
-                    "startup-reachable {example} requires [{}] which the target lacks — incompatible with target on startup path (missing: {})",
-                    features_used,
-                    missing_set.iter().cloned().collect::<Vec<_>>().join(", ")
-                ),
-                Some(Requirement::Cpu(CpuRequirement {
-                    features: scan.observed_features.clone(),
-                    declared_level: elf.declared_isa_level.clone(),
-                    observed_level: scan.observed_level.clone(),
-                    effective_unguarded_level: scan.observed_level.clone(),
-                })),
-                location,
-                affected_startup,
+                FindingDraft {
+                    class: FindingClass::StartupIsaUnsupported,
+                    severity: Severity::Violation,
+                    evidence: format!(
+                        "startup-reachable {example} requires [{}] which the target lacks — incompatible with target on startup path (missing: {})",
+                        features_used,
+                        missing_set.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                    requirement: Some(Requirement::Cpu(CpuRequirement {
+                        features: scan.observed_features.clone(),
+                        declared_level: elf.declared_isa_level.clone(),
+                        observed_level: scan.observed_level.clone(),
+                        effective_unguarded_level: scan.observed_level.clone(),
+                    })),
+                    location,
+                    targets: affected_startup,
+                },
             );
         }
     }
@@ -706,23 +709,25 @@ fn evaluate_observed_isa(
     push_finding_at(
         findings,
         path,
-        FindingClass::UnguardedIsa,
-        Severity::Violation,
-        format!(
-            "observed instructions need CPU features beyond the target baseline (observed level {}; missing on some affected targets: {}); e.g. {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
-            scan.observed_level.as_deref().unwrap_or("unknown"),
-            missing.join(", "),
-            example,
-            features_used
-        ),
-        Some(Requirement::Cpu(CpuRequirement {
-            features: scan.observed_features.clone(),
-            declared_level: elf.declared_isa_level.clone(),
-            observed_level: scan.observed_level.clone(),
-            effective_unguarded_level: scan.observed_level.clone(),
-        })),
-        location,
-        affected_unguarded,
+        FindingDraft {
+            class: FindingClass::UnguardedIsa,
+            severity: Severity::Violation,
+            evidence: format!(
+                "observed instructions need CPU features beyond the target baseline (observed level {}; missing on some affected targets: {}); e.g. {} requires [{}] — may fault if executed (linear sweep; may include non-code bytes)",
+                scan.observed_level.as_deref().unwrap_or("unknown"),
+                missing.join(", "),
+                example,
+                features_used
+            ),
+            requirement: Some(Requirement::Cpu(CpuRequirement {
+                features: scan.observed_features.clone(),
+                declared_level: elf.declared_isa_level.clone(),
+                observed_level: scan.observed_level.clone(),
+                effective_unguarded_level: scan.observed_level.clone(),
+            })),
+            location,
+            targets: affected_unguarded,
+        },
     );
 }
 

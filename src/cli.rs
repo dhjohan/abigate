@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::analyze;
 use crate::error::{AppError, Result};
@@ -27,6 +27,12 @@ enum Commands {
     Check(CheckArgs),
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum OutputFormat {
+    Human,
+    Json,
+}
+
 #[derive(Debug, Args)]
 struct CheckArgs {
     /// Artifact path(s): raw ELF, archives, wheels, or container images.
@@ -43,8 +49,8 @@ struct CheckArgs {
     cpu: Option<String>,
 
     /// Output format for stdout.
-    #[arg(long = "format", value_parser = ["human", "json"], default_value = "human")]
-    format: String,
+    #[arg(long = "format", value_enum, default_value = "human")]
+    format: OutputFormat,
 
     /// Also write the JSON report to this path.
     #[arg(long = "json")]
@@ -145,16 +151,16 @@ fn run_check(args: CheckArgs) -> Result<i32> {
         evaluation.coverage,
     );
 
-    emit(&report, &args.format, args.json.as_deref())?;
+    emit(&report, args.format, args.json.as_deref())?;
     Ok(report.exit_code(args.allow_incomplete))
 }
 
-fn emit(report: &Report, format: &str, json_path: Option<&Path>) -> Result<()> {
+fn emit(report: &Report, format: OutputFormat, json_path: Option<&Path>) -> Result<()> {
     match format {
-        "json" => {
+        OutputFormat::Json => {
             println!("{}", report.to_json()?);
         }
-        _ => {
+        OutputFormat::Human => {
             print!("{}", report::render_human(report));
         }
     }

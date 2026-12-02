@@ -92,36 +92,30 @@ struct ScanUnit<'a> {
     startup_reason: Option<String>,
 }
 
-/// Decode one slice (function or fallback gap). Undecodable bytes are counted
-/// and skipped one byte at a time (resync); decode caps set `truncated`.
-#[allow(clippy::too_many_arguments)]
-fn scan_slice(
-    data: &[u8],
-    base_ip: u64,
-    base_file_offset: u64,
-    section_name: &str,
-    function: Option<&str>,
-    function_index: Option<usize>,
-    startup: bool,
-    startup_reason: Option<&str>,
-    scan: &mut InstructionScan,
+struct ScanLimits {
     max_bytes: u64,
     max_instructions: u64,
     max_samples: usize,
-) {
-    scan.executable_bytes += data.len() as u64;
-    let mut decoder = Decoder::with_ip(64, data, base_ip, DecoderOptions::NONE);
+}
+
+fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionScan) -> Result<()> {
+    scan.executable_bytes += unit.data.len() as u64;
+    let mut decoder = Decoder::with_ip(64, unit.data, unit.base_ip, DecoderOptions::NONE);
     let mut instruction = Instruction::default();
     let mut has_cpuid = false;
     let mut has_xgetbv = false;
     let mut pos = 0usize;
-    while pos < data.len() {
-        if scan.decoded_bytes >= max_bytes || scan.instruction_count >= max_instructions {
+    while pos < unit.data.len() {
+        if scan.decoded_bytes >= limits.max_bytes
+            || scan.instruction_count >= limits.max_instructions
+        {
             scan.truncated = true;
-            return;
+            return Ok(());
         }
-        let _ = decoder.set_position(pos);
-        decoder.set_ip(base_ip + pos as u64);
+        decoder
+            .set_position(pos)
+            .map_err(|error| input_error("decoder position", error))?;
+        decoder.set_ip(unit.base_ip + pos as u64);
         decoder.decode_out(&mut instruction);
         let len = instruction.len();
         if instruction.is_invalid() || len == 0 {
@@ -152,11 +146,11 @@ fn scan_slice(
         cpu::map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
         for feature in &mapped {
             scan.observed_features.insert(feature.clone());
-            if startup {
+            if unit.startup {
                 scan.startup_features.insert(feature.clone());
             }
         }
-        if let Some(index) = function_index {
+        if let Some(index) = unit.function_index {
             scan.functions[index]
                 .features
                 .extend(mapped.iter().cloned());
@@ -166,17 +160,21 @@ fn scan_slice(
                 scan.unmapped_features.push(feature.clone());
             }
         }
-        let class_samples = scan.samples.iter().filter(|s| s.startup == startup).count();
-        if class_samples < max_samples && !mapped.is_empty() {
+        let class_samples = scan
+            .samples
+            .iter()
+            .filter(|s| s.startup == unit.startup)
+            .count();
+        if class_samples < limits.max_samples && !mapped.is_empty() {
             scan.samples.push(InstructionSample {
                 virtual_address: instruction.ip(),
-                file_offset: base_file_offset + pos as u64,
-                section: section_name.to_string(),
+                file_offset: unit.base_file_offset + pos as u64,
+                section: unit.section.clone(),
                 code: format!("{:?}", instruction.code()),
                 features: mapped.iter().cloned().collect(),
-                function: function.map(str::to_string),
-                startup,
-                startup_reason: startup_reason.map(str::to_string),
+                function: unit.function.clone(),
+                startup: unit.startup,
+                startup_reason: unit.startup_reason.clone(),
             });
         }
         scan.instruction_count += 1;
@@ -185,12 +183,13 @@ fn scan_slice(
     }
     if has_cpuid || has_xgetbv {
         scan.dispatch.push(DispatchIdiom {
-            function: function.map(str::to_string),
-            start: base_ip,
+            function: unit.function.clone(),
+            start: unit.base_ip,
             cpuid: has_cpuid,
             xgetbv: has_xgetbv,
         });
     }
+    Ok(())
 }
 
 struct ExecSection<'a> {
@@ -534,21 +533,13 @@ pub(crate) fn scan_executable_regions<'data>(
         }
     }
 
+    let limits = ScanLimits {
+        max_bytes,
+        max_instructions,
+        max_samples,
+    };
     for unit in &units {
-        scan_slice(
-            unit.data,
-            unit.base_ip,
-            unit.base_file_offset,
-            &unit.section,
-            unit.function.as_deref(),
-            unit.function_index,
-            unit.startup,
-            unit.startup_reason.as_deref(),
-            &mut scan,
-            max_bytes,
-            max_instructions,
-            max_samples,
-        );
+        scan_slice(unit, &limits, &mut scan)?;
         if scan.truncated {
             break;
         }
@@ -610,20 +601,22 @@ mod tests {
 
     fn scan_bytes(data: &[u8]) -> InstructionScan {
         let mut scan = InstructionScan::default();
-        scan_slice(
+        let unit = ScanUnit {
             data,
-            0x1000,
-            0,
-            ".text",
-            None,
-            None,
-            false,
-            None,
-            &mut scan,
-            u64::MAX,
-            u64::MAX,
-            8,
-        );
+            base_ip: 0x1000,
+            base_file_offset: 0,
+            section: ".text".to_string(),
+            function: None,
+            function_index: None,
+            startup: false,
+            startup_reason: None,
+        };
+        let limits = ScanLimits {
+            max_bytes: u64::MAX,
+            max_instructions: u64::MAX,
+            max_samples: 8,
+        };
+        scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
         scan
     }
@@ -659,20 +652,23 @@ mod tests {
     #[test]
     fn scan_respects_instruction_cap() {
         let mut scan = InstructionScan::default();
-        scan_slice(
-            &[0x90; 16],
-            0x1000,
-            0,
-            ".text",
-            None,
-            None,
-            false,
-            None,
-            &mut scan,
-            u64::MAX,
-            4,
-            8,
-        );
+        let data = [0x90; 16];
+        let unit = ScanUnit {
+            data: &data,
+            base_ip: 0x1000,
+            base_file_offset: 0,
+            section: ".text".to_string(),
+            function: None,
+            function_index: None,
+            startup: false,
+            startup_reason: None,
+        };
+        let limits = ScanLimits {
+            max_bytes: u64::MAX,
+            max_instructions: 4,
+            max_samples: 8,
+        };
+        scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         assert!(scan.truncated);
         assert_eq!(scan.instruction_count, 4);
     }
@@ -683,20 +679,22 @@ mod tests {
         let mut scan = InstructionScan::default();
         let mut data = vec![0x90; 0x40];
         data.extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x58, 0xC0]);
-        scan_slice(
-            &data,
-            0x1000,
-            0x1000,
-            ".text",
-            Some("main"),
-            None,
-            true,
-            Some("entry point"),
-            &mut scan,
-            u64::MAX,
-            u64::MAX,
-            8,
-        );
+        let unit = ScanUnit {
+            data: &data,
+            base_ip: 0x1000,
+            base_file_offset: 0x1000,
+            section: ".text".to_string(),
+            function: Some("main".to_string()),
+            function_index: None,
+            startup: true,
+            startup_reason: Some("entry point".to_string()),
+        };
+        let limits = ScanLimits {
+            max_bytes: u64::MAX,
+            max_instructions: u64::MAX,
+            max_samples: 8,
+        };
+        scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         assert_eq!(scan.samples.len(), 1);
         assert_eq!(scan.samples[0].file_offset, 0x1000 + 0x40);
         assert_eq!(scan.samples[0].virtual_address, 0x1000 + 0x40);
