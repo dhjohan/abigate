@@ -8,6 +8,10 @@ qualification.
 
 from pathlib import Path
 import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import elfgen
 
 ET_REL, ET_EXEC, ET_DYN = 1, 2, 3
 EM_X86_64, EM_AARCH64 = 62, 183
@@ -28,12 +32,6 @@ GNU_PROPERTY_X86_ISA_1_NEEDED = 0xC0008002
 ISA_BASELINE, ISA_V2, ISA_V3 = 1, 2, 4
 GLIBC_LOADER = "/lib64/ld-linux-x86-64.so.2"
 MUSL_LOADER = "/lib/ld-musl-x86_64.so.1"
-
-
-def align_up(value: int, alignment: int) -> int:
-    if alignment <= 1:
-        return value
-    return (value + alignment - 1) // alignment * alignment
 
 
 class StringTable:
@@ -205,7 +203,7 @@ def build_elf(
     placed: list[tuple[int, int]] = []
     for name, _typ, _flags, size, data, _align in sections:
         alignment = 16 if name == b".text" else 8
-        offset = align_up(offset, alignment)
+        offset = elfgen.align_up(offset, alignment)
         placed.append((offset, size))
         offset += size
 
@@ -215,7 +213,7 @@ def build_elf(
         interp_bytes = interp.encode() + b"\0"
         interp_offset = offset
         offset += len(interp_bytes)
-    shoff = align_up(offset, 8)
+    shoff = elfgen.align_up(offset, 8)
 
     phdrs = bytearray()
     dynamic_offset = placed[[s[0] for s in sections].index(b".dynamic")][0] if with_dynamic else 0

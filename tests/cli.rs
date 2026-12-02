@@ -155,7 +155,9 @@ fn duplicate_cli_targets_are_deduplicated() {
 #[test]
 fn json_file_is_created_and_matches_stdout() {
     let path = std::env::temp_dir().join(format!("abigate-cli-json-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    if path.exists() {
+        std::fs::remove_file(&path).expect("remove stale temporary report");
+    }
     let output = abigate()
         .args([
             "check",
@@ -176,7 +178,7 @@ fn json_file_is_created_and_matches_stdout() {
     assert_eq!(stdout_json.trim_end(), file_json);
     let parsed: serde_json::Value = serde_json::from_str(&file_json).expect("file is JSON");
     assert_eq!(parsed["verdict"], "INCOMPLETE");
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).expect("remove temporary report");
 }
 
 #[test]

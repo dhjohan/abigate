@@ -1,7 +1,5 @@
 use crate::model::Report;
 
-/// Minimal deterministic human renderer. Later phases replace the placeholder
-/// columns with real CPU/ABI requirement summaries.
 pub fn render_human(report: &Report) -> String {
     let mut out = String::new();
     out.push_str(&format!(
