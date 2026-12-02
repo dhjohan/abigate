@@ -1,0 +1,9 @@
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "abigate is a static gate; never hide races, polling, or retry behavior behind wall-clock delays" },
+    { path = "std::fs::read", reason = "artifact bytes must enter through bounded-file input handling, not unbounded whole-file reads" },
+    { path = "std::fs::read_to_string", reason = "artifact and dataset bytes must enter through bounded-file input handling, not unbounded whole-file reads" },
+]
+
+disallowed-types = [
+    { path = "std::error::Error", reason = "erased error trait objects hide failure semantics; use typed AppError values with controlled exit codes" },
+]
