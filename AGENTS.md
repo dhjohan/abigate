@@ -27,8 +27,9 @@ src/
   input.rs      bounded input reading, magic classification, scan caps
   cpu.rs        curated x86-64 CPUID-feature mapping and level model
   ehframe.rs    .eh_frame FDE recovery (gimli)
-  elf.rs        raw ELF facts + bounded instruction scanning
-  analyze.rs    artifact analysis wrapper
+  elf.rs        raw ELF parsing, ABI/linkage facts, declared ISA
+  scan.rs       bounded instruction scanning + startup classification
+  analyze.rs    artifact analysis orchestration (parse, inspect, scan)
   evaluate.rs   target evaluation, findings, per-target verdicts
   targets.rs    embedded dataset model, validation, resolution
   model.rs      report/finding/domain types
