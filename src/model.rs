@@ -14,6 +14,7 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Verdict::Pass => "PASS",
@@ -108,6 +109,7 @@ pub struct Finding {
 }
 
 impl Finding {
+    #[must_use]
     pub fn sort_key(&self) -> (FindingClass, &str, &str, &str, &str) {
         (
             self.class,
@@ -252,10 +254,12 @@ impl Report {
 
     /// Current effective verdict. Waived violations/warnings do not fail the
     /// gate, but remain present in `findings` for auditability.
+    #[must_use]
     pub fn verdict(&self) -> Verdict {
         self.compute_verdict()
     }
 
+    #[must_use]
     pub fn display_verdict(&self) -> String {
         if self.verdict() == Verdict::Pass && self.findings.iter().any(|f| f.waiver.is_some()) {
             "PASS_WITH_WAIVERS".to_string()
@@ -264,6 +268,7 @@ impl Report {
         }
     }
 
+    #[must_use]
     pub fn exit_code(&self, allow_incomplete: bool) -> i32 {
         match self.verdict() {
             Verdict::Fail => 1,

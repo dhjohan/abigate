@@ -67,7 +67,7 @@ fn avx2_in_entry_function_is_startup_violation() {
     );
     assert!(evidence.contains("avx2"), "evidence: {evidence}");
     assert_eq!(finding["location"]["symbol_or_function"], "_start");
-    assert_eq!(finding["location"]["virtual_address"], 0x400005);
+    assert_eq!(finding["location"]["virtual_address"], 0x40_0005);
     assert_eq!(report["coverage"]["functions_recovered"], 1);
 }
 
@@ -271,7 +271,7 @@ fn entry_point_outside_recovered_functions_is_startup_window() {
         "evidence: {evidence}"
     );
     assert!(evidence.contains("avx2"), "evidence: {evidence}");
-    assert_eq!(finding["location"]["virtual_address"], 0x400010);
+    assert_eq!(finding["location"]["virtual_address"], 0x40_0010);
     assert_eq!(finding["location"]["section"], ".text");
 }
 
@@ -369,7 +369,7 @@ fn duplicate_executable_section_names_use_the_owning_section() {
     assert_eq!(report["coverage"]["functions_recovered"], 2);
     assert_eq!(report["coverage"]["decoded_bytes"], 11);
     let finding = find_finding(&report, "UNGUARDED_ISA").unwrap();
-    assert_eq!(finding["location"]["virtual_address"], 0x401000);
+    assert_eq!(finding["location"]["virtual_address"], 0x40_1000);
     assert_eq!(finding["location"]["symbol_or_function"], "fcn_0x401000");
 }
 

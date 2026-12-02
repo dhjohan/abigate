@@ -25,7 +25,7 @@ fn fde_ranges_with_limit(data: &[u8], max_functions: u64) -> Result<(Vec<(u64, u
                 break;
             }
             let fde = partial
-                .parse(|section, bases, offset| section.cie_from_offset(bases, offset))
+                .parse(gimli::UnwindSection::cie_from_offset)
                 .map_err(|error| input_error("eh_frame FDE", error))?;
             let start = fde.initial_address();
             ranges.push((start, start.saturating_add(fde.len())));
@@ -57,7 +57,7 @@ mod tests {
         let mut out = Vec::new();
         let mut value = value;
         loop {
-            let byte = (value & 0x7F) as u8;
+            let byte = u8::try_from(value & 0x7F).expect("masked sleb byte fits u8");
             value >>= 7;
             if (value == 0 && byte & 0x40 == 0) || (value == -1 && byte & 0x40 != 0) {
                 out.push(byte);
@@ -87,14 +87,21 @@ mod tests {
             uleb(16),
         ]
         .concat();
-        let mut out = (cie_body.len() as u32).to_le_bytes().to_vec();
+        let mut out = u32::try_from(cie_body.len())
+            .expect("cie body length fits u32")
+            .to_le_bytes()
+            .to_vec();
         out.extend_from_slice(&cie_body);
         for &(addr, len) in ranges {
-            let cie_pointer = (out.len() + 4) as u32;
+            let cie_pointer = u32::try_from(out.len() + 4).expect("cie offset fits u32");
             let mut body = cie_pointer.to_le_bytes().to_vec();
             body.extend_from_slice(&addr.to_le_bytes());
             body.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(
+                &u32::try_from(body.len())
+                    .expect("fde body length fits u32")
+                    .to_le_bytes(),
+            );
             out.extend_from_slice(&body);
         }
         out

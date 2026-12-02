@@ -8,10 +8,10 @@ pub enum AppError {
 }
 
 impl AppError {
+    #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
-            AppError::Config(_) | AppError::Input(_) => 2,
-            AppError::Io(_) => 2,
+            AppError::Config(_) | AppError::Input(_) | AppError::Io(_) => 2,
         }
     }
 }

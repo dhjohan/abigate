@@ -30,12 +30,14 @@ impl Dataset {
         Ok(dataset)
     }
 
+    #[must_use]
     pub fn find_profile(&self, id_or_alias: &str) -> Option<&TargetProfile> {
         self.profiles.iter().find(|profile| {
             profile.id == id_or_alias || profile.aliases.iter().any(|a| a == id_or_alias)
         })
     }
 
+    #[must_use]
     pub fn find_cpu(&self, architecture: &str, cpu_id: &str) -> Option<&CpuBaseline> {
         self.profiles
             .iter()
@@ -143,6 +145,7 @@ impl AbiBaseline {
     /// Return whether this target explicitly provides a symbol version for the
     /// requested SONAME and namespace. This intentionally uses the full
     /// provided-version set, not just `maximum_versions`.
+    #[must_use]
     pub fn provides_symbol(&self, soname: &str, namespace: &str, version: &str) -> bool {
         self.provided_symbol_versions
             .get(soname)

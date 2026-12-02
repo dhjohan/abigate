@@ -14,6 +14,7 @@ use iced_x86::CpuidFeature;
 
 /// Feature sets per x86-64 level, kept in sync with
 /// `data/targets/build_dataset.py`.
+#[must_use]
 pub fn x86_64_feature_set(level: &str) -> BTreeSet<String> {
     let v1 = ["cmov", "cx8", "fxsr", "mmx", "sse", "sse2"];
     let v2 = [
@@ -24,20 +25,24 @@ pub fn x86_64_feature_set(level: &str) -> BTreeSet<String> {
     ];
     let v4 = ["avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512vl"];
     match level {
-        "x86-64-v1" => v1.iter().map(|s| s.to_string()).collect(),
-        "x86-64-v2" => v1.iter().chain(v2.iter()).map(|s| s.to_string()).collect(),
+        "x86-64-v1" => v1.iter().map(std::string::ToString::to_string).collect(),
+        "x86-64-v2" => v1
+            .iter()
+            .chain(v2.iter())
+            .map(std::string::ToString::to_string)
+            .collect(),
         "x86-64-v3" => v1
             .iter()
             .chain(v2.iter())
             .chain(v3.iter())
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect(),
         "x86-64-v4" => v1
             .iter()
             .chain(v2.iter())
             .chain(v3.iter())
             .chain(v4.iter())
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect(),
         _ => BTreeSet::new(),
     }
@@ -48,6 +53,7 @@ pub const X86_64_LEVELS: [&str; 4] = ["x86-64-v1", "x86-64-v2", "x86-64-v3", "x8
 
 /// Lowest level whose feature set contains all of `features`, or `None` when
 /// the features exceed even x86-64-v4 (or are unknown to the level model).
+#[must_use]
 pub fn observed_level_for(features: &BTreeSet<String>) -> Option<&'static str> {
     X86_64_LEVELS
         .iter()
@@ -156,7 +162,7 @@ mod tests {
         );
         assert!(mapped.contains("avx"));
         assert!(mapped.contains("avx2"));
-        assert!(unmapped.is_empty());
+        assert_eq!(unmapped, [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -190,24 +196,33 @@ mod tests {
             &mut unmapped,
         );
         assert!(mapped.is_empty());
-        assert!(unmapped.is_empty());
+        assert_eq!(unmapped, [] as [std::string::String; 0]);
     }
 
     #[test]
     fn observed_level_is_the_lowest_sufficient_level() {
-        let sse2: BTreeSet<String> = ["sse2"].iter().map(|s| s.to_string()).collect();
+        let sse2: BTreeSet<String> = ["sse2"]
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         assert_eq!(observed_level_for(&sse2), Some("x86-64-v1"));
 
-        let avx2: BTreeSet<String> = ["avx", "avx2"].iter().map(|s| s.to_string()).collect();
+        let avx2: BTreeSet<String> = ["avx", "avx2"]
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         assert_eq!(observed_level_for(&avx2), Some("x86-64-v3"));
 
         let avx512: BTreeSet<String> = ["avx512f", "avx512vl"]
             .iter()
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         assert_eq!(observed_level_for(&avx512), Some("x86-64-v4"));
 
-        let unknown: BTreeSet<String> = ["amx_tile"].iter().map(|s| s.to_string()).collect();
+        let unknown: BTreeSet<String> = ["amx_tile"]
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
         assert_eq!(observed_level_for(&unknown), None);
     }
 
