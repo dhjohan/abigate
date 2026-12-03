@@ -7,6 +7,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CARGO = shutil.which("cargo") or "cargo"
 FORBIDDEN = re.compile(r"zstd-sys|capstone|libc|\bcc v[0-9]")
+SPIKE_MANIFEST = ROOT / "spikes" / "dependency-spike" / "Cargo.toml"
+SPIKE_COMMANDS = (
+    [
+        CARGO,
+        "fmt",
+        "--manifest-path",
+        str(SPIKE_MANIFEST),
+        "--",
+        "--check",
+    ],
+    [
+        CARGO,
+        "run",
+        "--quiet",
+        "--locked",
+        "--manifest-path",
+        str(SPIKE_MANIFEST),
+    ],
+    [
+        CARGO,
+        "test",
+        "--locked",
+        "--manifest-path",
+        str(SPIKE_MANIFEST),
+    ],
+)
 COMMANDS = (
     [CARGO, "fmt", "--", "--check"],
     [
@@ -76,6 +102,9 @@ def dependency_audit():
 
 def main():
     for command in COMMANDS:
+        if run(command) != 0:
+            return 1
+    for command in SPIKE_COMMANDS:
         if run(command) != 0:
             return 1
     return dependency_audit()
