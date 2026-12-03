@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-01**
+Last updated: **2026-12-03**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -26,7 +26,7 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 4+++ | `review-groups-cde` | [#18](https://github.com/dhjohan/abigate/pull/18) | merged | src/scan.rs split, decoder reuse, borrowed section data; test-gap fixtures/tests (entry window, .init, dup FDEs, FDE cap, --cpu+observed); CI workflow; shared fixtures/elfgen.py; 17 merged remote branches deleted |
 | cleanup | `cleanup-dead-code` | [#20](https://github.com/dhjohan/abigate/pull/20) | merged | input_error consolidated into error.rs; iced-x86 `intel` feature dropped; dead `AppError::Unsupported` variant removed |
 | 5 | `phase-5-dispatch-aware-cfg` | [#22](https://github.com/dhjohan/abigate/pull/22) | merged | direct call edges + transitive startup closure; CPUID/XGETBV/IFUNC → `UNKNOWN_DISPATCH` (no false SAFE); indirect-edge coverage; has_eh_frame bugfix; fixtures/phase5, tests/phase5.rs |
-| 6 | `phase-6-archives-local-deps` | pending | in review | bounded tar/tar.gz/tar.zst/zip readers, `$ORIGIN` bundled dependency resolution, nested-object provenance, budget notes; fixtures/phase6, tests/phase6.rs, src/archive.rs, src/deps.rs |
+| 6 | `phase-6-archives-local-deps` | [#46](https://github.com/dhjohan/abigate/pull/46) | merged | bounded tar/tar.gz/tar.zst/zip readers, `$ORIGIN` bundled dependency resolution, nested-object provenance, budget notes; fixtures/phase6, tests/phase6.rs, src/archive.rs, src/deps.rs |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -63,20 +63,39 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (62c4a95), locally with Rust `1.100.1` on 2026-12-01:
+On merged `main` (de92b25), locally with Rust `1.100.1` on 2026-12-03, via
+`python scripts/check.py`:
 
 ```text
 cargo fmt -- --check: passed
-cargo test: passed
+cargo check --workspace --all-targets --all-features --locked: passed
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings: passed
+cargo test --workspace --all-targets --locked: passed
 
-29 library tests
-10 generic CLI tests
+54 library tests (including src/archive.rs and src/deps.rs units)
+0 binary unittests
+13 generic CLI tests
 15 Phase 2 integration tests
 9 Phase 3 integration tests
-15 Phase 4 integration tests
+19 Phase 4 integration tests
 7 Phase 5 integration tests
+12 Phase 6 integration tests
+3 property tests
+1 dependency spike test
 0 failures
 ```
+
+Runtime smoke on `main`:
+
+```text
+cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8
+verdict PASS, exit 0
+
+cargo run -- check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+verdict PASS, exit 0, BUNDLED_DEPENDENCY names app/lib/libhelper.so.1 via $ORIGIN
+```
+
+CI: `.github/workflows/ci.yml` runs the unified gate and `cargo deny check bans licenses sources` on push and PR to `main`; `.github/workflows/nightly.yml` reports scheduled regressions. Branch protection requires the `build` check, requires up-to-date branches, enforces admins, and blocks force pushes/deletions.
 
 Current working tree (uncommitted scan-robustness fix plus cleanups) on the same toolchain, 2026-12-01:
 
