@@ -80,7 +80,7 @@ cargo check --workspace --all-targets --all-features --locked: passed
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings: passed
 cargo test --workspace --all-targets --locked: passed
 
-92 library tests (including src/archive.rs, src/deps.rs, src/package.rs, and src/image.rs units)
+95 library tests (including src/archive.rs, src/deps.rs, src/package.rs, and src/image.rs units)
 0 binary unittests
 13 generic CLI tests
 15 Phase 2 integration tests
