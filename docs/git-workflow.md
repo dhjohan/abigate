@@ -60,4 +60,4 @@ The PR template is in `.github/pull_request_template.md`.
 3. Run `python scripts/check.py` before opening the PR.
 4. Merge PRs in phase order to avoid stacked conflicts.
 5. Commit generated artifacts that tests depend on: `Cargo.lock`, `data/targets/dataset.json`, and `fixtures/**/*.elf`.
-6. Do not commit `target/` directories or `spikes/**/Cargo.lock`.
+6. Do not commit `target/` directories; keep production and dependency-spike lockfiles committed and up to date.

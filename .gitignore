@@ -1,7 +1,6 @@
 /target
 **/target
-# The production binary's Cargo.lock should be committed; only spike locks are ignored.
-spikes/**/Cargo.lock
+# Production and independently pinned dependency-spike lockfiles are committed.
 package-lock.json
 node_modules/
 .venv/

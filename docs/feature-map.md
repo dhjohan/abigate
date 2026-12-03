@@ -86,7 +86,7 @@ cargo test --test phase5
 - `deny.toml` dependency bans, license, and source policy for the CI supply-chain check.
 - `Cargo.toml` root package manifest plus single-package workspace and workspace lint inheritance.
 - `clippy.toml` disallowed methods/types, test-only lint carve-outs, and explicit pedantic exceptions.
-- `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support.
+- `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support; the independently pinned dependency spike is checked by `scripts/check.py`.
 
 Boundaries:
 
