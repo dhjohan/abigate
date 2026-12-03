@@ -30,7 +30,10 @@ presence.
 Both the legacy docker layout (`<layer-id>/layer.tar`, `<config-id>.json`,
 `repositories`) and the containerd-era layout (layer and config paths pointing
 directly at `blobs/sha256/<digest>`) are accepted, because layer members are
-resolved by the literal member path recorded in `manifest.json`.
+resolved by the literal member path recorded in `manifest.json`. Docker 25+
+legacy graphdriver stores emit an OCI layout *plus* the docker `manifest.json`
+shim; the docker manifest wins, which matches how `docker load` itself decides
+between the two readers.
 
 ## Layer resolution
 
@@ -46,12 +49,23 @@ Rules that matter for correctness:
 
 - Whiteout markers are never materialized into the final filesystem and are
   never analyzed.
+- Whiteouts and opaque markers hide **strictly lower layers only**: a
+  `.wh.<name>` in layer N cannot remove a file that layer N itself adds, and an
+  opaque marker removes lower-layer children regardless of where it appears in
+  the layer's tar (the OCI layer spec applies the marker before the layer's own
+  entries).
+- `.wh..wh.<other>` bookkeeping members (AUFS hardlink bookkeeping) are ignored,
+  not counted as whiteouts.
 - Overrides keep the **topmost** layer as provenance
   (`l2/layer.tar [2/2]`, or `sha256:<digest> [2/3]` for OCI).
 - Absolute and escaping member paths are rejected by the same normalization
-  used for archives, and recorded as notes.
+  used for archives, and recorded as notes; a leading `/` is stripped as
+  relative to the layer root, matching `docker load`.
 - Layer tar members may themselves be gzip- or zstd-compressed; compression is
-  detected by magic bytes, not by media type.
+  detected by magic bytes, not by media type. This matters because the three
+  `docker save` layouts differ: legacy graphdriver stores write uncompressed
+  `layer.tar`, while the containerd image store writes the content-store
+  blobs, which are normally gzip-compressed.
 - Blob content integrity is **not** verified (no digest recomputation); blobs
   are matched by the digest string recorded in the index/manifest.
 
