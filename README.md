@@ -11,7 +11,7 @@ Modern CI runners usually have new CPUs and new system libraries. Compilers can 
 
 abigate inspects build outputs **without executing them** and produces a deterministic, evidence-backed verdict per target.
 
-> **Status:** alpha. Phases 2–7 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, observed CPU requirements, `.eh_frame` function recovery with startup-path classification, conservative dispatch reporting, archive packages (tar, tar.gz, tar.zst, zip) with `$ORIGIN` bundled-dependency resolution, wheel platform-tag consistency with bounded PEP 825 variant metadata, and Node native package declarations. Container images are planned but not implemented yet.
+> **Status:** alpha. Phases 2–8 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, observed CPU requirements, `.eh_frame` function recovery with startup-path classification, conservative dispatch reporting, archive packages (tar, tar.gz, tar.zst, zip) with `$ORIGIN` bundled-dependency resolution, wheel platform-tag consistency with bounded PEP 825 variant metadata, Node native package declarations, and docker/OCI container images resolved to their final visible filesystem with layer provenance.
 
 ## What it does today
 
@@ -29,6 +29,7 @@ abigate inspects build outputs **without executing them** and produces a determi
 - Recovers function boundaries from `.eh_frame` (symtab fallback) and flags unsupported instructions on startup paths as `STARTUP_ISA_UNSUPPORTED`, including through direct call edges.
 - Reports CPUID/XGETBV/IFUNC dispatch idioms as `UNKNOWN_DISPATCH` (no unproven `SAFE_DISPATCHED`).
 - Unpacks archive packages (tar, tar.gz, tar.zst, zip) under explicit resource budgets and analyzes every ELF object inside them by magic bytes, with member-level provenance.
+- Resolves docker `save` and OCI image-layout archives layer-by-layer with whiteout and opaque-directory semantics, and analyzes only the ELF objects that survive in the final filesystem, with layer provenance on every finding.
 - Resolves bundled `DT_NEEDED` dependencies through `$ORIGIN`, `DT_RUNPATH`, and `DT_RPATH` inside a package; unresolved dependencies are reported, never assumed.
 - Produces per-target `PASS` / `FAIL` / `INCOMPLETE` verdicts with root causes.
 - Emits deterministic human or JSON output.
@@ -36,7 +37,7 @@ abigate inspects build outputs **without executing them** and produces a determi
 ## What it does not do yet
 
 - Proven dispatch-guard recognition (`SAFE_DISPATCHED`), indirect-edge following.
-- Docker/OCI image inputs; system-library provisioning for non-core dependencies outside packages.
+- system-library provisioning for non-core `DT_NEEDED` outside packages.
 - `.abigate.toml` waivers.
 - SARIF or HTML reports.
 - AArch64 or Go `.gopclntab` support.
@@ -119,12 +120,14 @@ data/targets/        versioned target dataset + generator
 fixtures/phase2/     synthetic raw-ELF fixtures + generator
 fixtures/phase6/     archive fixtures + generator (+ locked zstd packer)
 fixtures/phase7/     wheel and Node package fixtures + generator
+fixtures/phase8/     docker/OCI image fixtures + generator
 tests/               CLI and phase integration tests
 docs/phase-0/        frozen contracts
 docs/phase-1/        Phase 1 notes
 docs/phase-2/        Phase 2 notes
 docs/phase-6/        Phase 6 notes
 docs/phase-7/        Phase 7 notes
+docs/phase-8/        Phase 8 notes
 docs/feature-map.md  current module ownership and boundaries
 docs/git-workflow.md phase-branch/PR workflow
 AGENTS.md            durable coding-agent rules
@@ -157,6 +160,7 @@ Fixtures:
 - Regenerate Phase 2 fixtures with `python fixtures/phase2/make_elf_fixtures.py`.
 - Regenerate Phase 6 fixtures with `python fixtures/phase6/make_archive_fixtures.py` (the `.tar.zst` member is packed by the locked pure-Rust helper in `fixtures/phase6/zstdpack/`).
 - Regenerate Phase 7 packages with `python fixtures/phase7/make_package_fixtures.py`.
+- Regenerate Phase 8 images with `python fixtures/phase8/make_image_fixtures.py`.
 - Do not commit `target/`; commit `Cargo.lock` for the production package and the pinned dependency spike.
 
 ## Roadmap
@@ -166,7 +170,7 @@ Fixtures:
 - **Phase 5:** dispatch-aware CFG and conservative guard recognition — **done** (call edges + `UNKNOWN_DISPATCH`).
 - **Phase 6:** streaming archives and `$ORIGIN` bundled-dependency resolution — **done**.
 - **Phase 7:** Python wheels and Node native packages — **done** (PEP 600 tag consistency, bounded PEP 825 variants, `package.json` platform declarations).
-- **Phase 8:** Docker/OCI image archives with whiteout-aware final filesystem.
+- **Phase 8:** Docker/OCI image archives with whiteout-aware final filesystem — **done** (layer overlay resolution, `docker-image`/`oci-image` formats, layer provenance).
 - **Phase 9:** policy/waivers and SARIF/HTML reports.
 - **Phase 10:** hardening, fuzzing, benchmarks, release qualification.
 - **Phase 11:** cargo-dist binaries, `uvx`, `npx`, GitHub Action.

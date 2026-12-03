@@ -38,6 +38,14 @@ report keeps full provenance:
 A package with no ELF object reports `INCOMPLETE`; a member that cannot be
 parsed is a controlled exit-`2` error naming the member.
 
+Additive in Phase 8 for container images (`docker-image`, `oci-image`):
+`findings[].layer` names the layer an object survives in
+(`sha256:<digest> [2/3]`, `l1/layer.tar [1/1]`, or `<repo-tag> :: <layer>` in
+multi-image archives), and `coverage` adds optional `image_layers`,
+`image_files`, and `image_whiteouts` describing the resolved final filesystem.
+Object paths inside an image are final-filesystem paths, so members removed by
+whiteouts never appear.
+
 ## Exit codes
 
 | Exit code | Meaning |

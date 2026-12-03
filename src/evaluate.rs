@@ -90,6 +90,7 @@ fn push_finding_at(findings: &mut Vec<Finding>, paths: &ObjectPaths, draft: Find
         severity: draft.severity,
         artifact_path: paths.artifact_path.clone(),
         object_path: paths.object_path.clone(),
+        layer: paths.layer.clone(),
         location: draft.location,
         evidence: draft.evidence,
         requirement: draft.requirement,
@@ -102,6 +103,7 @@ fn push_finding_at(findings: &mut Vec<Finding>, paths: &ObjectPaths, draft: Find
 pub struct ObjectPaths {
     pub artifact_path: String,
     pub object_path: String,
+    pub layer: Option<String>,
 }
 
 impl ObjectPaths {
@@ -109,6 +111,15 @@ impl ObjectPaths {
         ObjectPaths {
             artifact_path: artifact_path.to_string(),
             object_path: object_path.to_string(),
+            layer: None,
+        }
+    }
+
+    fn with_layer(artifact_path: &str, object_path: &str, layer: Option<&str>) -> Self {
+        ObjectPaths {
+            artifact_path: artifact_path.to_string(),
+            object_path: object_path.to_string(),
+            layer: layer.map(str::to_string),
         }
     }
 }
@@ -166,12 +177,29 @@ pub fn evaluate(
     for artifact in artifacts {
         let path = artifact.path.clone();
         let all_targets = target_ids(profiles, |_| true);
+        if let Some(summary) = artifact.image.as_ref() {
+            coverage.image_layers = Some(coverage.image_layers.unwrap_or(0) + summary.layers);
+            coverage.image_files = Some(coverage.image_files.unwrap_or(0) + summary.files);
+            coverage.image_whiteouts =
+                Some(coverage.image_whiteouts.unwrap_or(0) + summary.whiteouts);
+            for reason in &summary.unresolved {
+                push_finding(
+                    &mut findings,
+                    &ObjectPaths::new(&path, &path),
+                    FindingClass::AnalysisLimit,
+                    Severity::Warning,
+                    reason.clone(),
+                    None,
+                    all_targets.clone(),
+                );
+            }
+        }
         if artifact.objects.is_empty() {
             let evidence = if artifact.format == "raw-elf" {
                 "artifact holds no ELF object".to_string()
             } else {
                 format!(
-                    "input format {} holds no analyzable ELF object; Phase 7 evaluates ELF objects found in raw files, tar, tar.gz, tar.zst, zip, wheels, and Node packages",
+                    "input format {} holds no analyzable ELF object; Phase 8 evaluates ELF objects found in raw files, tar, tar.gz, tar.zst, zip, wheels, Node packages, and docker/OCI image archives",
                     artifact.format
                 )
             };
@@ -230,7 +258,7 @@ fn evaluate_object(
     policy: Policy,
 ) {
     let path = artifact.path.clone();
-    let paths = ObjectPaths::new(&path, &object.object_path);
+    let paths = ObjectPaths::with_layer(&path, &object.object_path, object.layer.as_deref());
     let elf = &object.elf;
 
     if !elf.architecture_supported {
@@ -1402,6 +1430,7 @@ mod tests {
             severity: Severity::Warning,
             artifact_path: "artifact".to_string(),
             object_path: "artifact".to_string(),
+            layer: None,
             location: None,
             evidence: "evidence".to_string(),
             requirement: None,

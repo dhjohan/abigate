@@ -4,7 +4,7 @@ External capability matrix plus current-state internal ownership. Phase history 
 
 ## Capability matrix
 
-The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, and Node native packages. In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
+The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, Node native packages, and docker/OCI container images. In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
 
 Exit-code and stream contract: successful commands and allowed incomplete checks exit `0`; unwaived violations exit `1`; strict incomplete, malformed input, missing input, and CLI errors exit `2`. Successful report output writes only the selected report format to stdout and emits no panic or `ERROR` diagnostics to stderr.
 
@@ -30,6 +30,7 @@ Exit-code and stream contract: successful commands and allowed incomplete checks
 | Wheel variant metadata (PEP 825) | `abigate check <variant-wheel> --target <target>` | A variant label without metadata produces `PACKAGE_TAG_MISMATCH`; an unsupported `$schema` major produces `ANALYSIS_LIMIT` and strict exit `2`; a declared level the target lacks, or below the observed ISA, produces `PACKAGE_TAG_MISMATCH`. |
 | Node package declarations | `abigate check <node-package> --target <target>` | Report `format` is `node-package`; `package.json` `cpu`/`libc` declarations that contradict contained ELF objects produce `PACKAGE_TAG_MISMATCH`. |
 | Archive package analysis | `abigate check <tar|tar-gz|tar-zst|zip> --target <target>` | The report lists one artifact row per ELF object inside the package (`logical_path` member, `source` archive); nested verdicts carry `object_path`; `coverage.archive_entries`/`archive_elf_objects` record the package shape. |
+| Container image analysis | `abigate check <docker-save-or-oci-layout-archive> --target <target>` | Report `format` is `docker-image` or `oci-image`; findings carry `layer` provenance; `coverage.image_layers`/`image_files`/`image_whiteouts` record the resolved final filesystem; whiteouted and opaque-removed lower-layer members are absent from the report, never analyzed. |
 | Bundled dependency resolution | `abigate check <archive-with-libs> --target <target>` | A `DT_NEEDED` soname matched through `$ORIGIN`, `$LIB`, `${PLATFORM}`, `DT_RUNPATH`, or `DT_RPATH` produces `BUNDLED_DEPENDENCY` with the resolved member path; unresolved sonames produce `UNRESOLVED_DEPENDENCY` and strict exit `2`; genuinely unknown tokens produce `UNSUPPORTED_RUNPATH_TOKEN`; `DT_RPATH` is ignored when `DT_RUNPATH` is present, matching `ld.so(8)`. |
 | Archive budget bounds | `abigate check <oversized-or-truncated-archive> --target <target>` | Budget exhaustion produces `RESOURCE_LIMIT`-class uncertainty and `INCOMPLETE`, never a panic or silent pass; a truncated archive is a controlled exit `2` error. |
 
@@ -57,6 +58,7 @@ cargo test --test phase4
 cargo test --test phase5
 cargo test --test phase6
 cargo test --test phase7
+cargo test --test phase8
 ```
 
 | Capability | Automated proof |
@@ -83,12 +85,14 @@ cargo test --test phase7
 | Archive package analysis | `tests/phase6.rs::tar_avx2_violation_names_the_nested_object`, `tests/phase6.rs::tar_artifacts_and_coverage_record_package_shape`, `tests/phase6.rs::gzip_and_zstd_tars_analyze_like_tar`, `tests/phase6.rs::zip_objects_are_detected_by_magic`, `tests/phase6.rs::nested_library_symbol_version_violation_names_the_object`, `tests/phase6.rs::pax_long_member_paths_are_preserved`, `src/archive.rs::tar_member_name_comes_from_a_pax_path_record` |
 | Bundled dependency resolution | `tests/phase6.rs::bundled_dependency_resolves_via_origin`, `tests/phase6.rs::unresolved_dependency_is_incomplete_not_silent_pass`, `tests/phase6.rs::unsupported_runpath_token_is_incomplete_not_silent_pass`, `src/deps.rs::origin_resolves_bundled_library_via_runpath`, `src/deps.rs::missing_bundled_library_is_unresolved_or_present_elsewhere` |
 | Archive budget bounds | `tests/phase6.rs::truncated_tar_is_a_controlled_error_even_with_allow_incomplete`, `tests/phase6.rs::zip64_markers_are_reported_not_silently_empty`, `src/archive.rs::oversized_entry_is_a_budget_note_not_an_error`, `src/archive.rs::total_budget_stops_enumeration`, `src/archive.rs::zip_without_eocd_is_rejected`, `src/archive.rs::zip64_markers_yield_an_explicit_note_not_a_silent_empty_archive` |
+| Container image analysis | `tests/phase8.rs::docker_whiteout_removes_the_lower_layer_file_from_the_final_filesystem`, `tests/phase8.rs::opaque_directory_marker_drops_every_lower_layer_member_below_it`, `tests/phase8.rs::whiteout_of_a_directory_removes_the_whole_subtree`, `tests/phase8.rs::gzip_compressed_layer_members_are_resolved`, `tests/phase8.rs::escaping_layer_member_paths_are_not_applied`, `tests/phase8.rs::later_layer_overrides_with_topmost_provenance`, `tests/phase8.rs::single_layer_violation_names_its_only_layer`, `tests/phase8.rs::multi_image_archive_analyzes_every_image_with_its_own_provenance`, `tests/phase8.rs::missing_layer_is_incomplete_not_a_silent_pass`, `tests/phase8.rs::empty_docker_manifest_is_incomplete_not_a_silent_pass`, `tests/phase8.rs::manifest_json_that_is_not_json_is_not_treated_as_a_docker_image`, `tests/phase8.rs::oci_layout_resolves_amd64_with_blob_digest_provenance`, `tests/phase8.rs::multi_layer_oci_image_resolves_whiteouts_and_overrides`, `tests/phase8.rs::oci_multi_platform_index_analyzes_amd64_only`, `tests/phase8.rs::oci_index_without_linux_amd64_is_incomplete`, `tests/phase8.rs::oci_missing_manifest_blob_is_incomplete`, `tests/phase8.rs::human_output_renders_image_layer_provenance`, `src/image.rs::whiteout_removes_the_named_lower_layer_file`, `src/image.rs::whiteout_of_a_directory_removes_the_whole_subtree`, `src/image.rs::opaque_directory_marker_removes_every_lower_layer_member_below_it`, `src/image.rs::later_layers_override_with_topmost_provenance`, `src/image.rs::missing_layer_is_unresolved_not_silently_empty`, `src/image.rs::empty_docker_manifest_is_unresolved_not_silently_empty`, `src/image.rs::layer_count_cap_is_unresolved_and_stops_early`, `src/image.rs::unsafe_layer_member_paths_are_noted_and_not_applied`, `src/image.rs::oci_blob_paths_require_a_sha256_digest` |
 
 ## Module ownership and boundaries
 
 - `src/main.rs` process entry only.
 - `src/lib.rs` crate root and public module surface.
-- `src/analyze.rs` artifact-analysis orchestration: bounded archive extraction, ELF discovery, parse, inspect, scan, dependency resolution, and package-kind detection.
+- `src/analyze.rs` artifact-analysis orchestration: bounded archive extraction, ELF discovery, parse, inspect, scan, dependency resolution, package-kind and image detection.
+- `src/image.rs` container-image resolution: docker `manifest.json` and OCI `index.json` parsing, layer enumeration, overlay whiteout/opaque resolution into the final filesystem, and layer budgets.
 - `src/archive.rs` bounded streaming readers for tar, gzip, zstd, and zip plus member budgets and notes.
 - `src/deps.rs` bundled `DT_NEEDED` resolution through `$ORIGIN`, `$LIB`, `${PLATFORM}`, `DT_RUNPATH`, and `DT_RPATH` with unsupported-token reporting.
 - `src/package.rs` wheel and Node package declaration parsing: platform tags and PEP 600 classification, PEP 825 variant metadata with schema gating, and `package.json` platform declarations.
@@ -166,11 +170,12 @@ Boundaries:
 - `tests/phase6.rs`: archive input, nested-object provenance, `$ORIGIN` resolution, budgets, and determinism.
 - `fixtures/phase7/` wheel and Node package fixtures plus their ELF members; regenerate with `python fixtures/phase7/make_package_fixtures.py`.
 - `tests/phase7.rs`: package detection, wheel tag consistency, PEP 825 variant checks, Node declarations, and determinism.
+- `fixtures/phase8/` docker save and OCI image-layout fixtures plus their ELF members; regenerate with `python fixtures/phase8/make_image_fixtures.py`.
+- `tests/phase8.rs`: image detection, whiteout and opaque-directory resolution, layer override provenance, multi-image and multi-platform behavior, missing layer/blob handling, non-image manifests, and determinism.
 - Regenerate fixtures with the committed `python fixtures/phaseN/make_elf_fixtures.py` scripts; commit generated `.elf` files that tests depend on.
 
 ## Not implemented yet
 
-- Docker/OCI images
 - `.abigate.toml` policy files and waivers
 - SARIF/HTML reports
 - proven `SAFE_DISPATCHED` guard recognition

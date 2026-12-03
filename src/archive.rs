@@ -52,6 +52,10 @@ pub struct ArchiveContents {
     pub notes: Vec<String>,
 }
 
+pub(crate) fn tar_members(data: &[u8]) -> Result<ArchiveContents> {
+    read_tar(data, default_budget())
+}
+
 pub fn extract(bytes: &[u8], format: InputFormat, bare_name: &str) -> Result<ArchiveContents> {
     let budget = default_budget();
     match format {
@@ -258,7 +262,7 @@ fn pax_record_path(record: &str) -> Option<String> {
     }
 }
 
-fn normalize_member_path(raw: &str) -> Option<String> {
+pub(crate) fn normalize_member_path(raw: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for segment in raw.split('/') {
         match segment {

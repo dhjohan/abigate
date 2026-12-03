@@ -47,10 +47,15 @@ pub fn render_human(report: &Report) -> String {
         } else {
             format!(" object={}", finding.object_path)
         };
+        let layer = finding
+            .layer
+            .as_deref()
+            .map(|layer| format!(" layer={layer}"))
+            .unwrap_or_default();
         let _ = writeln!(
             out,
-            "finding: {:?} severity={:?} artifact={}{} evidence={}\n",
-            finding.class, finding.severity, finding.artifact_path, object, finding.evidence
+            "finding: {:?} severity={:?} artifact={}{}{} evidence={}\n",
+            finding.class, finding.severity, finding.artifact_path, object, layer, finding.evidence
         );
     }
     out
