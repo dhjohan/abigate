@@ -1,0 +1,116 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install pinned cargo-machete
+        run: cargo install cargo-machete --version 0.10.1 --locked
+
+      - name: Install pinned cargo-deny
+        run: cargo install cargo-deny --version 0.22.2 --locked
+
+      - name: Run static checks and runtime integration tests
+        run: |
+          set -o pipefail
+          python3 scripts/check.py 2>&1 | tee unified-check.log
+
+      - name: Run supply-chain checks
+        run: |
+          set -o pipefail
+          cargo deny check bans licenses sources 2>&1 | tee cargo-deny.log
+
+      - name: Upload nightly failure logs
+        id: upload_logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-regression-logs
+          path: |
+            unified-check.log
+            cargo-deny.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Open or update nightly regression issue
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const label = "nightly-regression";
+            const title = "Nightly regression detected";
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              "A scheduled nightly verification run failed.",
+              "",
+              `- Commit: ${context.sha}`,
+              `- Ref: ${context.ref}`,
+              `- Run: ${runUrl}`,
+              "- Logs artifact: nightly-regression-logs",
+              "",
+              "Inspect the run and uploaded logs, add a regression test for the root cause, then close this issue.",
+            ].join("\n");
+
+            try {
+              await github.rest.issues.getLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: label,
+              });
+            } catch {
+              await github.rest.issues.createLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name: label,
+                color: "d73a4a",
+                description: "Scheduled nightly verification regression",
+              });
+            }
+
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              labels: label,
+              per_page: 1,
+            });
+
+            if (issues.data.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues.data[0].number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: [label],
+              });
+            }
+
+      - name: Clean up nightly log files
+        if: always()
+        run: rm -f unified-check.log cargo-deny.log
