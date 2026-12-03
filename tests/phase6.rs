@@ -173,7 +173,99 @@ fn unsupported_runpath_token_is_incomplete_not_silent_pass() {
     assert_eq!(report["verdict"], "INCOMPLETE");
     let finding =
         find_finding(&report, "UNSUPPORTED_RUNPATH_TOKEN").expect("runpath token finding");
-    assert!(finding["evidence"].as_str().unwrap().contains("$LIB"));
+    assert!(finding["evidence"].as_str().unwrap().contains("$CAPS"));
+}
+
+#[test]
+fn lib_and_platform_tokens_resolve_on_the_supported_architecture() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("bundle_lib64.tar"),
+        "--target",
+        "rhel8",
+        "--cpu",
+        "x86-64-v3",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    let finding = find_finding(&report, "BUNDLED_DEPENDENCY").expect("resolved dependency finding");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("app/bin/lib64/libhelper.so.1"),
+        "evidence: {evidence}"
+    );
+
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("bundle_platform.tar"),
+        "--target",
+        "rhel8",
+        "--cpu",
+        "x86-64-v3",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    let finding = find_finding(&report, "BUNDLED_DEPENDENCY").expect("resolved dependency finding");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("app/bin/x86_64/libhelper.so.1"),
+        "evidence: {evidence}"
+    );
+}
+
+#[test]
+fn runpath_replaces_rpath_like_the_dynamic_loader() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("bundle_rpath_and_runpath.tar"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(finding_classes(&report).contains(&"UNRESOLVED_DEPENDENCY"));
+    assert!(!finding_classes(&report).contains(&"BUNDLED_DEPENDENCY"));
+}
+
+#[test]
+fn pax_long_member_paths_are_preserved() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("bundle_pax.tar"),
+        "--target",
+        "rhel8",
+        "--cpu",
+        "x86-64-v3",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    let artifacts = report["artifacts"].as_array().unwrap();
+    let long_name = artifacts
+        .iter()
+        .map(|a| a["logical_path"].as_str().unwrap_or_default())
+        .find(|path| path.contains("deep-module.elf"))
+        .expect("pax-extended member path is present");
+    assert!(
+        long_name.contains("app/bin/nnnn"),
+        "long name was {long_name}"
+    );
+    assert!(long_name.len() > 110, "long name was {long_name}");
+}
+
+#[test]
+fn zip64_markers_are_reported_not_silently_empty() {
+    let (code, report, _stderr) =
+        check_json(&["check", &fixture("bundle_zip64.zip"), "--target", "rhel8"]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let notes = report["coverage"]["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|note| note
+            .as_str()
+            .unwrap_or_default()
+            .contains("zip64 entries are not analyzed")),
+        "notes were {notes:?}"
+    );
 }
 
 #[test]

@@ -3,10 +3,13 @@
 them.
 
 Synthetic, never executed. ELF members are minimal dynamic or static objects
-with controllable .text code, DT_NEEDED, DT_RUNPATH (including $ORIGIN), and
-DT_RPATH. Archives are built with the Python standard library except for the
-.tar.zst member, which requires the pinned pure-Rust zstd packer in
-``zstdpack/`` (Python 3.13 has no stdlib zstd).
+with controllable .text code, DT_NEEDED, DT_RUNPATH (including $ORIGIN, $LIB,
+and ${PLATFORM}), and DT_RPATH. Archives are built with the Python standard
+library except for the .tar.zst member, which requires the pinned pure-Rust
+zstd packer in ``zstdpack/`` (Python 3.13 has no stdlib zstd). The bundle_pax
+fixture uses PAX format so long member names are carried by length-prefixed
+``path=`` extended-header records; bundle_zip64.zip is a hand-built negative
+fixture whose end-of-central-directory record carries zip64 sentinels.
 
 Regenerate with:
 
@@ -310,7 +313,29 @@ def main() -> None:
         text=BASELINE,
         interp=GLIBC_LOADER,
         needed=["libhelper.so.1"],
-        rpath="$LIB/lib",
+        rpath="$CAPS/lib",
+        imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
+    )
+    app_lib64_token = build_elf(
+        text=BASELINE,
+        interp=GLIBC_LOADER,
+        needed=["libhelper.so.1"],
+        runpath="$ORIGIN/$LIB",
+        imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
+    )
+    app_platform_token = build_elf(
+        text=BASELINE,
+        interp=GLIBC_LOADER,
+        needed=["libhelper.so.1"],
+        runpath="$ORIGIN/${PLATFORM}",
+        imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
+    )
+    app_rpath_and_runpath = build_elf(
+        text=BASELINE,
+        interp=GLIBC_LOADER,
+        needed=["libhelper.so.1"],
+        rpath="$ORIGIN/rpath",
+        runpath="$ORIGIN/nowhere",
         imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
     )
     app_glibc_2_38 = build_elf(
@@ -338,6 +363,9 @@ def main() -> None:
     write(out / "elf" / "app_baseline.elf", app_baseline)
     write(out / "elf" / "app_missing_dep.elf", app_missing_dep)
     write(out / "elf" / "app_lib_token.elf", app_lib_token)
+    write(out / "elf" / "app_lib64_token.elf", app_lib64_token)
+    write(out / "elf" / "app_platform_token.elf", app_platform_token)
+    write(out / "elf" / "app_rpath_and_runpath.elf", app_rpath_and_runpath)
     write(out / "elf" / "app_glibc_2_38.elf", app_glibc_2_38)
     write(out / "elf" / "app_static.elf", app_static)
     write(out / "elf" / "libhelper_baseline.elf", helper_baseline)
@@ -382,6 +410,29 @@ def main() -> None:
     })
     broken = bytearray((out / "bundle_minimal.tar").read_bytes())
     write(out / "bundle_broken.tar", bytes(broken[: TAR_HEADER + TAR_MEMBER + 256]))
+
+    long_name = "app/bin/" + "n" * 100 + "/deep-module.elf"
+    with tarfile.open(out / "bundle_pax.tar", "w", format=tarfile.PAX_FORMAT) as tar:
+        add_bytes(tar, "app/bin/app.elf", app_baseline)
+        add_bytes(tar, long_name, helper_baseline)
+        add_bytes(tar, "app/lib/libhelper.so.1", helper_baseline)
+    write_tar(out / "bundle_lib64.tar", {
+        "app/bin/app.elf": app_lib64_token,
+        "app/bin/lib64/libhelper.so.1": helper_baseline,
+    })
+    write_tar(out / "bundle_platform.tar", {
+        "app/bin/app.elf": app_platform_token,
+        "app/bin/x86_64/libhelper.so.1": helper_baseline,
+    })
+    write_tar(out / "bundle_rpath_and_runpath.tar", {
+        "app/bin/app.elf": app_rpath_and_runpath,
+        "app/bin/rpath/libhelper.so.1": helper_baseline,
+    })
+
+    zip64 = bytearray()
+    zip64 += b"PK\x05\x06"
+    zip64 += struct.pack("<HHHHIIH", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    write(out / "bundle_zip64.zip", bytes(zip64))
 
     pack_zstd(out / "bundle_minimal.tar", out / "bundle_minimal.tar.zst")
 

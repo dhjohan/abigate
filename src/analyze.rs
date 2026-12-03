@@ -177,6 +177,7 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
             &facts.rpaths,
             &facts.runpaths,
             &member.path,
+            &facts.architecture,
             &index,
         )?;
         for edge in &dependencies.edges {
