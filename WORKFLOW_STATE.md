@@ -127,7 +127,7 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 4 — stripped function recovery + startup | done | src/ehframe.rs, elf.rs function decode, evaluate.rs startup classification, fixtures/phase4, tests/phase4.rs, docs/phase-4 |
 | 5 — dispatch-aware CFG | done | scan.rs call edges + startup closure, evaluate.rs UNKNOWN_DISPATCH, fixtures/phase5, tests/phase5.rs, docs/phase-5 |
 | 6 — archives + local deps | done | src/archive.rs, src/deps.rs, fixtures/phase6, tests/phase6.rs |
-| 7 — wheels + Node addons | next | PEP 600/825 checks, `.libs`, `.node` |
+| 7 — wheels + Node addons | in progress | src/package.rs + analysis wiring on branch `phase-7-wheels-node`; fixtures/phase7 generated; tests/phase7.rs and the variant-label filename parsing remain |
 | 8 — Docker/OCI images | not started | Docker save + OCI layout, whiteouts, final FS visibility |
 | 9 — policy + reports | not started | `.abigate.toml`, waivers, SARIF 2.1.0, HTML |
 | 10 — hardening + performance | not started | fuzz/malformed inputs, benchmarks, release qualification |
@@ -136,14 +136,27 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 
 ## Next action
 
-Phase 6 is implemented on `phase-6-archives-local-deps`; open its PR after the
-gate passes. The next phase branch is Phase 7:
+Phase 7 is in progress on branch `phase-7-wheels-node` (uncommitted work in the
+working tree; `main` is unchanged at `06d7410`). Remaining on that branch:
 
-```sh
-git switch main
-git pull --ff-only origin main
-git switch -c phase-7-wheels-node
-```
+1. Fix `filename_variant_label` in `src/analyze.rs`: it counts components from
+   the left, so it only recognizes wheel filenames that include a build tag.
+   Parse from the right — the variant label is the last dash-separated
+   component when at least five components are present and the preceding one
+   looks like a platform tag.
+2. Rename the Phase 7 wheel fixtures to real wheel filenames
+   (`wheelpkg-1.2.3[-build]-cp311-cp311-<platform>[-<variant>].whl`) so the
+   variant label is actually present in the filename; the current names
+   (`wheel_variant_good.whl`, …) carry no label, which is why every variant
+   check currently reports PASS.
+3. Re-verify the variant fixtures: good (declares v3, observes v3), lie
+   (declares v2, observes v3), missing variant.json, unsupported schema major.
+4. Exercise the Node fixtures (`node_native.tar.gz`,
+   `node_declaration_mismatch.tar.gz`, `node_musl_ok.tar.gz`) — the
+   package.json cpu/os/libc checks have not been run yet.
+5. Add `tests/phase7.rs` compiled-CLI tests, run the unified gate and runtime
+   smoke, then update docs (`docs/phase-7/README.md`, feature-map) and open the
+   PR.
 
 Run before every PR:
 
