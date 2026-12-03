@@ -134,7 +134,7 @@ scripts/check.py     unified verification gate
 python scripts/check.py
 ```
 
-The gate runs formatting, compilation/type-checking, Clippy with warnings denied, the full test suite, and the Linux-target dependency audit. It requires Python 3, `rustfmt`, and `clippy`.
+The gate runs formatting, compilation/type-checking, Clippy with warnings denied, the full test suite, unused-dependency checks, the independently pinned dependency-spike verification, and the Linux-target dependency audit. It requires Python 3, `rustfmt`, `clippy`, and `cargo-machete` 0.10.1.
 
 The test suite includes compiled-CLI integration tests. For fast runtime checks, run:
 
