@@ -17,7 +17,7 @@ abigate is a static pre-release compatibility gate for Linux artifacts. It never
 ## Repository map
 
 - `src/analyze.rs` orchestrates; `src/cli.rs` and `src/report.rs` are interface and rendering.
-- `src/elf.rs`, `src/scan.rs`, `src/cpu.rs`, `src/ehframe.rs`, and `src/evaluate.rs` inspect, decode, and evaluate.
+- `src/elf.rs`, `src/scan.rs`, `src/cpu.rs`, `src/ehframe.rs`, `src/archive.rs`, `src/deps.rs`, and `src/evaluate.rs` inspect, decode, resolve, and evaluate.
 - `src/model.rs`, `src/targets.rs`, `src/input.rs`, and `src/error.rs` are contracts, bounded input, and typed errors.
 - `scripts/`, `tests/`, `fixtures/`, and `data/targets/` are support and test data.
 - Full boundaries, ownership, capability matrix, and phase-specific runtime suites: `docs/feature-map.md`.

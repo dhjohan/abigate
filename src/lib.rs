@@ -1,8 +1,10 @@
 //! abigate core library.
 
 pub mod analyze;
+pub mod archive;
 pub mod cli;
 pub mod cpu;
+pub mod deps;
 pub mod ehframe;
 pub mod elf;
 pub mod error;

@@ -1,0 +1,400 @@
+use std::collections::BTreeMap;
+
+use crate::error::Result;
+
+pub const SUPPORTED_ORIGIN_TOKENS: [&str; 1] = ["$ORIGIN"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DependencyState {
+    Resolved { via: String },
+    Unresolved,
+    PresentElsewhere,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyEdge {
+    pub soname: String,
+    pub state: DependencyState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DependencyReport {
+    pub attempted: bool,
+    pub edges: Vec<DependencyEdge>,
+    pub unsupported_tokens: Vec<String>,
+}
+
+pub struct PackageIndex {
+    paths: Vec<String>,
+    basenames: BTreeMap<String, Vec<String>>,
+}
+
+impl PackageIndex {
+    #[must_use]
+    pub fn from_members(members: impl IntoIterator<Item = String>) -> Self {
+        let mut paths: Vec<String> = Vec::new();
+        let mut basenames: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for path in members {
+            if let Some((_, base)) = path.rsplit_once('/') {
+                basenames
+                    .entry(base.to_string())
+                    .or_default()
+                    .push(path.clone());
+            } else {
+                basenames
+                    .entry(path.clone())
+                    .or_default()
+                    .push(path.clone());
+            }
+            paths.push(path);
+        }
+        PackageIndex { paths, basenames }
+    }
+
+    #[must_use]
+    pub fn contains_path(&self, path: &str) -> bool {
+        self.paths.iter().any(|member| member == path)
+    }
+
+    #[must_use]
+    pub fn contains_basename(&self, soname: &str) -> bool {
+        self.basenames.contains_key(soname)
+    }
+}
+
+#[must_use]
+pub fn is_core_soname(soname: &str) -> bool {
+    matches!(
+        soname,
+        "libc.so.6"
+            | "libm.so.6"
+            | "libpthread.so.0"
+            | "libdl.so.2"
+            | "librt.so.1"
+            | "libstdc++.so.6"
+            | "libgcc_s.so.1"
+    )
+}
+
+#[must_use]
+pub fn object_directory(object_path: &str) -> String {
+    match object_path.rsplit_once('/') {
+        Some((directory, _)) => directory.to_string(),
+        None => String::new(),
+    }
+}
+
+fn join_path(directory: &str, relative: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    let base = directory.split('/');
+    for segment in base {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    for segment in relative.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+pub struct RunpathEntry {
+    pub directory: Option<String>,
+    pub unsupported_token: Option<String>,
+}
+
+fn normalize_segments(expanded: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in expanded.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn expand_runpath(entry: &str, object_dir: &str) -> RunpathEntry {
+    let mut expanded = String::new();
+    let mut rest = entry;
+    let mut unsupported_token = None;
+    let mut origin_expanded = false;
+    while !rest.is_empty() {
+        let Some(start) = rest.find('$') else {
+            expanded.push_str(rest);
+            break;
+        };
+        expanded.push_str(rest.get(..start).unwrap_or(""));
+        let after = rest.get(start..).unwrap_or("");
+        if let Some(body) = after.strip_prefix("${") {
+            let Some(end) = body.find('}') else {
+                unsupported_token = Some(rest.get(start..).unwrap_or("").to_string());
+                break;
+            };
+            let token = body.get(..end).unwrap_or("");
+            if token.eq_ignore_ascii_case("ORIGIN") {
+                origin_expanded = true;
+                if object_dir.is_empty() {
+                    expanded.push('.');
+                } else {
+                    expanded.push_str(object_dir);
+                }
+            } else {
+                unsupported_token = Some(format!("${{{token}}}"));
+            }
+            rest = body.get(end + 1..).unwrap_or("");
+        } else if let Some(body) = after.strip_prefix("$ORIGIN") {
+            origin_expanded = true;
+            if object_dir.is_empty() {
+                expanded.push('.');
+            } else {
+                expanded.push_str(object_dir);
+            }
+            rest = body;
+        } else {
+            let name = after.get(1..).unwrap_or("");
+            let end = name
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(name.len());
+            unsupported_token = Some(format!("${}", name.get(..end).unwrap_or("")));
+            rest = name.get(end..).unwrap_or("");
+        }
+    }
+    let directory = if expanded.starts_with('/') {
+        let mut parts: Vec<&str> = Vec::new();
+        for segment in expanded.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
+            }
+        }
+        Some(format!("/{}", parts.join("/")))
+    } else if origin_expanded {
+        normalize_segments(&expanded)
+    } else {
+        join_path(object_dir, &expanded)
+    };
+    RunpathEntry {
+        directory,
+        unsupported_token,
+    }
+}
+
+pub fn resolve(
+    needed: &[String],
+    rpaths: &[String],
+    runpaths: &[String],
+    object_path: &str,
+    index: &PackageIndex,
+) -> Result<DependencyReport> {
+    let object_dir = object_directory(object_path);
+    let mut report = DependencyReport {
+        attempted: true,
+        ..DependencyReport::default()
+    };
+    let mut search_dirs: Vec<String> = Vec::new();
+    let mut origin_labels: Vec<String> = Vec::new();
+    let labeled = runpaths
+        .iter()
+        .map(|entry| (entry, "DT_RUNPATH"))
+        .chain(rpaths.iter().map(|entry| (entry, "DT_RPATH")));
+    for (entry, source_label) in labeled {
+        for raw in entry.split(':') {
+            if raw.is_empty() {
+                continue;
+            }
+            let expanded = expand_runpath(raw, &object_dir);
+            if let Some(token) = expanded.unsupported_token {
+                if !report.unsupported_tokens.contains(&token) {
+                    report.unsupported_tokens.push(token);
+                }
+            }
+            if let Some(directory) = expanded.directory {
+                let label = if raw.contains("$ORIGIN") || raw.contains("${ORIGIN}") {
+                    "$ORIGIN"
+                } else {
+                    source_label
+                };
+                if !search_dirs.contains(&directory) {
+                    search_dirs.push(directory.clone());
+                    origin_labels.push(label.to_string());
+                }
+            }
+        }
+    }
+
+    for soname in needed {
+        if is_core_soname(soname) {
+            continue;
+        }
+        let mut resolved = None;
+        for (position, directory) in search_dirs.iter().enumerate() {
+            if let Some(candidate) = join_path(directory, soname) {
+                if index.contains_path(&candidate) {
+                    let via = origin_labels
+                        .get(position)
+                        .cloned()
+                        .unwrap_or_else(|| "search path".to_string());
+                    resolved = Some(DependencyEdge {
+                        soname: soname.clone(),
+                        state: DependencyState::Resolved {
+                            via: format!("{via} ({candidate})"),
+                        },
+                    });
+                    break;
+                }
+            }
+        }
+        let edge = resolved.unwrap_or_else(|| {
+            if index.contains_basename(soname) {
+                DependencyEdge {
+                    soname: soname.clone(),
+                    state: DependencyState::PresentElsewhere,
+                }
+            } else {
+                DependencyEdge {
+                    soname: soname.clone(),
+                    state: DependencyState::Unresolved,
+                }
+            }
+        });
+        if !report
+            .edges
+            .iter()
+            .any(|existing| existing.soname == edge.soname)
+        {
+            report.edges.push(edge);
+        }
+    }
+    report.edges.sort_by(|a, b| a.soname.cmp(&b.soname));
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(paths: &[&str]) -> PackageIndex {
+        PackageIndex::from_members(paths.iter().map(ToString::to_string))
+    }
+
+    #[test]
+    fn origin_resolves_bundled_library_via_runpath() {
+        let index = index(&["bin/app", "bin/lib/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/lib".to_string()],
+            "bin/app",
+            &index,
+        )
+        .expect("resolution succeeds");
+        let edge = report.edges.first().expect("edge recorded");
+        assert_eq!(edge.soname, "libhelper.so.1");
+        match &edge.state {
+            DependencyState::Resolved { via } => {
+                assert!(via.contains("$ORIGIN"), "via was {via}");
+                assert!(via.contains("bin/lib/libhelper.so.1"), "via was {via}");
+            }
+            other => panic!("expected resolved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_bundled_library_is_unresolved_or_present_elsewhere() {
+        let with_elsewhere = index(&["bin/app", "other/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/lib".to_string()],
+            "bin/app",
+            &with_elsewhere,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+
+        let without_hint = index(&["bin/app"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/lib".to_string()],
+            "bin/app",
+            &without_hint,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::Unresolved)
+        );
+    }
+
+    #[test]
+    fn unsupported_runpath_tokens_are_reported() {
+        let index = index(&["bin/app"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &["$LIB/lib".to_string()],
+            &["${PLATFORM}/x86_64".to_string()],
+            "bin/app",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert!(report.unsupported_tokens.contains(&"$LIB".to_string()));
+        assert!(report
+            .unsupported_tokens
+            .contains(&"${PLATFORM}".to_string()));
+    }
+
+    #[test]
+    fn core_sonames_are_not_bundle_dependencies() {
+        let index = index(&["bin/app"]);
+        let report = resolve(
+            &["libc.so.6".to_string(), "libm.so.6".to_string()],
+            &[],
+            &["$ORIGIN/lib".to_string()],
+            "bin/app",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(report.edges, [] as [DependencyEdge; 0]);
+    }
+
+    #[test]
+    fn origin_escape_above_root_has_no_search_directory() {
+        let index = index(&["app", "usr/lib/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/../lib".to_string()],
+            "app",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+    }
+}

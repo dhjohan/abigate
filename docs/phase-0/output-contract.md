@@ -22,6 +22,22 @@ Rules:
 - Unknown targets, invalid policy, missing files, and unsupported required formats are errors.
 - Human output goes to stdout; diagnostics go to stderr. Machine-readable output must be the only content on its selected stdout/stream.
 
+## Artifact and object paths
+
+One input is either a single native object or an archive package (tar, tar.gz,
+tar.zst, zip — detected by magic bytes, never by filename). For packages the
+report keeps full provenance:
+
+- `artifacts[]` has one row for the package itself (`format` is the archive
+  format, `source` is the command-line path) and one row per ELF object inside
+  it (`logical_path` is the member path, `source` is the package path).
+- `findings[].artifact_path` names the input; `findings[].object_path` names
+  the ELF object inside it, or the artifact path for single-object inputs.
+- `coverage` adds optional `archive_entries` and `archive_elf_objects`.
+
+A package with no ELF object reports `INCOMPLETE`; a member that cannot be
+parsed is a controlled exit-`2` error naming the member.
+
 ## Exit codes
 
 | Exit code | Meaning |

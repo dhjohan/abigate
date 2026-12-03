@@ -222,12 +222,6 @@ pub fn inspect(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
         }
     }
 
-    if !facts.rpaths.is_empty() || !facts.runpaths.is_empty() {
-        facts.notes.push(
-            "RPATH/RUNPATH recorded; bundled dependency resolution is not implemented in Phase 2"
-                .to_string(),
-        );
-    }
     if let Some(bits) = facts.gnu_property_isa_needed_bits {
         facts
             .notes

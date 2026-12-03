@@ -4,7 +4,7 @@ External capability matrix plus current-state internal ownership. Phase history 
 
 ## Capability matrix
 
-The current external surface is the `check` command for raw x86-64 ELF artifacts. In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
+The current external surface is the `check` command for raw x86-64 ELF artifacts and archive packages (tar, tar.gz, tar.zst, zip). In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
 
 Exit-code and stream contract: successful commands and allowed incomplete checks exit `0`; unwaived violations exit `1`; strict incomplete, malformed input, missing input, and CLI errors exit `2`. Successful report output writes only the selected report format to stdout and emits no panic or `ERROR` diagnostics to stderr.
 
@@ -26,6 +26,9 @@ Exit-code and stream contract: successful commands and allowed incomplete checks
 | Malformed, missing, or oversize input | `abigate check <missing-or-malformed-artifact> --target <target>` | stdout has no report, stderr contains a controlled diagnostic, exit is `2`, and `--allow-incomplete` does not turn malformed data into a pass. |
 | CLI diagnostics | Invalid command, missing artifact, unknown target, or invalid `--format` | stdout has no report, stderr contains usage/diagnostic output, and exit code is `2`. |
 | CLI lifecycle diagnostics | `abigate --help`, `abigate check --help`, or `abigate --version` | Help stdout contains usage and command/option text; version stdout begins with `abigate `; exit code is `0` and stderr is empty. |
+| Archive package analysis | `abigate check <tar|tar-gz|tar-zst|zip> --target <target>` | The report lists one artifact row per ELF object inside the package (`logical_path` member, `source` archive); nested verdicts carry `object_path`; `coverage.archive_entries`/`archive_elf_objects` record the package shape. |
+| Bundled dependency resolution | `abigate check <archive-with-libs> --target <target>` | A `DT_NEEDED` soname matched through `$ORIGIN`/RUNPATH/RPATH produces `BUNDLED_DEPENDENCY` with the resolved member path; unresolved sonames produce `UNRESOLVED_DEPENDENCY` and strict exit `2`; `$LIB`/`$PLATFORM` tokens produce `UNSUPPORTED_RUNPATH_TOKEN`. |
+| Archive budget bounds | `abigate check <oversized-or-truncated-archive> --target <target>` | Budget exhaustion produces `RESOURCE_LIMIT`-class uncertainty and `INCOMPLETE`, never a panic or silent pass; a truncated archive is a controlled exit `2` error. |
 
 These conditions are illustrative of observable proof. Automated proof is mapped by capability below and organized by test file under “Tests and verification coverage”; do not add a duplicate runtime harness for rules already covered there.
 
@@ -49,6 +52,7 @@ cargo test --test phase2
 cargo test --test phase3
 cargo test --test phase4
 cargo test --test phase5
+cargo test --test phase6
 ```
 
 | Capability | Automated proof |
@@ -69,12 +73,17 @@ cargo test --test phase5
 | Malformed, missing, or oversize input | `tests/phase2.rs::malformed_elf_is_input_error_even_when_incomplete_allowed`, `tests/cli.rs::missing_artifact_exits_2`, `src/input.rs::read_bounded_accepts_input_at_exact_limit`, `src/input.rs::read_bounded_rejects_input_above_limit`, `src/input.rs::read_bounded_missing_file_is_io_error` |
 | CLI diagnostics | `tests/cli.rs::unknown_target_exits_2`, `tests/cli.rs::missing_artifact_exits_2`, `tests/cli.rs::unknown_cpu_for_os_target_exits_2`, `tests/cli.rs::invalid_output_format_exits_2_with_diagnostic_only_on_stderr`, `tests/cli.rs::human_output_and_diagnostics_use_correct_streams` |
 | CLI lifecycle diagnostics | `tests/cli.rs::root_help_and_version_exit_0_with_expected_stdout`, `tests/cli.rs::check_help_exits_0_with_options` |
+| Archive package analysis | `tests/phase6.rs::tar_avx2_violation_names_the_nested_object`, `tests/phase6.rs::tar_artifacts_and_coverage_record_package_shape`, `tests/phase6.rs::gzip_and_zstd_tars_analyze_like_tar`, `tests/phase6.rs::zip_objects_are_detected_by_magic`, `tests/phase6.rs::nested_library_symbol_version_violation_names_the_object` |
+| Bundled dependency resolution | `tests/phase6.rs::bundled_dependency_resolves_via_origin`, `tests/phase6.rs::unresolved_dependency_is_incomplete_not_silent_pass`, `tests/phase6.rs::unsupported_runpath_token_is_incomplete_not_silent_pass`, `src/deps.rs::origin_resolves_bundled_library_via_runpath`, `src/deps.rs::missing_bundled_library_is_unresolved_or_present_elsewhere` |
+| Archive budget bounds | `tests/phase6.rs::truncated_tar_is_a_controlled_error_even_with_allow_incomplete`, `src/archive.rs::oversized_entry_is_a_budget_note_not_an_error`, `src/archive.rs::total_budget_stops_enumeration`, `src/archive.rs::zip_without_eocd_is_rejected` |
 
 ## Module ownership and boundaries
 
 - `src/main.rs` process entry only.
 - `src/lib.rs` crate root and public module surface.
-- `src/analyze.rs` artifact-analysis orchestration: parse, inspect, then scan when supported.
+- `src/analyze.rs` artifact-analysis orchestration: bounded archive extraction, ELF discovery, parse, inspect, scan, and dependency resolution.
+- `src/archive.rs` bounded streaming readers for tar, gzip, zstd, and zip plus member budgets and notes.
+- `src/deps.rs` bundled `DT_NEEDED` resolution through `$ORIGIN`, `DT_RUNPATH`, and `DT_RPATH` with unsupported-token reporting.
 - `src/cli.rs` CLI parsing, artifact validation, report emission, exit-code mapping.
 - `src/report.rs` human-readable report rendering.
 - `src/input.rs` bounded file input, magic-byte classification, scan caps, controlled oversized/missing/malformed reads.
@@ -145,11 +154,12 @@ Boundaries:
 - `fixtures/phase3/` linear-scan fixtures.
 - `fixtures/phase4/` recovery/startup fixtures.
 - `fixtures/phase5/` call-edge and dispatch fixtures.
+- `fixtures/phase6/` ELF members plus tar/tar.gz/tar.zst/zip archive fixtures; regenerate with `python fixtures/phase6/make_archive_fixtures.py` (the `.tar.zst` member uses the locked `fixtures/phase6/zstdpack` pure-Rust packer).
+- `tests/phase6.rs`: archive input, nested-object provenance, `$ORIGIN` resolution, budgets, and determinism.
 - Regenerate fixtures with the committed `python fixtures/phaseN/make_elf_fixtures.py` scripts; commit generated `.elf` files that tests depend on.
 
 ## Not implemented yet
 
-- tar/gz/zst/zip archives and `$ORIGIN` bundled dependency resolution
 - Python wheels and Node native packages
 - Docker/OCI images
 - `.abigate.toml` policy files and waivers
