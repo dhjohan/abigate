@@ -15,6 +15,13 @@ pub const MAX_ARCHIVE_ENTRIES: usize = 65_536;
 pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 64 << 20;
 pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 256 << 20;
 
+/// Phase 8 image bounds. A container image archive carries one nested tar per
+/// layer, so the layer count and the accumulated final-filesystem size are
+/// capped separately from the outer archive budget; exceeding either is a
+/// reported `RESOURCE_LIMIT`, never an unbounded walk.
+pub const MAX_IMAGE_LAYERS: usize = 1_024;
+pub const MAX_IMAGE_TOTAL_BYTES: u64 = 512 << 20;
+
 /// Phase 3 instruction-scan caps. Executable sections are decoded linearly
 /// under these explicit bounds; exceeding them is a reported `RESOURCE_LIMIT`,
 /// never a panic or an unbounded loop.

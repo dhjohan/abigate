@@ -28,7 +28,9 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 5 | `phase-5-dispatch-aware-cfg` | [#22](https://github.com/dhjohan/abigate/pull/22) | merged | direct call edges + transitive startup closure; CPUID/XGETBV/IFUNC → `UNKNOWN_DISPATCH` (no false SAFE); indirect-edge coverage; has_eh_frame bugfix; fixtures/phase5, tests/phase5.rs |
 | 6 | `phase-6-archives-local-deps` | [#46](https://github.com/dhjohan/abigate/pull/46) | merged | bounded tar/tar.gz/tar.zst/zip readers, `$ORIGIN` bundled dependency resolution, nested-object provenance, budget notes; fixtures/phase6, tests/phase6.rs, src/archive.rs, src/deps.rs |
 | 6+ | `phase6-review-fixes` | [#48](https://github.com/dhjohan/abigate/pull/48) | merged | PAX long member paths, `$LIB`/`${PLATFORM}` expansion, DT_RPATH/DT_RUNPATH precedence per `ld.so(8)`, zip64 notes; fixtures/phase6 regenerated, tests/phase6 grown to 16 |
-| 7 | `phase-7-wheels-node` | pending | in review | wheel platform-tag consistency (PEP 600 subset), bounded PEP 825 variant metadata, Node `package.json` declarations; fixtures/phase7, tests/phase7.rs, src/package.rs |
+| 7 | `phase-7-wheels-node` | [#49](https://github.com/dhjohan/abigate/pull/49) | merged | wheel platform-tag consistency (PEP 600 subset), bounded PEP 825 variant metadata, Node `package.json` declarations; fixtures/phase7, tests/phase7.rs, src/package.rs |
+| 7+ | `phase7-pep825-fixes` | [#50](https://github.com/dhjohan/abigate/pull/50) | merged | variant label correspondence, missing-`$schema` gating, PEP 825 multi-value level semantics, uninterpretable values reported |
+| 8 | `phase-8-docker-oci` | pending | in review | docker `save` + OCI image-layout resolution with whiteout/opaque overlay semantics, `docker-image`/`oci-image` formats, layer provenance and image coverage; src/image.rs, fixtures/phase8, tests/phase8.rs |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -52,6 +54,7 @@ Implemented:
 - wheel platform-tag consistency (PEP 600 subset): manylinux/musllinux ceilings, arch and loader agreement, `any`-with-ELF contents → `PACKAGE_TAG_MISMATCH`;
 - bounded PEP 825 variant metadata: label correspondence plus `x86_64 :: level` checks against the target baseline and the observed ISA; unsupported schema majors → `ANALYSIS_LIMIT`;
 - Node package `package.json` `cpu`/`libc` declaration checks against contained ELF objects → `PACKAGE_TAG_MISMATCH`;
+- docker `save` and OCI image-layout archives resolved layer-by-layer (`.wh.<name>` and `.wh..wh..opq` overlay semantics, later-layer overrides) with `docker-image`/`oci-image` formats, per-object layer provenance, and `image_layers`/`image_files`/`image_whiteouts` coverage;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
 - human + JSON output;
 - deterministic sorting and byte-stable repeated runs;
@@ -60,7 +63,7 @@ Implemented:
 Not implemented yet:
 
 - proven dispatch-guard recognition (`SAFE_DISPATCHED`); indirect-edge following (GOT/PLT); tail-call edges;
-- Docker/OCI image inputs; system-library provisioning for non-core `DT_NEEDED` outside packages;
+- system-library provisioning for non-core `DT_NEEDED` outside packages;
 - `.abigate.toml` waivers;
 - SARIF/HTML reports;
 - AArch64 and Go `.gopclntab`;
@@ -68,8 +71,8 @@ Not implemented yet:
 
 ## Latest verification
 
-On merged `main` (de92b25), locally with Rust `1.100.1` on 2026-12-03, via
-`python scripts/check.py`:
+On branch `phase-8-docker-oci`, locally with Rust `1.100.1` on 2026-12-03, via
+`python scripts/check.py` (exit 0):
 
 ```text
 cargo fmt -- --check: passed
@@ -77,7 +80,7 @@ cargo check --workspace --all-targets --all-features --locked: passed
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings: passed
 cargo test --workspace --all-targets --locked: passed
 
-73 library tests (including src/archive.rs, src/deps.rs, and src/package.rs units)
+92 library tests (including src/archive.rs, src/deps.rs, src/package.rs, and src/image.rs units)
 0 binary unittests
 13 generic CLI tests
 15 Phase 2 integration tests
@@ -85,13 +88,14 @@ cargo test --workspace --all-targets --locked: passed
 19 Phase 4 integration tests
 7 Phase 5 integration tests
 16 Phase 6 integration tests
-12 Phase 7 integration tests
+16 Phase 7 integration tests
+19 Phase 8 integration tests
 3 property tests
 1 dependency spike test
 0 failures
 ```
 
-Runtime smoke on `main`:
+Runtime smoke on `main` (7889d0d):
 
 ```text
 cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8
@@ -107,6 +111,25 @@ verdict PASS, exit 0, consistent manylinux tag with a bundled library
 cargo run -- check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl \
   --target rhel8
 verdict FAIL, exit 1, PACKAGE_TAG_MISMATCH: tag claims glibc 2.17 but an ELF needs 2.38
+```
+
+Runtime smoke on `phase-8-docker-oci`:
+
+```text
+cargo run -- check fixtures/phase8/docker_whiteout.tar --target rhel8,x86-64-v2
+verdict FAIL, exit 1, MISSING_SYMBOL_VERSION app/server layer=l3/layer.tar [3/3];
+the whited-out libstage member is absent from the report;
+coverage image_layers=3 image_files=5 image_whiteouts=1
+
+cargo run -- check fixtures/phase8/docker_opaque.tar --target rhel8,x86-64-v2
+verdict PASS, exit 0, the opaque directory removed the future-version library
+
+cargo run -- check fixtures/phase8/oci_layout.tar --target rhel8,x86-64-v2
+verdict FAIL, exit 1, format=oci-image layer=sha256:… [1/1]
+
+cargo run -- check fixtures/phase8/oci_layers.tar --target rhel8,x86-64-v2
+verdict FAIL, exit 1, layer=sha256:… [3/3]; the layer-2 whiteout removed the
+layer-1 library and the layer-3 override is the analyzed object
 ```
 
 CI: `.github/workflows/ci.yml` runs the unified gate and `cargo deny check bans licenses sources` on push and PR to `main`; `.github/workflows/nightly.yml` reports scheduled regressions. Branch protection requires the `build` check, requires up-to-date branches, enforces admins, and blocks force pushes/deletions.
@@ -142,7 +165,7 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 5 — dispatch-aware CFG | done | scan.rs call edges + startup closure, evaluate.rs UNKNOWN_DISPATCH, fixtures/phase5, tests/phase5.rs, docs/phase-5 |
 | 6 — archives + local deps | done | src/archive.rs, src/deps.rs, fixtures/phase6, tests/phase6.rs |
 | 7 — wheels + Node addons | done | src/package.rs, fixtures/phase7, tests/phase7.rs, docs/phase-7 |
-| 8 — Docker/OCI images | not started | Docker save + OCI layout, whiteouts, final FS visibility |
+| 8 — Docker/OCI images | in review | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | not started | `.abigate.toml`, waivers, SARIF 2.1.0, HTML |
 | 10 — hardening + performance | not started | fuzz/malformed inputs, benchmarks, release qualification |
 | 11 — distribution | not started | cargo-dist, uvx, npx, GitHub Action, checksums |
@@ -150,13 +173,13 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 
 ## Next action
 
-Phase 7 is implemented on branch `phase-7-wheels-node`; open its PR after the
-gate passes. The next phase branch is Phase 8:
+Phase 8 is implemented on branch `phase-8-docker-oci`; open its PR after the
+gate passes. The next phase branch is Phase 9 (policy files, waivers, SARIF):
 
 ```sh
 git switch main
 git pull --ff-only origin main
-git switch -c phase-8-docker-oci
+git switch -c phase-9-policy-reports
 ```
 
 Run before every PR:

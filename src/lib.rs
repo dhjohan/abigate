@@ -9,6 +9,7 @@ pub mod ehframe;
 pub mod elf;
 pub mod error;
 pub mod evaluate;
+pub mod image;
 pub mod input;
 pub mod model;
 pub mod package;

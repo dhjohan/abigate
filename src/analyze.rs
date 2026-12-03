@@ -7,6 +7,7 @@ use crate::archive::{self, ArchiveMember};
 use crate::deps::{self, DependencyReport, PackageIndex};
 use crate::elf::{self, ElfFacts};
 use crate::error::Result;
+use crate::image;
 use crate::input::{InputFormat, MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
 use crate::package::{self, NodeDeclarations, PackageKind, PackageMember, WheelDeclarations};
 use crate::scan;
@@ -17,6 +18,16 @@ pub struct AnalyzedObject {
     pub size_bytes: u64,
     pub elf: ElfFacts,
     pub dependencies: DependencyReport,
+    pub layer: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ImageSummary {
+    pub images: u32,
+    pub layers: u32,
+    pub files: u32,
+    pub whiteouts: u32,
+    pub unresolved: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -33,6 +44,7 @@ pub struct AnalyzedArtifact {
     pub package: Option<PackageSummary>,
     pub wheel: Option<WheelDeclarations>,
     pub node: Option<NodeDeclarations>,
+    pub image: Option<ImageSummary>,
     pub notes: Vec<String>,
 }
 
@@ -50,10 +62,12 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                     size_bytes: bytes.len() as u64,
                     elf: facts,
                     dependencies: DependencyReport::default(),
+                    layer: None,
                 }],
                 package: None,
                 wheel: None,
                 node: None,
+                image: None,
                 notes,
             })
         }
@@ -67,8 +81,9 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
             package: None,
             wheel: None,
             node: None,
+            image: None,
             notes: vec![
-                "input is not a raw ELF or a supported package; Phase 7 supports raw ELF, tar, tar.gz, tar.zst, zip, wheels, and Node packages"
+                "input is not a raw ELF or a supported package; Phase 8 supports raw ELF, tar, tar.gz, tar.zst, zip, wheels, Node packages, and docker/OCI image archives"
                     .to_string(),
             ],
         }),
@@ -247,32 +262,24 @@ fn detect_kind(format: InputFormat, members: &[PackageMember<'_>]) -> Option<Pac
     }
 }
 
-fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<AnalyzedArtifact> {
-    let path_string = path.display().to_string();
-    let contents = archive::extract(bytes, format, &bare_name(path, format))?;
-    let mut notes: Vec<String> = contents.notes.clone();
-    let package_members = package_members(&contents.members);
-    notes.push(format!(
-        "{} archive enumerates {} member(s)",
-        format.as_str(),
-        contents.members.len()
-    ));
+struct ElfMemberInput<'a> {
+    object_path: &'a str,
+    data: &'a [u8],
+    layer: Option<String>,
+}
 
-    let mut elf_members: Vec<(&ArchiveMember, ElfFacts)> = Vec::new();
-    for member in &contents.members {
-        if member.kind != archive::MemberKind::Regular {
-            notes.push(format!(
-                "skipped archive member {}: {}",
-                member.path,
-                member.skip_reason.as_deref().unwrap_or("not extracted")
-            ));
-            continue;
-        }
+fn analyze_elf_members(
+    members: &[ElfMemberInput<'_>],
+    index_paths: Vec<String>,
+    notes: &mut Vec<String>,
+) -> Result<Vec<AnalyzedObject>> {
+    let mut elf_members: Vec<(&ElfMemberInput<'_>, ElfFacts)> = Vec::new();
+    for member in members {
         if !member.data.starts_with(b"\x7fELF") {
-            notes.push(format!("skipped non-ELF member {}", member.path));
+            notes.push(format!("skipped non-ELF member {}", member.object_path));
             continue;
         }
-        let file = elf::parse(&member.data)?;
+        let file = elf::parse(member.data)?;
         let facts = inspect_elf(&file)?;
         elf_members.push((member, facts));
     }
@@ -283,22 +290,15 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
         );
     }
 
-    let index = PackageIndex::from_members(
-        contents
-            .members
-            .iter()
-            .map(|member| member.path.clone())
-            .collect::<Vec<_>>(),
-    );
+    let index = PackageIndex::from_members(index_paths);
 
     let mut objects = Vec::with_capacity(elf_members.len());
-    let elf_member_count = elf_members.len();
     for (member, facts) in elf_members {
         let dependencies = deps::resolve(
             &facts.needed,
             &facts.rpaths,
             &facts.runpaths,
-            &member.path,
+            member.object_path,
             &facts.architecture,
             &index,
         )?;
@@ -306,11 +306,11 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
             match &edge.state {
                 deps::DependencyState::Resolved { via } => notes.push(format!(
                     "{}: DT_NEEDED {} resolved to bundled member via {via}",
-                    member.path, edge.soname
+                    member.object_path, edge.soname
                 )),
                 deps::DependencyState::PresentElsewhere => notes.push(format!(
                     "{}: DT_NEEDED {} exists in the archive but is not on the object search path",
-                    member.path, edge.soname
+                    member.object_path, edge.soname
                 )),
                 deps::DependencyState::Unresolved => {}
             }
@@ -318,16 +318,123 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
         for token in &dependencies.unsupported_tokens {
             notes.push(format!(
                 "{}: runpath token {token} is not supported by Phase 6 resolution",
-                member.path
+                member.object_path
             ));
         }
         objects.push(AnalyzedObject {
-            object_path: member.path.clone(),
+            object_path: member.object_path.to_string(),
             size_bytes: member.data.len() as u64,
             elf: facts,
             dependencies,
+            layer: member.layer.clone(),
         });
     }
+    Ok(objects)
+}
+
+fn analyze_image(
+    path: &Path,
+    image_format: image::ImageFormat,
+    contents: &archive::ArchiveContents,
+) -> Result<AnalyzedArtifact> {
+    let path_string = path.display().to_string();
+    let mut notes: Vec<String> = contents.notes.clone();
+    let resolution = image::resolve(image_format, &contents.members)?;
+    notes.extend(resolution.notes);
+    let multiple = resolution.images.len() > 1;
+    let mut inputs: Vec<ElfMemberInput<'_>> = Vec::new();
+    let mut index_paths: Vec<String> = Vec::new();
+    for record in &resolution.images {
+        for file in &record.files {
+            index_paths.push(file.path.clone());
+        }
+    }
+    for record in &resolution.images {
+        for file in &record.files {
+            let layer = if multiple {
+                format!("{} :: {}", record.reference, file.layer)
+            } else {
+                file.layer.clone()
+            };
+            inputs.push(ElfMemberInput {
+                object_path: file.path.as_str(),
+                data: file.data.as_slice(),
+                layer: Some(layer),
+            });
+        }
+    }
+    let objects = analyze_elf_members(&inputs, index_paths, &mut notes)?;
+    let files = resolution
+        .images
+        .iter()
+        .map(|record| record.files.len())
+        .sum::<usize>();
+    let summary = ImageSummary {
+        images: u32::try_from(resolution.images.len()).unwrap_or(u32::MAX),
+        layers: u32::try_from(resolution.layers).unwrap_or(u32::MAX),
+        files: u32::try_from(files).unwrap_or(u32::MAX),
+        whiteouts: u32::try_from(resolution.whiteouts).unwrap_or(u32::MAX),
+        unresolved: resolution.unresolved,
+    };
+    notes.push(format!(
+        "{} archive resolves {} image(s) from {} layer(s) into {} final file(s) with {} whiteout marker(s) applied",
+        image_format.format(),
+        summary.images,
+        summary.layers,
+        summary.files,
+        summary.whiteouts
+    ));
+    Ok(AnalyzedArtifact {
+        path: path_string,
+        format: image_format.format(),
+        objects,
+        package: None,
+        wheel: None,
+        node: None,
+        image: Some(summary),
+        notes,
+    })
+}
+
+fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<AnalyzedArtifact> {
+    let path_string = path.display().to_string();
+    let contents = archive::extract(bytes, format, &bare_name(path, format))?;
+    if let Some(image_format) = image::detect(&contents.members) {
+        return analyze_image(path, image_format, &contents);
+    }
+    let mut notes: Vec<String> = contents.notes.clone();
+    let package_members = package_members(&contents.members);
+    notes.push(format!(
+        "{} archive enumerates {} member(s)",
+        format.as_str(),
+        contents.members.len()
+    ));
+
+    let mut elf_inputs: Vec<ElfMemberInput<'_>> = Vec::new();
+    for member in &contents.members {
+        if member.kind != archive::MemberKind::Regular {
+            notes.push(format!(
+                "skipped archive member {}: {}",
+                member.path,
+                member.skip_reason.as_deref().unwrap_or("not extracted")
+            ));
+            continue;
+        }
+        elf_inputs.push(ElfMemberInput {
+            object_path: member.path.as_str(),
+            data: member.data.as_slice(),
+            layer: None,
+        });
+    }
+    let objects = analyze_elf_members(
+        &elf_inputs,
+        contents
+            .members
+            .iter()
+            .map(|member| member.path.clone())
+            .collect(),
+        &mut notes,
+    )?;
 
     let mut artifact_format = format.as_str();
     let mut wheel = None;
@@ -356,6 +463,7 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
         None => {}
     }
 
+    let elf_member_count = objects.len();
     Ok(AnalyzedArtifact {
         path: path_string,
         format: artifact_format,
@@ -366,6 +474,7 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
         }),
         wheel,
         node,
+        image: None,
         notes,
     })
 }
@@ -375,7 +484,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unsupported_input_reports_context_for_phase_7() {
+    fn unsupported_input_reports_context_for_phase_8() {
         let artifact = analyze(
             Path::new("payload.bin"),
             b"not an artifact",
@@ -384,7 +493,7 @@ mod tests {
         .expect("unsupported input is a note, not an error");
         assert_eq!(artifact.format, "unsupported");
         assert!(artifact.objects.is_empty());
-        assert!(artifact.notes.iter().any(|note| note.contains("Phase 7")));
+        assert!(artifact.notes.iter().any(|note| note.contains("Phase 8")));
     }
 
     #[test]

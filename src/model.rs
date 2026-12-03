@@ -100,6 +100,8 @@ pub struct Finding {
     pub severity: Severity,
     pub artifact_path: String,
     pub object_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
     pub evidence: String,
@@ -145,6 +147,12 @@ pub struct AnalysisCoverage {
     pub archive_entries: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_elf_objects: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_layers: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_files: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_whiteouts: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -330,6 +338,7 @@ mod tests {
                 severity: Severity::Warning,
                 artifact_path: "app".into(),
                 object_path: "-".into(),
+                layer: None,
                 location: None,
                 evidence: "unsupported".into(),
                 requirement: None,
@@ -376,6 +385,7 @@ mod tests {
                 severity: Severity::Violation,
                 artifact_path: "app".into(),
                 object_path: "app".into(),
+                layer: None,
                 location: None,
                 evidence: "memcpy@GLIBC_2.38".into(),
                 requirement: None,
