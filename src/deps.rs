@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::error::Result;
 
-pub const SUPPORTED_ORIGIN_TOKENS: [&str; 1] = ["$ORIGIN"];
+pub const SUPPORTED_ARCHITECTURE: &str = "x86_64";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DependencyState {
@@ -130,7 +130,23 @@ fn normalize_segments(expanded: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn expand_runpath(entry: &str, object_dir: &str) -> RunpathEntry {
+fn dynamic_token_value(token: &str, object_dir: &str, architecture: &str) -> Option<String> {
+    let upper = token.to_ascii_uppercase();
+    match upper.as_str() {
+        "ORIGIN" => Some(if object_dir.is_empty() {
+            ".".to_string()
+        } else {
+            object_dir.to_string()
+        }),
+        "LIB" if architecture == SUPPORTED_ARCHITECTURE => Some("lib64".to_string()),
+        "PLATFORM" if architecture == SUPPORTED_ARCHITECTURE => {
+            Some(SUPPORTED_ARCHITECTURE.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathEntry {
     let mut expanded = String::new();
     let mut rest = entry;
     let mut unsupported_token = None;
@@ -148,32 +164,32 @@ fn expand_runpath(entry: &str, object_dir: &str) -> RunpathEntry {
                 break;
             };
             let token = body.get(..end).unwrap_or("");
-            if token.eq_ignore_ascii_case("ORIGIN") {
-                origin_expanded = true;
-                if object_dir.is_empty() {
-                    expanded.push('.');
-                } else {
-                    expanded.push_str(object_dir);
+            match dynamic_token_value(token, object_dir, architecture) {
+                Some(value) => {
+                    if token.eq_ignore_ascii_case("ORIGIN") {
+                        origin_expanded = true;
+                    }
+                    expanded.push_str(&value);
                 }
-            } else {
-                unsupported_token = Some(format!("${{{token}}}"));
+                None => unsupported_token = Some(format!("${{{token}}}")),
             }
             rest = body.get(end + 1..).unwrap_or("");
-        } else if let Some(body) = after.strip_prefix("$ORIGIN") {
-            origin_expanded = true;
-            if object_dir.is_empty() {
-                expanded.push('.');
-            } else {
-                expanded.push_str(object_dir);
-            }
-            rest = body;
         } else {
-            let name = after.get(1..).unwrap_or("");
-            let end = name
+            let after_token = after.get(1..).unwrap_or("");
+            let end = after_token
                 .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .unwrap_or(name.len());
-            unsupported_token = Some(format!("${}", name.get(..end).unwrap_or("")));
-            rest = name.get(end..).unwrap_or("");
+                .unwrap_or(after_token.len());
+            let token = after_token.get(..end).unwrap_or("");
+            match dynamic_token_value(token, object_dir, architecture) {
+                Some(value) => {
+                    if token.eq_ignore_ascii_case("ORIGIN") {
+                        origin_expanded = true;
+                    }
+                    expanded.push_str(&value);
+                }
+                None => unsupported_token = Some(format!("${token}")),
+            }
+            rest = after_token.get(end..).unwrap_or("");
         }
     }
     let directory = if expanded.starts_with('/') {
@@ -204,6 +220,7 @@ pub fn resolve(
     rpaths: &[String],
     runpaths: &[String],
     object_path: &str,
+    architecture: &str,
     index: &PackageIndex,
 ) -> Result<DependencyReport> {
     let object_dir = object_directory(object_path);
@@ -213,16 +230,22 @@ pub fn resolve(
     };
     let mut search_dirs: Vec<String> = Vec::new();
     let mut origin_labels: Vec<String> = Vec::new();
-    let labeled = runpaths
+    // ld.so(8): DT_RPATH is consulted only when DT_RUNPATH is absent, so DT_RUNPATH
+    // fully replaces it rather than supplementing it.
+    let runpath_present = runpaths
         .iter()
-        .map(|entry| (entry, "DT_RUNPATH"))
-        .chain(rpaths.iter().map(|entry| (entry, "DT_RPATH")));
+        .any(|entry| entry.split(':').any(|part| !part.is_empty()));
+    let labeled: Vec<(&String, &str)> = if runpath_present {
+        runpaths.iter().map(|entry| (entry, "DT_RUNPATH")).collect()
+    } else {
+        rpaths.iter().map(|entry| (entry, "DT_RPATH")).collect()
+    };
     for (entry, source_label) in labeled {
         for raw in entry.split(':') {
             if raw.is_empty() {
                 continue;
             }
-            let expanded = expand_runpath(raw, &object_dir);
+            let expanded = expand_runpath(raw, &object_dir, architecture);
             if let Some(token) = expanded.unsupported_token {
                 if !report.unsupported_tokens.contains(&token) {
                     report.unsupported_tokens.push(token);
@@ -305,6 +328,7 @@ mod tests {
             &[],
             &["$ORIGIN/lib".to_string()],
             "bin/app",
+            "x86_64",
             &index,
         )
         .expect("resolution succeeds");
@@ -327,6 +351,7 @@ mod tests {
             &[],
             &["$ORIGIN/lib".to_string()],
             "bin/app",
+            "x86_64",
             &with_elsewhere,
         )
         .expect("resolution succeeds");
@@ -341,6 +366,7 @@ mod tests {
             &[],
             &["$ORIGIN/lib".to_string()],
             "bin/app",
+            "x86_64",
             &without_hint,
         )
         .expect("resolution succeeds");
@@ -355,16 +381,17 @@ mod tests {
         let index = index(&["bin/app"]);
         let report = resolve(
             &["libhelper.so.1".to_string()],
-            &["$LIB/lib".to_string()],
-            &["${PLATFORM}/x86_64".to_string()],
+            &[],
+            &["$CAPS/lib".to_string(), "${UNKNOWN}/lib".to_string()],
             "bin/app",
+            "x86_64",
             &index,
         )
         .expect("resolution succeeds");
-        assert!(report.unsupported_tokens.contains(&"$LIB".to_string()));
+        assert!(report.unsupported_tokens.contains(&"$CAPS".to_string()));
         assert!(report
             .unsupported_tokens
-            .contains(&"${PLATFORM}".to_string()));
+            .contains(&"${UNKNOWN}".to_string()));
     }
 
     #[test]
@@ -375,6 +402,7 @@ mod tests {
             &[],
             &["$ORIGIN/lib".to_string()],
             "bin/app",
+            "x86_64",
             &index,
         )
         .expect("resolution succeeds");
@@ -389,6 +417,7 @@ mod tests {
             &[],
             &["$ORIGIN/../lib".to_string()],
             "app",
+            "x86_64",
             &index,
         )
         .expect("resolution succeeds");
@@ -396,5 +425,115 @@ mod tests {
             report.edges.first().map(|edge| edge.state.clone()),
             Some(DependencyState::PresentElsewhere)
         );
+    }
+
+    #[test]
+    fn lib_token_expands_to_lib64_on_the_supported_architecture() {
+        let index = index(&["app/bin/app", "app/bin/lib64/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/$LIB".to_string()],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        match &report.edges.first().map(|edge| edge.state.clone()) {
+            Some(DependencyState::Resolved { via }) => {
+                assert!(
+                    via.contains("app/bin/lib64/libhelper.so.1"),
+                    "via was {via}"
+                );
+            }
+            other => panic!("expected resolved via lib64, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lib_token_is_unsupported_on_other_architectures() {
+        let index = index(&["app/bin/app"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/$LIB".to_string()],
+            "app/bin/app",
+            "aarch64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert!(report.unsupported_tokens.contains(&"$LIB".to_string()));
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::Unresolved)
+        );
+    }
+
+    #[test]
+    fn platform_token_expands_on_the_supported_architecture() {
+        let index = index(&["app/bin/app", "app/bin/x86_64/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$ORIGIN/${PLATFORM}".to_string()],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::Resolved {
+                via: "$ORIGIN (app/bin/x86_64/libhelper.so.1)".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn runpath_replaces_rpath_like_the_dynamic_loader() {
+        let index = index(&["app/bin/app", "app/bin/rpath/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &["$ORIGIN/rpath".to_string()],
+            &["$ORIGIN/nowhere".to_string()],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        match &report.edges.first().map(|edge| edge.state.clone()) {
+            Some(DependencyState::Resolved { via }) => {
+                panic!("rpath must not resolve when runpath exists, got {via}")
+            }
+            other => assert_eq!(
+                other,
+                &Some(DependencyState::PresentElsewhere),
+                "rpath must not resolve when runpath exists"
+            ),
+        }
+    }
+
+    #[test]
+    fn rpath_is_used_when_runpath_is_absent() {
+        let index = index(&["app/bin/app", "app/bin/rpath/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &["$ORIGIN/rpath".to_string()],
+            &[],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        match &report.edges.first().map(|edge| edge.state.clone()) {
+            Some(DependencyState::Resolved { via }) => {
+                assert!(
+                    via.contains("app/bin/rpath/libhelper.so.1"),
+                    "via was {via}"
+                );
+                assert!(!via.contains("DT_RUNPATH"), "via was {via}");
+            }
+            other => panic!("expected rpath resolution, got {other:?}"),
+        }
     }
 }

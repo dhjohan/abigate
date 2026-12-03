@@ -234,12 +234,28 @@ fn parse_octal(field: Option<&[u8]>) -> Option<u64> {
 fn pax_path(records: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(records);
     for line in text.split('\n') {
-        let trimmed = line.trim_end_matches('\r');
-        if let Some(value) = trimmed.strip_prefix("path=") {
-            return Some(value.to_string());
+        if let Some(value) = pax_record_path(line) {
+            return Some(value);
         }
     }
     None
+}
+
+fn pax_record_path(record: &str) -> Option<String> {
+    let trimmed = record.trim_end_matches('\r');
+    if let Some(value) = trimmed.strip_prefix("path=") {
+        return Some(value.to_string());
+    }
+    let (length, rest) = trimmed.split_once(' ')?;
+    if length.is_empty() || !length.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (key, value) = rest.split_once('=')?;
+    if key == "path" {
+        Some(value.to_string())
+    } else {
+        None
+    }
 }
 
 fn normalize_member_path(raw: &str) -> Option<String> {
@@ -465,7 +481,8 @@ fn find_eocd(data: &[u8]) -> Option<usize> {
     found
 }
 
-fn read_zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>> {
+fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>)> {
+    let mut notes: Vec<String> = Vec::new();
     let eocd = find_eocd(data)
         .ok_or_else(|| input_error("zip end-of-central-directory", "record not found"))?;
     let entry_count = u16_at(data, eocd + 10)
@@ -475,7 +492,11 @@ fn read_zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>> {
     let central_offset = u32_at(data, eocd + 16)
         .ok_or_else(|| input_error("zip central directory", "offset is unreadable"))?;
     if entry_count == 0xFFFF || central_size == 0xFFFF_FFFF || central_offset == 0xFFFF_FFFF {
-        return Ok(Vec::new());
+        notes.push(
+            "zip64 markers present in the end-of-central-directory record; zip64 entries are not analyzed in Phase 6"
+                .to_string(),
+        );
+        return Ok((Vec::new(), notes));
     }
     let central_start = usize::try_from(central_offset)
         .map_err(|_| input_error("zip central directory", "offset is out of bounds"))?;
@@ -530,12 +551,20 @@ fn read_zip_entries(data: &[u8]) -> Result<Vec<ZipEntry>> {
         }
         position = next;
     }
-    Ok(entries)
+    if position != central.len() {
+        notes.push(
+            "zip central directory has trailing bytes after the last complete record".to_string(),
+        );
+    }
+    Ok((entries, notes))
 }
 
 fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
-    let entries = read_zip_entries(data)?;
-    let mut contents = ArchiveContents::default();
+    let (entries, notes) = read_zip_entries(data)?;
+    let mut contents = ArchiveContents {
+        members: Vec::new(),
+        notes,
+    };
     let mut total: u64 = 0;
     for entry in entries {
         if entry.name.ends_with('/') {
@@ -844,6 +873,48 @@ mod tests {
     }
 
     #[test]
+    fn pax_path_records_are_length_prefixed() {
+        let record = b"20 path=bin/app.elf\n0 path=other\n";
+        assert_eq!(
+            pax_path(record).as_deref(),
+            Some("bin/app.elf"),
+            "length-prefixed pax records must be parsed"
+        );
+        let bare = b"path=bin/bare.elf\n";
+        assert_eq!(pax_path(bare).as_deref(), Some("bin/bare.elf"));
+        assert_eq!(pax_path(b"30 linkpath=bin/app.elf\n"), None);
+    }
+
+    #[test]
+    fn tar_member_name_comes_from_a_pax_path_record() {
+        let record = b"25 path=pax/long-name.elf\n";
+        let mut data = Vec::new();
+        data.extend(tar_header(
+            "PaxHeaders/short.elf",
+            record.len() as u64,
+            b'x',
+        ));
+        data.extend(record);
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK - record.len()));
+        data.extend(tar_header("short.elf", 4, b'0'));
+        data.extend(b"abcd");
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK - 4));
+        data.extend(tar_header("other.elf", 4, b'0'));
+        data.extend(b"efgh");
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK - 4));
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
+        let contents = read_tar(&data, budget()).expect("pax tar parses");
+        let paths: Vec<&str> = contents
+            .members
+            .iter()
+            .map(|member| member.path.as_str())
+            .collect();
+        assert!(paths.contains(&"pax/long-name.elf"), "paths were {paths:?}");
+        assert!(paths.contains(&"other.elf"), "paths were {paths:?}");
+        assert!(!paths.contains(&"short.elf"), "paths were {paths:?}");
+    }
+
+    #[test]
     fn zip_roundtrip_extracts_regular_entries() {
         let mut zip = Vec::new();
         let name = b"bin/app.elf";
@@ -916,6 +987,29 @@ mod tests {
         let error = read_zip(b"not a zip archive at all", budget()).expect_err("rejected");
         assert!(error.to_string().contains("end-of-central-directory"));
         assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn zip64_markers_yield_an_explicit_note_not_a_silent_empty_archive() {
+        let mut zip = Vec::new();
+        zip.extend(ZIP_EOCD_SIG);
+        zip.extend(0u16.to_le_bytes());
+        zip.extend(0u16.to_le_bytes());
+        zip.extend(0xFFFFu16.to_le_bytes());
+        zip.extend(0xFFFFu16.to_le_bytes());
+        zip.extend(0xFFFF_FFFFu32.to_le_bytes());
+        zip.extend(0xFFFF_FFFFu32.to_le_bytes());
+        zip.extend(0u16.to_le_bytes());
+        let contents = read_zip(&zip, budget()).expect("zip64 marker archive parses");
+        assert_eq!(contents.members, [] as [ArchiveMember; 0]);
+        assert!(
+            contents
+                .notes
+                .iter()
+                .any(|note| note.contains("zip64") && note.contains("not analyzed")),
+            "notes were {:?}",
+            contents.notes
+        );
     }
 
     #[test]

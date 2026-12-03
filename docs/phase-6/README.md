@@ -34,11 +34,20 @@ Supported:
 - bundled dependency resolution in `src/deps.rs`: `DT_NEEDED` sonames other
   than the core loader set are matched against package members using the
   object's own directory, `$ORIGIN`/`${ORIGIN}` expansion (including `..`
-  segments), `DT_RUNPATH` before `DT_RPATH`, and exact member-path matching.
-  Resolved edges produce `BUNDLED_DEPENDENCY` (informational, keeps
-  provenance); unresolved or present-elsewhere edges produce
-  `UNRESOLVED_DEPENDENCY` (warning, INCOMPLETE); unsupported runpath tokens
-  such as `$LIB` or `$PLATFORM` produce `UNSUPPORTED_RUNPATH_TOKEN` (warning).
+  segments), and exact member-path matching. Resolved edges produce
+  `BUNDLED_DEPENDENCY` (informational, keeps provenance); unresolved or
+  present-elsewhere edges produce `UNRESOLVED_DEPENDENCY` (warning,
+  INCOMPLETE); genuinely unknown runpath tokens produce
+  `UNSUPPORTED_RUNPATH_TOKEN` (warning). Following the review fixes,
+  `$LIB` expands to `lib64` and `${PLATFORM}` to `x86_64` on the single
+  supported architecture, and `DT_RPATH` is consulted only when `DT_RUNPATH`
+  is absent, matching `ld.so(8)`;
+- tar member names come from ustar fields, GNU longname (`L`) records, and
+  length-prefixed pax `path=` extended-header records, so PAX-format archives
+  (Python's `tarfile` default) keep their true member paths;
+- zip64 archives are detected by their end-of-central-directory sentinels and
+  reported as an explicit coverage note (INCOMPLETE), never as a silent
+  "no ELF objects".
 
 Not supported yet:
 
@@ -68,21 +77,25 @@ so repeated runs are byte-identical.
 
 - `fixtures/phase6/make_archive_fixtures.py` generates the ELF members under
   `fixtures/phase6/elf/` and the archives `bundle_*.tar`, `bundle_*.tar.gz`,
-  `bundle_minimal.tar.zst`, `bundle_origin.zip`, and `bundle_broken.tar`.
-  The zstd member is packed by the pinned pure-Rust helper
-  `fixtures/phase6/zstdpack/` (its own locked workspace, like the dependency
-  spike) because Python 3.13 has no stdlib zstd.
-- `tests/phase6.rs`: 12 compiled-CLI integration tests covering nested-object
-  provenance, `$ORIGIN` resolution, gzip/zstd/zip inputs, unresolved
-  dependencies, unsupported runpath tokens, archives without ELFs, truncated
-  tars, `--require-static` across members, nested symbol-version violations,
-  and determinism.
+  `bundle_minimal.tar.zst`, `bundle_origin.zip`, `bundle_broken.tar`,
+  `bundle_zip64.zip`, and the PAX-format `bundle_pax.tar`. The zstd member is
+  packed by the pinned pure-Rust helper `fixtures/phase6/zstdpack/` (its own
+  locked workspace, like the dependency spike) because Python 3.13 has no
+  stdlib zstd.
+- `tests/phase6.rs`: 16 compiled-CLI integration tests covering nested-object
+  provenance, `$ORIGIN`/`$LIB`/`${PLATFORM}` resolution, gzip/zstd/zip inputs,
+  unresolved dependencies, unsupported runpath tokens, RPATH-vs-RUNPATH
+  precedence, PAX long member paths, zip64 markers, archives without ELFs,
+  truncated tars, `--require-static` across members, nested symbol-version
+  violations, and determinism.
 - `src/archive.rs` unit tests cover tar checksum rejection, truncation,
   per-entry and total budgets, unsafe member paths, zip round-trips, missing
-  end-of-central-directory records, and unsupported compression methods.
-- `src/deps.rs` unit tests cover `$ORIGIN` resolution, present-elsewhere vs
-  unresolved sonames, unsupported tokens, core-soname skipping, and absolute
-  search paths.
+  end-of-central-directory records, unsupported compression methods, PAX
+  record parsing, and zip64 sentinel notes.
+- `src/deps.rs` unit tests cover `$ORIGIN` resolution, `$LIB`/`${PLATFORM}`
+  expansion (including other architectures), RPATH-vs-RUNPATH precedence,
+  present-elsewhere vs unresolved sonames, unsupported tokens, core-soname
+  skipping, and absolute search paths.
 
 ## Exit gate
 
@@ -99,7 +112,16 @@ abigate check fixtures/phase6/bundle_violation.tar --target cpu:x86-64-v2
 # FAIL, exit 1: UNGUARDED_ISA for app/bin/app.elf and app/lib/libhelper.so.1
 
 abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
-# PASS, exit 0: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN/lib
+# PASS, exit 0: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN/../lib
+
+abigate check fixtures/phase6/bundle_lib64.tar --target rhel8 --cpu x86-64-v3
+# PASS, exit 0: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN and $LIB
+
+abigate check fixtures/phase6/bundle_pax.tar --target rhel8 --cpu x86-64-v3
+# PASS, exit 0: the PAX-extended long member path appears in artifacts[]
+
+abigate check fixtures/phase6/bundle_rpath_and_runpath.tar --target rhel8
+# INCOMPLETE, exit 2: DT_RPATH is ignored because DT_RUNPATH is present
 
 abigate check fixtures/phase6/bundle_missing_dep.tar --target rhel8
 # INCOMPLETE, exit 2: UNRESOLVED_DEPENDENCY for libmissing.so.1
