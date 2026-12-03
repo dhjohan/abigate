@@ -1190,23 +1190,53 @@ fn evaluate_wheel_declarations(
             );
             return;
         }
-        if variant.declared_label.as_deref() != Some(label.as_str()) {
+        if !variant.declared_labels.iter().any(|key| key == label) {
             push_finding(
                 findings,
                 &paths,
                 FindingClass::PackageTagMismatch,
                 Severity::Violation,
                 format!(
-                    "variant metadata does not declare the wheel filename variant label {label}"
+                    "variant metadata declares label(s) {} but the wheel filename declares variant label {label}",
+                    describe_labels(&variant.declared_labels)
                 ),
                 None,
                 all_targets.clone(),
             );
         }
         if let Some(level) = package::variant_level(variant) {
-            let declared = level.level.to_string();
-            let baseline = dataset.find_cpu("x86_64", &declared);
-            let Some(baseline) = baseline else {
+            let declared = level.levels.join("/");
+            if !level.uninterpreted.is_empty() {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::AnalysisLimit,
+                    Severity::Warning,
+                    format!(
+                        "variant property {} :: {} :: {} lists values that do not map to an x86-64 level; variant consistency was not evaluated for them",
+                        level.namespace, level.feature, level.uninterpreted.join("/")
+                    ),
+                    None,
+                    arch_targets.clone(),
+                );
+            }
+            if level.levels.is_empty() {
+                coverage.notes.push(format!(
+                    "{path}: variant property {} :: {} carries no interpretable x86-64 level",
+                    level.namespace, level.feature
+                ));
+                return;
+            }
+            let baselines: Vec<(String, BTreeSet<String>)> = level
+                .levels
+                .iter()
+                .filter_map(|level| {
+                    dataset
+                        .find_cpu("x86_64", level)
+                        .map(|baseline| (level.to_string(), baseline.features.clone()))
+                })
+                .collect();
+            let Some(highest) = baselines.last().map(|(level, _)| level.clone()) else {
                 push_finding(
                     findings,
                     &paths,
@@ -1222,7 +1252,9 @@ fn evaluate_wheel_declarations(
             };
             let unable = target_ids(profiles, |profile| {
                 profile.architecture == "x86_64"
-                    && !profile.cpu.features.is_superset(&baseline.features)
+                    && !baselines
+                        .iter()
+                        .any(|(_, features)| profile.cpu.features.is_superset(features))
             });
             if !unable.is_empty() {
                 push_finding(
@@ -1234,12 +1266,7 @@ fn evaluate_wheel_declarations(
                         "wheel variant declares {} :: {} :: {}, which the target CPU baseline does not provide",
                         level.namespace, level.feature, declared
                     ),
-                    Some(Requirement::Cpu(CpuRequirement {
-                        features: baseline.features.clone(),
-                        declared_level: Some(declared.clone()),
-                        observed_level: None,
-                        effective_unguarded_level: None,
-                    })),
+                    None,
                     unable,
                 );
             }
@@ -1249,8 +1276,8 @@ fn evaluate_wheel_declarations(
                 .filter_map(|object| object.elf.instruction_scan.as_ref())
                 .filter_map(|scan| scan.observed_level.clone())
                 .collect();
-            if let Some(highest) = highest_level(&observed) {
-                let lies = level_rank(&highest) > level_rank(&declared);
+            if let Some(observed_level) = highest_level(&observed) {
+                let lies = package::level_rank(&observed_level) > package::level_rank(&highest);
                 if lies {
                     push_finding(
                         findings,
@@ -1259,10 +1286,10 @@ fn evaluate_wheel_declarations(
                         Severity::Violation,
                         format!(
                             "wheel variant declares {} :: {} :: {}, but contained ELF objects observe {}",
-                            level.namespace, level.feature, declared, highest
+                            level.namespace, level.feature, declared, observed_level
                         ),
                         None,
-                        arch_targets,
+                        arch_targets.clone(),
                     );
                 }
             }
@@ -1270,22 +1297,20 @@ fn evaluate_wheel_declarations(
     }
 }
 
-fn level_rank(level: &str) -> u32 {
-    match level {
-        "x86-64-v1" => 1,
-        "x86-64-v2" => 2,
-        "x86-64-v3" => 3,
-        "x86-64-v4" => 4,
-        _ => 0,
+fn describe_labels(labels: &[String]) -> String {
+    if labels.is_empty() {
+        "<none>".to_string()
+    } else {
+        labels.join(", ")
     }
 }
 
 fn highest_level(levels: &[String]) -> Option<String> {
     levels
         .iter()
-        .max_by_key(|level| level_rank(level))
+        .max_by_key(|level| package::level_rank(level))
         .cloned()
-        .filter(|level| level_rank(level) > 0)
+        .filter(|level| package::level_rank(level) > 0)
 }
 
 fn evaluate_node_declarations(

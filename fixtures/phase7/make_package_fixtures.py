@@ -54,7 +54,8 @@ def build_wheel(
     variant_label: str | None = None,
     include_variant_json: bool = False,
     variant_schema: str | None = "https://variants-schema.wheelnext.dev/peps/825/v0.1.1.json",
-    variant_level: str | None = None,
+    variant_levels: list[str] | None = None,
+    variant_key: str | None = None,
     platform_tag: str = "manylinux_2_17_x86_64",
     dist_info: str = DIST,
 ) -> None:
@@ -81,14 +82,15 @@ def build_wheel(
         archive.writestr(info, wheel_file)
         if include_variant_json:
             variant = {
-                "$schema": variant_schema,
                 "default-priorities": {"namespace": ["x86_64"]},
                 "variants": {
-                    variant_label or "x86_64_v3": {
-                        "x86_64": {"level": [variant_level or "v3"]}
+                    variant_key or variant_label or "x86_64_v3": {
+                        "x86_64": {"level": variant_levels or ["v3"]}
                     }
                 },
             }
+            if variant_schema is not None:
+                variant = {"$schema": variant_schema, **variant}
             info = zipfile.ZipInfo(f"{dist_info}/variant.json", date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
@@ -219,7 +221,7 @@ def main() -> None:
             wheel_member("wheelpkg.libs/libhelper.so.1", helper_baseline),
         ],
         variant_label="x86_64_v2",
-        variant_level="v2",
+        variant_levels=["v2"],
         include_variant_json=True,
     )
 
@@ -242,6 +244,55 @@ def main() -> None:
         ],
         variant_label="x86_64_v3",
         variant_schema="https://variants-schema.wheelnext.dev/peps/825/v1.0.0.json",
+        include_variant_json=True,
+    )
+
+    build_wheel(
+        out / "wheelpkg_labelmismatch-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3.whl",
+        [
+            wheel_member("wheelpkg/__init__.py", b"# synthetic wheel\n"),
+            wheel_member("wheelpkg/_native.so", app_baseline),
+            wheel_member("wheelpkg.libs/libhelper.so.1", helper_baseline),
+        ],
+        variant_label="x86_64_v3",
+        variant_key="x86_64_v2",
+        variant_levels=["v2"],
+        include_variant_json=True,
+    )
+
+    build_wheel(
+        out / "wheelpkg_noschema-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3.whl",
+        [
+            wheel_member("wheelpkg/__init__.py", b"# synthetic wheel\n"),
+            wheel_member("wheelpkg/_native.so", app_baseline),
+            wheel_member("wheelpkg.libs/libhelper.so.1", helper_baseline),
+        ],
+        variant_label="x86_64_v3",
+        variant_schema=None,
+        include_variant_json=True,
+    )
+
+    build_wheel(
+        out / "wheelpkg_multilevel-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_multi.whl",
+        [
+            wheel_member("wheelpkg/__init__.py", b"# synthetic wheel\n"),
+            wheel_member("wheelpkg/_native.so", app_baseline),
+            wheel_member("wheelpkg.libs/libhelper.so.1", helper_baseline),
+        ],
+        variant_label="x86_64_multi",
+        variant_levels=["v3", "v2"],
+        include_variant_json=True,
+    )
+
+    build_wheel(
+        out / "wheelpkg_unknownlevel-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3.whl",
+        [
+            wheel_member("wheelpkg/__init__.py", b"# synthetic wheel\n"),
+            wheel_member("wheelpkg/_native.so", app_baseline),
+            wheel_member("wheelpkg.libs/libhelper.so.1", helper_baseline),
+        ],
+        variant_label="x86_64_v3",
+        variant_levels=["v5"],
         include_variant_json=True,
     )
 
