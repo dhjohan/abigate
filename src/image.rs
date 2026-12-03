@@ -11,6 +11,7 @@ pub const OCI_LAYOUT_MEMBER: &str = "oci-layout";
 pub const OCI_INDEX_MEMBER: &str = "index.json";
 const OCI_BLOB_PREFIX: &str = "blobs/sha256/";
 const WHITEOUT_PREFIX: &str = ".wh.";
+const WHITEOUT_META_PREFIX: &str = ".wh..wh.";
 const OPAQUE_MARKER: &str = ".wh..wh..opq";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,12 +380,19 @@ fn resolve_image(members: &[ArchiveMember], reference: &str, refs: &[LayerRef]) 
                 None => "",
             };
             if name == OPAQUE_MARKER {
-                let removed = remove_tree(&mut state, directory);
+                let removed = remove_tree(&mut state, directory, &layer.label);
                 record.whiteouts += 1;
                 total_bytes = total_bytes.saturating_sub(removed.bytes);
                 record.notes.push(format!(
                     "layer {} marks {directory:?} opaque; {} lower-layer member(s) were removed",
                     layer.label, removed.entries
+                ));
+                continue;
+            }
+            if name.starts_with(WHITEOUT_META_PREFIX) {
+                record.notes.push(format!(
+                    "layer {} carries whiteout bookkeeping member {name}; it was ignored",
+                    layer.label
                 ));
                 continue;
             }
@@ -394,7 +402,7 @@ fn resolve_image(members: &[ArchiveMember], reference: &str, refs: &[LayerRef]) 
                 } else {
                     format!("{directory}/{target_name}")
                 };
-                let removed = remove_tree(&mut state, &target);
+                let removed = remove_tree(&mut state, &target, &layer.label);
                 record.whiteouts += 1;
                 total_bytes = total_bytes.saturating_sub(removed.bytes);
                 record.notes.push(format!(
@@ -437,22 +445,27 @@ struct RemovedTree {
     bytes: u64,
 }
 
-fn remove_tree(state: &mut BTreeMap<String, ImageFile>, directory: &str) -> RemovedTree {
+fn remove_tree(
+    state: &mut BTreeMap<String, ImageFile>,
+    directory: &str,
+    current_layer: &str,
+) -> RemovedTree {
     let prefix = if directory.is_empty() {
         String::new()
     } else {
         format!("{directory}/")
     };
     let victims: Vec<String> = state
-        .keys()
-        .filter(|path| {
-            if directory.is_empty() {
-                true
-            } else {
-                path.as_str() == directory || path.starts_with(&prefix)
-            }
+        .iter()
+        .filter(|(path, file)| {
+            file.layer != current_layer
+                && if directory.is_empty() {
+                    true
+                } else {
+                    path.as_str() == directory || path.starts_with(&prefix)
+                }
         })
-        .cloned()
+        .map(|(path, _)| path.clone())
         .collect();
     let mut removed = RemovedTree {
         entries: 0,
@@ -607,6 +620,77 @@ mod tests {
         assert_eq!(files, ["usr/lib/libkeep.so.1"]);
         assert_eq!(resolution.whiteouts, 1);
         assert_eq!(resolution.unresolved, [] as [String; 0]);
+    }
+
+    #[test]
+    fn whiteout_in_the_same_layer_does_not_remove_that_layer_file() {
+        let layer = tar_bytes(&[
+            ("usr/lib/libnew.so.1", b"new"),
+            ("usr/lib/.wh.libnew.so.1", b""),
+            ("usr/lib/libold.so.1", b"old"),
+        ]);
+        let members = docker_members(&[("l1/layer.tar", &layer)], &["l1/layer.tar"]);
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let files: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(
+            files,
+            ["usr/lib/libnew.so.1", "usr/lib/libold.so.1"],
+            "a whiteout only hides strictly lower layers"
+        );
+    }
+
+    #[test]
+    fn opaque_marker_after_siblings_still_removes_only_lower_layers() {
+        let layer_one = tar_bytes(&[("usr/lib/libold.so.1", b"old")]);
+        let layer_two = tar_bytes(&[
+            ("usr/lib/libnew.so.1", b"new"),
+            ("usr/lib/.wh..wh..opq", b""),
+        ]);
+        let members = docker_members(
+            &[("l1/layer.tar", &layer_one), ("l2/layer.tar", &layer_two)],
+            &["l1/layer.tar", "l2/layer.tar"],
+        );
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let files: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(
+            files,
+            ["usr/lib/libnew.so.1"],
+            "the opaque marker removes lower layers regardless of tar order"
+        );
+    }
+
+    #[test]
+    fn whiteout_bookkeeping_members_are_ignored() {
+        let layer_two = tar_bytes(&[("usr/lib/.wh..wh.plnk", b"")]);
+        let members = docker_members(
+            &[
+                (
+                    "l1/layer.tar",
+                    &tar_bytes(&[("usr/lib/libkeep.so.1", b"keep")]),
+                ),
+                ("l2/layer.tar", &layer_two),
+            ],
+            &["l1/layer.tar", "l2/layer.tar"],
+        );
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let files: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(files, ["usr/lib/libkeep.so.1"]);
+        assert_eq!(
+            resolution.whiteouts, 0,
+            "bookkeeping markers are not whiteouts"
+        );
     }
 
     #[test]
