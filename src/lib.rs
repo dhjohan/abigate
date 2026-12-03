@@ -11,6 +11,7 @@ pub mod error;
 pub mod evaluate;
 pub mod input;
 pub mod model;
+pub mod package;
 pub mod report;
 pub mod scan;
 pub mod targets;
