@@ -31,7 +31,7 @@ Run before any PR:
 python scripts/check.py
 ```
 
-Runtime verification uses the compiled CLI integration tests; use `cargo test --test cli` for fast checks and `docs/feature-map.md` for phase suites.
+Runtime verification uses the compiled CLI integration tests; use `cargo test --test cli` for fast checks and `docs/feature-map.md` for phase suites. Scheduled regression reporting lives in `.github/workflows/nightly.yml`.
 
 Runtime smoke:
 
