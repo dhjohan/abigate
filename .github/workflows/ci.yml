@@ -16,6 +16,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install pinned cargo-machete
+        run: cargo install cargo-machete --version 0.10.1 --locked
+
       - name: Run static checks and runtime integration tests
         run: python3 scripts/check.py
 

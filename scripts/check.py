@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CARGO = shutil.which("cargo") or "cargo"
 FORBIDDEN = re.compile(r"zstd-sys|capstone|libc|\bcc v[0-9]")
 SPIKE_MANIFEST = ROOT / "spikes" / "dependency-spike" / "Cargo.toml"
+SPIKE_DIR = SPIKE_MANIFEST.parent
+MACHETE_FLAGS = ["--with-metadata", "--skip-target-dir"]
 SPIKE_COMMANDS = (
     [
         CARGO,
@@ -58,10 +60,10 @@ COMMANDS = (
 )
 
 
-def run(command):
+def run(command, workdir=None):
     print(f"+ {' '.join(command)}", flush=True)
     try:
-        return subprocess.run(command, cwd=ROOT).returncode
+        return subprocess.run(command, cwd=workdir or ROOT).returncode
     except FileNotFoundError as error:
         print(f"verification failed: {error}", file=sys.stderr)
         return 1
@@ -106,6 +108,9 @@ def main():
             return 1
     for command in SPIKE_COMMANDS:
         if run(command) != 0:
+            return 1
+    for workdir in (ROOT, SPIKE_DIR):
+        if run([CARGO, "machete", *MACHETE_FLAGS], workdir=workdir) != 0:
             return 1
     return dependency_audit()
 
