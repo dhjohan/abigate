@@ -6,23 +6,26 @@ External capability matrix plus current-state internal ownership. Phase history 
 
 The current external surface is the `check` command for raw x86-64 ELF artifacts. In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
 
+Exit-code and stream contract: successful commands and allowed incomplete checks exit `0`; unwaived violations exit `1`; strict incomplete, malformed input, missing input, and CLI errors exit `2`. Successful report output writes only the selected report format to stdout and emits no panic or `ERROR` diagnostics to stderr.
+
 | Feature | How Users/Callers Reach It | What Proves It Works |
 |---|---|---|
 | Raw-ELF compatibility verdict | `abigate check <raw-elf> --target <target>` | Report contains one `PASS`, `FAIL`, or `INCOMPLETE` verdict per target; exit is `0` for pass, `1` for unwaived violation, `2` for strict incomplete/invalid input. |
-| Human and JSON reporting | `abigate check <raw-elf> --target <target> --format human` or `--format json` | Human stdout contains per-target status and root causes; JSON stdout is valid JSON with `targets`, `artifacts`, `findings`, `coverage`, and `verdict`. |
-| Deterministic output | Run the same `--format json` command twice | The two JSON outputs are byte-identical; target/artifact findings are sorted and deduplicated. |
-| Persisted JSON report | `abigate check <raw-elf> --target <target> --json report.json` | `report.json` exists, parses as JSON, and matches JSON stdout ignoring the stdout trailing newline. |
-| Multiple artifacts and targets | `abigate check <artifact-a> <artifact-b> --target <target-a>,<target-b>` | Every artifact and resolved target appears in the report; each finding lists every affected target ID. |
-| ABI loader and glibc symbol compatibility | `abigate check <dynamic-elf> --target <os-target>` | glibc/musl loader mismatch produces `LINKAGE_POLICY_VIOLATION`; missing symbol versions produce `MISSING_SYMBOL_VERSION`; `GLIBC_PRIVATE` is handled separately. |
-| Declared CPU ISA requirement | `abigate check <gnu-property-elf> --target <cpu-or-os-target>` | Declared-level mismatch produces `DECLARED_ISA_UNSUPPORTED` with required features and the target baseline. |
-| Observed CPU ISA requirement | `abigate check <x86-64-elf> --target <target>` | Unsupported instructions outside startup paths produce `UNGUARDED_ISA` with instruction-level evidence and the "may fault if executed" wording. |
-| Startup-path classification | `abigate check <elf-with-entry-init_array-init-or-eh_frame> --target <target>` | Startup-reachable unsupported instructions produce `STARTUP_ISA_UNSUPPORTED`; ordinary functions do not get this stronger class. |
-| Conservative dispatch reporting | `abigate check <elf-with-cpuid-xgetbv-or-ifunc> --target <target>` | CPUID/XGETBV or IFUNC dispatch idioms produce `UNKNOWN_DISPATCH`; no unproven `SAFE_DISPATCHED` verdict is emitted. |
+| Human and JSON reporting | `abigate check <raw-elf> --target <target> --format human` or `--format json` | The report is emitted with the normal gate exit code; human stdout contains per-target status and root causes; JSON stdout is valid JSON with `targets`, `artifacts`, `findings`, `coverage`, and `verdict`. |
+| Deterministic output | Run the same `--format json` command twice | Both invocations return the same exit code; the two stdout and stderr streams are byte-identical; target/artifact findings are sorted and deduplicated. |
+| Persisted JSON report | `abigate check <raw-elf> --target <target> --json report.json` | The command returns its normal gate exit code; `report.json` exists, parses as JSON, and matches JSON stdout ignoring the stdout trailing newline. |
+| Multiple artifacts and targets | `abigate check <artifact-a> <artifact-b> --target <target-a>,<target-b>` | The process returns the overall gate exit code for the selected artifacts; every artifact and resolved target appears in the report; each finding lists every affected target ID. |
+| ABI loader and glibc symbol compatibility | `abigate check <dynamic-elf> --target <os-target>` | glibc/musl loader mismatch produces `LINKAGE_POLICY_VIOLATION` and exit `1`; missing symbol versions produce `MISSING_SYMBOL_VERSION` and exit `1`; `GLIBC_PRIVATE` is handled separately. |
+| Declared CPU ISA requirement | `abigate check <gnu-property-elf> --target <cpu-or-os-target>` | Declared-level mismatch produces `DECLARED_ISA_UNSUPPORTED` and exit `1` with required features and the target baseline. |
+| Observed CPU ISA requirement | `abigate check <x86-64-elf> --target <target>` | Unsupported instructions outside startup paths produce `UNGUARDED_ISA` and exit `1` with instruction-level evidence and the "may fault if executed" wording. |
+| Startup-path classification | `abigate check <elf-with-entry-init_array-init-or-eh_frame> --target <target>` | Startup-reachable unsupported instructions produce `STARTUP_ISA_UNSUPPORTED` and exit `1`; ordinary functions do not get this stronger class. |
+| Conservative dispatch reporting | `abigate check <elf-with-cpuid-xgetbv-or-ifunc> --target <target>` | CPUID/XGETBV or IFUNC dispatch idioms produce `UNKNOWN_DISPATCH` and strict exit `2`, or exit `0` with `--allow-incomplete`; no unproven `SAFE_DISPATCHED` verdict is emitted. |
 | Static-linkage policy | `abigate check <elf> --target <target> --require-static` | A dynamically linked raw ELF produces `LINKAGE_POLICY_VIOLATION` and exit `1`; a static ELF can still pass. |
-| CPU baseline override | `abigate check <elf> --target <os-target> --cpu x86-64-v3` | The OS target report shows `x86-64-v3` and verdicts reflect that baseline; CPU-only targets keep their own baseline and ignore `--cpu`. |
+| CPU baseline override | `abigate check <elf> --target <os-target> --cpu x86-64-v3` | The OS target report shows `x86-64-v3` and verdicts reflect that baseline; the process returns the resulting gate exit code; CPU-only targets keep their own baseline and ignore `--cpu`. |
 | Unsupported input and incomplete analysis | `abigate check <non-elf-or-unsupported-architecture> --target <target>` | Verdict is `INCOMPLETE`; unsupported constructs appear as `UNSUPPORTED_INPUT` or `ANALYSIS_LIMIT`; strict exit is `2`, or `0` with `--allow-incomplete`. |
 | Malformed, missing, or oversize input | `abigate check <missing-or-malformed-artifact> --target <target>` | stdout has no report, stderr contains a controlled diagnostic, exit is `2`, and `--allow-incomplete` does not turn malformed data into a pass. |
 | CLI diagnostics | Invalid command, missing artifact, unknown target, or invalid `--format` | stdout has no report, stderr contains usage/diagnostic output, and exit code is `2`. |
+| CLI lifecycle diagnostics | `abigate --help`, `abigate check --help`, or `abigate --version` | Help stdout contains usage and command/option text; version stdout begins with `abigate `; exit code is `0` and stderr is empty. |
 
 These conditions are illustrative of observable proof. Automated proof is mapped by capability below and organized by test file under “Tests and verification coverage”; do not add a duplicate runtime harness for rules already covered there.
 
@@ -65,6 +68,7 @@ cargo test --test phase5
 | Unsupported input and incomplete analysis | `tests/phase2.rs::non_x86_elf_is_incomplete_not_pass`, `tests/phase2.rs::unsupported_non_elf_is_incomplete_strict_and_allowed`, `tests/cli.rs::strict_incomplete_exits_2_and_allow_incomplete_exits_0` |
 | Malformed, missing, or oversize input | `tests/phase2.rs::malformed_elf_is_input_error_even_when_incomplete_allowed`, `tests/cli.rs::missing_artifact_exits_2`, `src/input.rs::read_bounded_accepts_input_at_exact_limit`, `src/input.rs::read_bounded_rejects_input_above_limit`, `src/input.rs::read_bounded_missing_file_is_io_error` |
 | CLI diagnostics | `tests/cli.rs::unknown_target_exits_2`, `tests/cli.rs::missing_artifact_exits_2`, `tests/cli.rs::unknown_cpu_for_os_target_exits_2`, `tests/cli.rs::invalid_output_format_exits_2_with_diagnostic_only_on_stderr`, `tests/cli.rs::human_output_and_diagnostics_use_correct_streams` |
+| CLI lifecycle diagnostics | `tests/cli.rs::root_help_and_version_exit_0_with_expected_stdout`, `tests/cli.rs::check_help_exits_0_with_options` |
 
 ## Module ownership and boundaries
 
@@ -87,6 +91,17 @@ cargo test --test phase5
 - `Cargo.toml` root package manifest plus single-package workspace and workspace lint inheritance.
 - `clippy.toml` disallowed methods/types, test-only lint carve-outs, and explicit pedantic exceptions.
 - `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support; the independently pinned dependency spike is checked by `scripts/check.py`.
+
+## Rust API ownership
+
+The supported external compatibility surface is the `abigate` CLI. The crate is unpublished (`publish = false`) and its public Rust modules are alpha implementation surfaces for tests and internal orchestration, not a stable external API.
+
+| Rust surface | Owner | External contract status |
+|---|---|---|
+| `abigate` compiled binary | `src/main.rs` plus `src/cli.rs` | Supported; capability rows above define the observable behavior. |
+| `abigate::cli::run` and `abigate::cli::run_with` | `src/cli.rs` | Internal/library entry used by the binary; no separate API compatibility promise yet. Proof remains the compiled-CLI rows. |
+| Public modules in `src/lib.rs` | Their documented module owners above | Alpha implementation surface; may change before a documented Rust API contract exists. |
+| `spikes/dependency-spike` | Dependency-proof support tool | Not part of the supported product surface; independently locked and checked by `scripts/check.py`. |
 
 Boundaries:
 
@@ -119,7 +134,7 @@ Boundaries:
 
 ## Tests and verification coverage
 
-- `tests/cli.rs`: CLI exit codes, output formats, JSON file output, target deduplication, byte-identical JSON, missing/unknown-target diagnostics, and invalid `--format` diagnostics.
+- `tests/cli.rs`: CLI exit codes, output formats, JSON file output, target deduplication, byte-identical JSON, missing/unknown-target diagnostics, invalid `--format` diagnostics, and help/version lifecycle output.
 - `tests/phase2.rs`: raw-ELF ABI, loader and versioned-symbol checks, unsupported architecture, bounded/malformed input, and `--require-static`.
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, and scan limits.
 - `tests/phase4.rs`: function recovery, startup classification, and malformed unwind data.
@@ -139,3 +154,4 @@ Boundaries:
 - SARIF/HTML reports
 - proven `SAFE_DISPATCHED` guard recognition
 - AArch64 and Go `.gopclntab`
+- stable public Rust library API and semantic-version guarantees

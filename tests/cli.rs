@@ -273,3 +273,51 @@ fn human_output_and_diagnostics_use_correct_streams() {
     let stderr = String::from_utf8_lossy(&failure.stderr);
     assert!(stderr.contains("unknown target"), "stderr was: {stderr}");
 }
+
+#[test]
+fn root_help_and_version_exit_0_with_expected_stdout() {
+    let help = abigate().arg("--help").output().expect("run abigate help");
+    assert_eq!(help.status.code(), Some(0));
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(help_stdout.contains("Usage:"), "stdout was: {help_stdout}");
+    assert!(help_stdout.contains("check"), "stdout was: {help_stdout}");
+    assert!(
+        help.stderr.is_empty(),
+        "stderr was: {}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+
+    let version = abigate()
+        .arg("--version")
+        .output()
+        .expect("run abigate version");
+    assert_eq!(version.status.code(), Some(0));
+    let version_stdout = String::from_utf8_lossy(&version.stdout);
+    assert!(
+        version_stdout.starts_with("abigate "),
+        "stdout was: {version_stdout}"
+    );
+    assert!(
+        version.stderr.is_empty(),
+        "stderr was: {}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+}
+
+#[test]
+fn check_help_exits_0_with_options() {
+    let output = abigate()
+        .args(["check", "--help"])
+        .output()
+        .expect("run abigate check help");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Usage:"), "stdout was: {stdout}");
+    assert!(stdout.contains("--target"), "stdout was: {stdout}");
+    assert!(stdout.contains("--format"), "stdout was: {stdout}");
+    assert!(
+        output.stderr.is_empty(),
+        "stderr was: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
