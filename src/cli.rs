@@ -128,6 +128,17 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
             format: artifact.format.to_string(),
             size_bytes: bytes.len() as u64,
         });
+        for object in &artifact.objects {
+            if object.object_path == artifact.path {
+                continue;
+            }
+            artifacts.push(ArtifactSummary {
+                logical_path: object.object_path.clone(),
+                source: artifact.path.clone(),
+                format: "raw-elf".to_string(),
+                size_bytes: object.size_bytes,
+            });
+        }
         analyzed.push(artifact);
     }
 

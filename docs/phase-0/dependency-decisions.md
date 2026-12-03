@@ -8,6 +8,7 @@
 | `.eh_frame` parsing | `gimli` 0.34 | `default-features = false`, `features = ["read", "endian-reader", "std"]` | Pure-Rust DWARF/CFI reader used for stripped function recovery. |
 | x86-64 decode/features | `iced-x86` 1.22 | `default-features = false`, `features = ["std", "decoder", "instr_info"]` | Pure-Rust decoder with CPUID feature metadata. Capstone is explicitly rejected. The `intel` formatter feature was dropped after Phase 4: evidence uses `Code` debug names, never `IntelFormatter`. |
 | zstd decompression | `ruzstd` 0.9 | default decoder | Pure-Rust zstd decoder. The normal `zstd` crate binds to C by default, so it is rejected for this product contract. |
+| gzip/deflate decompression | `flate2` 1 | `default-features = false`, `features = ["rust_backend"]` | Pure-Rust `miniz_oxide` backend; the C `zlib` backend is disabled so no system `libz` is linked. Added for Phase 6 archive support. |
 
 ## Explicitly rejected
 

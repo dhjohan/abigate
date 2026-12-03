@@ -1,0 +1,11 @@
+[package]
+name = "abigate-phase6-zstdpack"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Deterministic pure-Rust zstd packer for Phase 6 .tar.zst fixtures"
+
+[workspace]
+
+[dependencies]
+ruzstd = "0.9"

@@ -13,10 +13,15 @@ pub fn render_human(report: &Report) -> String {
         report.display_verdict()
     );
     for artifact in &report.artifacts {
+        let source = if artifact.source == artifact.logical_path {
+            String::new()
+        } else {
+            format!(" in {}", artifact.source)
+        };
         let _ = writeln!(
             out,
-            "artifact: {} ({}, {} bytes)\n",
-            artifact.logical_path, artifact.format, artifact.size_bytes
+            "artifact: {}{} ({}, {} bytes)\n",
+            artifact.logical_path, source, artifact.format, artifact.size_bytes
         );
     }
     for target in &report.targets {
@@ -37,10 +42,15 @@ pub fn render_human(report: &Report) -> String {
         );
     }
     for finding in &report.findings {
+        let object = if finding.object_path == finding.artifact_path {
+            String::new()
+        } else {
+            format!(" object={}", finding.object_path)
+        };
         let _ = writeln!(
             out,
-            "finding: {:?} severity={:?} artifact={} evidence={}\n",
-            finding.class, finding.severity, finding.artifact_path, finding.evidence
+            "finding: {:?} severity={:?} artifact={}{} evidence={}\n",
+            finding.class, finding.severity, finding.artifact_path, object, finding.evidence
         );
     }
     out

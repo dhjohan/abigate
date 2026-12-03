@@ -4,10 +4,16 @@ use std::path::Path;
 
 use crate::error::{AppError, Result};
 
-/// Raw-file inputs only in the current phases; archives are added later. The
-/// limit is intentionally explicit so untrusted inputs cannot force unbounded
-/// reads.
+/// Raw-file and archive inputs share one explicit file-size limit so untrusted
+/// inputs cannot force unbounded reads.
 pub const MAX_RAW_INPUT_BYTES: u64 = 1 << 30;
+
+/// Archive inputs use the same explicit file-size cap; decompressed payloads
+/// are bounded separately so a compression bomb cannot expand without bound.
+pub const MAX_ARCHIVE_INPUT_BYTES: u64 = 1 << 30;
+pub const MAX_ARCHIVE_ENTRIES: usize = 65_536;
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 64 << 20;
+pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 256 << 20;
 
 /// Phase 3 instruction-scan caps. Executable sections are decoded linearly
 /// under these explicit bounds; exceeding them is a reported `RESOURCE_LIMIT`,
@@ -21,6 +27,10 @@ pub const MAX_CALL_EDGES: u64 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputFormat {
     RawElf,
+    Tar,
+    TarGz,
+    TarZst,
+    Zip,
     Unsupported,
 }
 
@@ -29,6 +39,10 @@ impl InputFormat {
     pub fn as_str(self) -> &'static str {
         match self {
             InputFormat::RawElf => "raw-elf",
+            InputFormat::Tar => "tar",
+            InputFormat::TarGz => "tar.gz",
+            InputFormat::TarZst => "tar.zst",
+            InputFormat::Zip => "zip",
             InputFormat::Unsupported => "unsupported",
         }
     }
@@ -38,9 +52,21 @@ impl InputFormat {
 pub fn classify(bytes: &[u8]) -> InputFormat {
     if bytes.starts_with(b"\x7fELF") {
         InputFormat::RawElf
+    } else if bytes.starts_with(&[0x1f, 0x8b]) {
+        InputFormat::TarGz
+    } else if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        InputFormat::TarZst
+    } else if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        InputFormat::Zip
+    } else if is_ustar_header(bytes) {
+        InputFormat::Tar
     } else {
         InputFormat::Unsupported
     }
+}
+
+fn is_ustar_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 262 && bytes.get(257..262) == Some(b"ustar")
 }
 
 pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
@@ -48,7 +74,7 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let metadata = file.metadata()?;
     if metadata.len() > limit {
         return Err(AppError::Input(format!(
-            "artifact is larger than the Phase 2 raw-input limit ({limit} bytes): {}",
+            "artifact is larger than the input limit ({limit} bytes): {}",
             path.display()
         )));
     }
@@ -61,7 +87,7 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
         .map_err(AppError::Io)?;
     if bytes.len() as u64 > limit {
         return Err(AppError::Input(format!(
-            "artifact is larger than the Phase 2 raw-input limit ({limit} bytes): {}",
+            "artifact is larger than the input limit ({limit} bytes): {}",
             path.display()
         )));
     }
@@ -69,7 +95,8 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 pub fn read_input(path: &Path) -> Result<(Vec<u8>, InputFormat)> {
-    let bytes = read_bounded(path, MAX_RAW_INPUT_BYTES)?;
+    let limit = MAX_RAW_INPUT_BYTES.max(MAX_ARCHIVE_INPUT_BYTES);
+    let bytes = read_bounded(path, limit)?;
     let format = classify(&bytes);
     Ok((bytes, format))
 }

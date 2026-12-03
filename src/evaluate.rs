@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use crate::analyze::AnalyzedArtifact;
+use crate::analyze::{AnalyzedArtifact, AnalyzedObject};
+use crate::deps::{self, DependencyState};
 use crate::elf::{ElfFacts, VersionKind};
 use crate::error::{AppError, Result};
 use crate::model::{
@@ -42,16 +43,7 @@ fn classify_loader(interpreter: &str) -> LoaderKind {
 }
 
 fn is_core_soname(soname: &str) -> bool {
-    matches!(
-        soname,
-        "libc.so.6"
-            | "libm.so.6"
-            | "libpthread.so.0"
-            | "libdl.so.2"
-            | "librt.so.1"
-            | "libstdc++.so.6"
-            | "libgcc_s.so.1"
-    )
+    deps::is_core_soname(soname)
 }
 
 struct FindingDraft {
@@ -65,7 +57,7 @@ struct FindingDraft {
 
 fn push_finding(
     findings: &mut Vec<Finding>,
-    artifact_path: &str,
+    paths: &ObjectPaths,
     class: FindingClass,
     severity: Severity,
     evidence: String,
@@ -74,7 +66,7 @@ fn push_finding(
 ) {
     push_finding_at(
         findings,
-        artifact_path,
+        paths,
         FindingDraft {
             class,
             severity,
@@ -86,7 +78,7 @@ fn push_finding(
     );
 }
 
-fn push_finding_at(findings: &mut Vec<Finding>, artifact_path: &str, draft: FindingDraft) {
+fn push_finding_at(findings: &mut Vec<Finding>, paths: &ObjectPaths, draft: FindingDraft) {
     if draft.targets.is_empty() {
         return;
     }
@@ -95,14 +87,29 @@ fn push_finding_at(findings: &mut Vec<Finding>, artifact_path: &str, draft: Find
         id,
         class: draft.class,
         severity: draft.severity,
-        artifact_path: artifact_path.to_string(),
-        object_path: artifact_path.to_string(),
+        artifact_path: paths.artifact_path.clone(),
+        object_path: paths.object_path.clone(),
         location: draft.location,
         evidence: draft.evidence,
         requirement: draft.requirement,
         targets: draft.targets,
         waiver: None,
     });
+}
+
+#[derive(Clone, Debug)]
+pub struct ObjectPaths {
+    pub artifact_path: String,
+    pub object_path: String,
+}
+
+impl ObjectPaths {
+    fn new(artifact_path: &str, object_path: &str) -> Self {
+        ObjectPaths {
+            artifact_path: artifact_path.to_string(),
+            object_path: object_path.to_string(),
+        }
+    }
 }
 
 fn target_ids<F>(profiles: &[TargetProfile], filter: F) -> Vec<String>
@@ -147,99 +154,48 @@ pub fn evaluate(
         for note in &artifact.notes {
             coverage.notes.push(format!("{}: {note}", artifact.path));
         }
+        if let Some(package) = artifact.package.as_ref() {
+            coverage.archive_entries =
+                Some(coverage.archive_entries.unwrap_or(0) + package.members);
+            coverage.archive_elf_objects =
+                Some(coverage.archive_elf_objects.unwrap_or(0) + package.elf_objects);
+        }
     }
 
     for artifact in artifacts {
         let path = artifact.path.clone();
-        if artifact.format != "raw-elf" {
+        let all_targets = target_ids(profiles, |_| true);
+        if artifact.objects.is_empty() {
+            let evidence = if artifact.format == "raw-elf" {
+                "artifact holds no ELF object".to_string()
+            } else {
+                format!(
+                    "input format {} holds no analyzable ELF object; Phase 6 evaluates ELF objects found in raw files, tar, tar.gz, tar.zst, and zip packages",
+                    artifact.format
+                )
+            };
             push_finding(
                 &mut findings,
-                &path,
+                &ObjectPaths::new(&path, &path),
                 FindingClass::UnsupportedInput,
                 Severity::Warning,
-                "unsupported input format; Phase 2 analyzes raw ELF files only".to_string(),
+                evidence,
                 None,
-                target_ids(profiles, |_| true),
+                all_targets,
             );
             continue;
         }
-        let Some(elf) = artifact.elf.as_ref() else {
-            continue;
-        };
-
-        if !elf.architecture_supported {
-            let targets = target_ids(profiles, |p| {
-                p.architecture == elf.architecture
-                    || profiles.iter().all(|q| q.architecture != elf.architecture)
-            });
-            push_finding(
+        for object in &artifact.objects {
+            evaluate_object(
+                dataset,
+                profiles,
+                artifact,
+                object,
                 &mut findings,
-                &path,
-                FindingClass::UnsupportedInput,
-                Severity::Warning,
-                format!(
-                    "architecture {} is not supported by Phase 2 (x86-64 only)",
-                    elf.architecture
-                ),
-                None,
-                targets,
+                &mut coverage,
+                policy,
             );
         }
-
-        let mismatched_arch = target_ids(profiles, |p| p.architecture != elf.architecture);
-        if !mismatched_arch.is_empty() {
-            push_finding(
-                &mut findings,
-                &path,
-                FindingClass::UnsupportedInput,
-                Severity::Warning,
-                format!(
-                    "artifact architecture {} does not match requested target architecture(s)",
-                    elf.architecture
-                ),
-                None,
-                mismatched_arch,
-            );
-        }
-
-        if let Some(scan) = elf.instruction_scan.as_ref() {
-            coverage.executable_bytes += scan.executable_bytes;
-            coverage.decoded_bytes += scan.decoded_bytes;
-            coverage.unknown_instructions += scan.unknown_instructions;
-            coverage.functions_recovered = coverage
-                .functions_recovered
-                .saturating_add(u32::try_from(scan.functions.len()).unwrap_or(u32::MAX));
-            coverage.unresolved_indirect_edges += scan.unresolved_indirect_edges;
-            if let Some(estimate) = scan.functions_total_estimate {
-                coverage.functions_total_estimate =
-                    Some(coverage.functions_total_estimate.unwrap_or(0) + estimate);
-            }
-            if scan.duplicate_functions > 0 {
-                coverage.notes.push(format!(
-                    "{path}: {} overlapping/duplicate function range(s) ignored",
-                    scan.duplicate_functions
-                ));
-            }
-            if scan.init_array_partial {
-                coverage.notes.push(format!(
-                    "{path}: .init_array has trailing partial bytes (size not a multiple of 8)"
-                ));
-            }
-            if scan.uncovered_executable_bytes > 0 {
-                coverage.notes.push(format!(
-                    "{path}: {} executable byte(s) outside recovered functions (linear-swept)",
-                    scan.uncovered_executable_bytes
-                ));
-            }
-        }
-
-        evaluate_declared_isa(dataset, profiles, &path, elf, &mut findings);
-        evaluate_needed(profiles, &path, elf, &mut findings);
-        evaluate_imports(profiles, &path, elf, &mut findings);
-        evaluate_linkage(profiles, &path, elf, &mut findings);
-        evaluate_static_policy(profiles, &path, elf, &mut findings, policy.require_static);
-        evaluate_observed_isa(profiles, &path, elf, &mut findings, &mut coverage);
-        evaluate_dispatch(profiles, &path, elf, &mut findings);
     }
 
     let targets = build_target_verdicts(profiles, &findings)?;
@@ -250,12 +206,101 @@ pub fn evaluate(
     })
 }
 
-fn evaluate_declared_isa(
+fn evaluate_object(
     dataset: &Dataset,
     profiles: &[TargetProfile],
-    path: &str,
+    artifact: &AnalyzedArtifact,
+    object: &AnalyzedObject,
+    findings: &mut Vec<Finding>,
+    coverage: &mut AnalysisCoverage,
+    policy: Policy,
+) {
+    let path = artifact.path.clone();
+    let paths = ObjectPaths::new(&path, &object.object_path);
+    let elf = &object.elf;
+
+    if !elf.architecture_supported {
+        let targets = target_ids(profiles, |p| {
+            p.architecture == elf.architecture
+                || profiles.iter().all(|q| q.architecture != elf.architecture)
+        });
+        push_finding(
+            findings,
+            &paths,
+            FindingClass::UnsupportedInput,
+            Severity::Warning,
+            format!(
+                "architecture {} is not supported by Phase 6 (x86-64 only)",
+                elf.architecture
+            ),
+            None,
+            targets,
+        );
+    }
+
+    let mismatched_arch = target_ids(profiles, |p| p.architecture != elf.architecture);
+    if !mismatched_arch.is_empty() {
+        push_finding(
+            findings,
+            &paths,
+            FindingClass::UnsupportedInput,
+            Severity::Warning,
+            format!(
+                "artifact architecture {} does not match requested target architecture(s)",
+                elf.architecture
+            ),
+            None,
+            mismatched_arch,
+        );
+    }
+
+    if let Some(scan) = elf.instruction_scan.as_ref() {
+        coverage.executable_bytes += scan.executable_bytes;
+        coverage.decoded_bytes += scan.decoded_bytes;
+        coverage.unknown_instructions += scan.unknown_instructions;
+        coverage.functions_recovered = coverage
+            .functions_recovered
+            .saturating_add(u32::try_from(scan.functions.len()).unwrap_or(u32::MAX));
+        coverage.unresolved_indirect_edges += scan.unresolved_indirect_edges;
+        if let Some(estimate) = scan.functions_total_estimate {
+            coverage.functions_total_estimate =
+                Some(coverage.functions_total_estimate.unwrap_or(0) + estimate);
+        }
+        if scan.duplicate_functions > 0 {
+            coverage.notes.push(format!(
+                "{}: {} overlapping/duplicate function range(s) ignored",
+                object.object_path, scan.duplicate_functions
+            ));
+        }
+        if scan.init_array_partial {
+            coverage.notes.push(format!(
+                "{}: .init_array has trailing partial bytes (size not a multiple of 8)",
+                object.object_path
+            ));
+        }
+        if scan.uncovered_executable_bytes > 0 {
+            coverage.notes.push(format!(
+                "{}: {} executable byte(s) outside recovered functions (linear-swept)",
+                object.object_path, scan.uncovered_executable_bytes
+            ));
+        }
+    }
+
+    evaluate_declared_isa(profiles, &paths, elf, findings, dataset);
+    evaluate_needed(profiles, &paths, object, findings);
+    evaluate_imports(profiles, &paths, elf, findings);
+    evaluate_linkage(profiles, &paths, elf, findings);
+    evaluate_static_policy(profiles, &paths, elf, findings, policy.require_static);
+    evaluate_observed_isa(profiles, &paths, elf, findings, coverage);
+    evaluate_dispatch(profiles, &paths, elf, findings);
+}
+
+fn evaluate_declared_isa(
+    profiles: &[TargetProfile],
+    paths: &ObjectPaths,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
+    dataset: &Dataset,
 ) {
     let Some(level) = elf.declared_isa_level.as_deref() else {
         return;
@@ -263,7 +308,7 @@ fn evaluate_declared_isa(
     let Some(declared) = dataset.find_cpu(&elf.architecture, level) else {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::AnalysisLimit,
             Severity::Warning,
             format!(
@@ -281,7 +326,7 @@ fn evaluate_declared_isa(
     if !affected.is_empty() {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::DeclaredIsaUnsupported,
             Severity::Violation,
             format!(
@@ -301,21 +346,86 @@ fn evaluate_declared_isa(
 
 fn evaluate_needed(
     profiles: &[TargetProfile],
-    path: &str,
-    elf: &ElfFacts,
+    paths: &ObjectPaths,
+    object: &AnalyzedObject,
     findings: &mut Vec<Finding>,
 ) {
+    let elf = &object.elf;
+    if object.dependencies.attempted {
+        for edge in &object.dependencies.edges {
+            match &edge.state {
+                DependencyState::Resolved { via } => push_finding(
+                    findings,
+                    paths,
+                    FindingClass::BundledDependency,
+                    Severity::Info,
+                    format!(
+                        "DT_NEEDED {} resolved to a bundled member via {via}",
+                        edge.soname
+                    ),
+                    None,
+                    target_ids(profiles, |p| {
+                        p.kind == TargetKind::Os && p.architecture == elf.architecture
+                    }),
+                ),
+                DependencyState::PresentElsewhere => push_finding(
+                    findings,
+                    paths,
+                    FindingClass::UnresolvedDependency,
+                    Severity::Warning,
+                    format!(
+                        "DT_NEEDED {} exists in the archive but is not on the object search path (RPATH/RUNPATH/$ORIGIN)",
+                        edge.soname
+                    ),
+                    None,
+                    target_ids(profiles, |p| {
+                        p.kind == TargetKind::Os && p.architecture == elf.architecture
+                    }),
+                ),
+                DependencyState::Unresolved => push_finding(
+                    findings,
+                    paths,
+                    FindingClass::UnresolvedDependency,
+                    Severity::Warning,
+                    format!(
+                        "DT_NEEDED {} is not bundled in the package and target system provisioning is not modeled in Phase 6",
+                        edge.soname
+                    ),
+                    None,
+                    target_ids(profiles, |p| {
+                        p.kind == TargetKind::Os && p.architecture == elf.architecture
+                    }),
+                ),
+            }
+        }
+        for token in &object.dependencies.unsupported_tokens {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::UnsupportedRunpathToken,
+                Severity::Warning,
+                format!(
+                    "runpath token {token} is not supported by Phase 6 resolution; the search path may be wider than modeled"
+                ),
+                None,
+                target_ids(profiles, |p| {
+                    p.kind == TargetKind::Os && p.architecture == elf.architecture
+                }),
+            );
+        }
+        return;
+    }
     for needed in &elf.needed {
         if is_core_soname(needed) {
             continue;
         }
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::AnalysisLimit,
             Severity::Warning,
             format!(
-                "unresolved DT_NEEDED {needed}; raw-file dependency resolution is not implemented in Phase 2"
+                "unresolved DT_NEEDED {needed}; raw-file dependency resolution applies to archive packages in Phase 6"
             ),
             None,
             target_ids(profiles, |p| {
@@ -327,7 +437,7 @@ fn evaluate_needed(
 
 fn evaluate_imports(
     profiles: &[TargetProfile],
-    path: &str,
+    paths: &ObjectPaths,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
 ) {
@@ -337,7 +447,7 @@ fn evaluate_imports(
             VersionKind::Private => {
                 push_finding(
                     findings,
-                    path,
+                    paths,
                     FindingClass::GlibcPrivateSymbol,
                     Severity::Violation,
                     format!(
@@ -372,7 +482,7 @@ fn evaluate_imports(
                 if !affected.is_empty() {
                     push_finding(
                         findings,
-                        path,
+                        paths,
                         FindingClass::MissingSymbolVersion,
                         Severity::Violation,
                         format!(
@@ -393,7 +503,7 @@ fn evaluate_imports(
             VersionKind::Unsupported => {
                 push_finding(
                     findings,
-                    path,
+                    paths,
                     FindingClass::AnalysisLimit,
                     Severity::Warning,
                     format!(
@@ -417,7 +527,7 @@ fn evaluate_imports(
 
 fn evaluate_linkage(
     profiles: &[TargetProfile],
-    path: &str,
+    paths: &ObjectPaths,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
 ) {
@@ -434,7 +544,7 @@ fn evaluate_linkage(
             (AbiKind::Glibc | AbiKind::Musl, LoaderKind::Unknown) => {
                 push_finding(
                     findings,
-                    path,
+                    paths,
                     FindingClass::AnalysisLimit,
                     Severity::Warning,
                     format!(
@@ -451,7 +561,7 @@ fn evaluate_linkage(
         if violation {
             push_finding(
                 findings,
-                path,
+                paths,
                 FindingClass::LinkagePolicyViolation,
                 Severity::Violation,
                 format!(
@@ -467,7 +577,7 @@ fn evaluate_linkage(
 
 fn evaluate_static_policy(
     profiles: &[TargetProfile],
-    path: &str,
+    paths: &ObjectPaths,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
     require_static: bool,
@@ -487,7 +597,7 @@ fn evaluate_static_policy(
     }
     push_finding(
         findings,
-        path,
+        paths,
         FindingClass::LinkagePolicyViolation,
         Severity::Violation,
         format!(
@@ -501,7 +611,7 @@ fn evaluate_static_policy(
 
 fn evaluate_observed_isa(
     profiles: &[TargetProfile],
-    path: &str,
+    paths: &ObjectPaths,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
     coverage: &mut AnalysisCoverage,
@@ -514,7 +624,7 @@ fn evaluate_observed_isa(
     for feature in &scan.unmapped_features {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::AnalysisLimit,
             Severity::Warning,
             format!(
@@ -527,7 +637,7 @@ fn evaluate_observed_isa(
     if scan.unknown_instructions > 0 {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::AnalysisLimit,
             Severity::Warning,
             format!(
@@ -541,7 +651,7 @@ fn evaluate_observed_isa(
     if scan.truncated {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::ResourceLimit,
             Severity::Warning,
             format!(
@@ -555,7 +665,7 @@ fn evaluate_observed_isa(
     if scan.eh_frame_truncated {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::ResourceLimit,
             Severity::Warning,
             "function recovery truncated at the .eh_frame FDE cap".to_string(),
@@ -565,11 +675,12 @@ fn evaluate_observed_isa(
     }
     if let Some(error) = &scan.eh_frame_error {
         coverage.notes.push(format!(
-            "{path}: malformed .eh_frame ({error}); function recovery unavailable, linear sweep only"
+            "{}: malformed .eh_frame ({error}); function recovery unavailable, linear sweep only",
+            paths.object_path
         ));
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::AnalysisLimit,
             Severity::Warning,
             format!(
@@ -586,11 +697,12 @@ fn evaluate_observed_isa(
         });
         if !matters.is_empty() {
             coverage.notes.push(format!(
-                "{path}: no .eh_frame and no symbol table; function recovery unavailable, linear sweep only"
+                "{}: no .eh_frame and no symbol table; function recovery unavailable, linear sweep only",
+                paths.object_path
             ));
             push_finding(
                 findings,
-                path,
+                paths,
                 FindingClass::AnalysisLimit,
                 Severity::Warning,
                 "no .eh_frame and no symbol table: function recovery unavailable; startup classification is impossible for the unsupported instructions found"
@@ -645,7 +757,7 @@ fn evaluate_observed_isa(
             };
             push_finding_at(
                 findings,
-                path,
+                paths,
                 FindingDraft {
                     class: FindingClass::StartupIsaUnsupported,
                     severity: Severity::Violation,
@@ -709,7 +821,7 @@ fn evaluate_observed_isa(
     };
     push_finding_at(
         findings,
-        path,
+        paths,
         FindingDraft {
             class: FindingClass::UnguardedIsa,
             severity: Severity::Violation,
@@ -734,7 +846,7 @@ fn evaluate_observed_isa(
 
 fn evaluate_dispatch(
     profiles: &[TargetProfile],
-    path: &str,
+    paths: &ObjectPaths,
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
 ) {
@@ -750,7 +862,7 @@ fn evaluate_dispatch(
     if !elf.ifunc_symbols.is_empty() {
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::UnknownDispatch,
             Severity::Warning,
             format!(
@@ -774,7 +886,7 @@ fn evaluate_dispatch(
             .unwrap_or_else(|| format!("{:#x}", idiom.start));
         push_finding(
             findings,
-            path,
+            paths,
             FindingClass::UnknownDispatch,
             Severity::Warning,
             format!(

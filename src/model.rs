@@ -39,6 +39,9 @@ pub enum FindingClass {
     UnsupportedInput,
     AnalysisLimit,
     ResourceLimit,
+    BundledDependency,
+    UnresolvedDependency,
+    UnsupportedRunpathToken,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -138,6 +141,10 @@ pub struct AnalysisCoverage {
     pub functions_total_estimate: Option<u32>,
     pub unresolved_indirect_edges: u32,
     pub unknown_instructions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_entries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_elf_objects: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
