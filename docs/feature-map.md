@@ -139,6 +139,7 @@ Boundaries:
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, and scan limits.
 - `tests/phase4.rs`: function recovery, startup classification, and malformed unwind data.
 - `tests/phase5.rs`: call edges, transitive startup reachability, and conservative dispatch findings.
+- `tests/property_parsing.rs`: bounded property tests for bounded reads, `.eh_frame` recovery, and artifact analysis.
 - `fixtures/phase2/` raw ELF fixtures.
 - `fixtures/phase3/` linear-scan fixtures.
 - `fixtures/phase4/` recovery/startup fixtures.
