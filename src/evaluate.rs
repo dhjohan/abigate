@@ -8,6 +8,7 @@ use crate::model::{
     AnalysisCoverage, CpuRequirement, Finding, FindingClass, Location, Requirement, Severity,
     SymbolRequirement, TargetVerdict, Verdict,
 };
+use crate::package::{self, NodeDeclarations, WheelDeclarations};
 use crate::targets::{AbiKind, Dataset, TargetKind, TargetProfile};
 
 #[derive(Clone, Debug)]
@@ -170,7 +171,7 @@ pub fn evaluate(
                 "artifact holds no ELF object".to_string()
             } else {
                 format!(
-                    "input format {} holds no analyzable ELF object; Phase 6 evaluates ELF objects found in raw files, tar, tar.gz, tar.zst, and zip packages",
+                    "input format {} holds no analyzable ELF object; Phase 7 evaluates ELF objects found in raw files, tar, tar.gz, tar.zst, zip, wheels, and Node packages",
                     artifact.format
                 )
             };
@@ -184,6 +185,19 @@ pub fn evaluate(
                 all_targets,
             );
             continue;
+        }
+        if let Some(wheel) = artifact.wheel.as_ref() {
+            evaluate_wheel_declarations(
+                dataset,
+                profiles,
+                artifact,
+                wheel,
+                &mut findings,
+                &mut coverage,
+            );
+        }
+        if let Some(node) = artifact.node.as_ref() {
+            evaluate_node_declarations(profiles, artifact, node, &mut findings, &mut coverage);
         }
         for object in &artifact.objects {
             evaluate_object(
@@ -950,6 +964,404 @@ fn build_target_verdicts(
             }
         })
         .collect())
+}
+
+fn version_numbers(text: &str) -> Option<Vec<u64>> {
+    if text.is_empty() {
+        return None;
+    }
+    text.split('.')
+        .map(|component| {
+            if component.is_empty() || !component.bytes().all(|b| b.is_ascii_digit()) {
+                None
+            } else {
+                component.parse::<u64>().ok()
+            }
+        })
+        .collect()
+}
+
+fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let left = version_numbers(left)?;
+    let right = version_numbers(right)?;
+    Some(left.cmp(&right))
+}
+
+fn max_glibc_requirement(artifact: &AnalyzedArtifact) -> Option<(String, String)> {
+    let mut best: Option<(Vec<u64>, String, String)> = None;
+    for object in &artifact.objects {
+        for import in &object.elf.imports {
+            if import.version.namespace.as_deref() != Some("GLIBC") {
+                continue;
+            }
+            let Some(version) = import.version.version.clone() else {
+                continue;
+            };
+            let Some(numbers) = version_numbers(&version) else {
+                continue;
+            };
+            let replace = best
+                .as_ref()
+                .is_none_or(|(current, _, _)| numbers.as_slice() > current.as_slice());
+            if replace {
+                best = Some((numbers, version, import.symbol.clone()));
+            }
+        }
+    }
+    best.map(|(_, version, symbol)| (version, symbol))
+}
+
+fn evaluate_wheel_declarations(
+    dataset: &Dataset,
+    profiles: &[TargetProfile],
+    artifact: &AnalyzedArtifact,
+    wheel: &WheelDeclarations,
+    findings: &mut Vec<Finding>,
+    coverage: &mut AnalysisCoverage,
+) {
+    let path = artifact.path.clone();
+    let paths = ObjectPaths::new(&path, &path);
+    let all_targets = target_ids(profiles, |_| true);
+    let arch_targets = target_ids(profiles, |p| p.architecture == "x86_64");
+
+    if wheel.tags.is_empty() {
+        push_finding(
+            findings,
+            &paths,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            "wheel metadata lists no platform Tag entries; PEP 600 tag consistency was not evaluated"
+                .to_string(),
+            None,
+            all_targets.clone(),
+        );
+    }
+
+    let elf_architectures: Vec<String> = artifact
+        .objects
+        .iter()
+        .map(|object| object.elf.architecture.clone())
+        .collect();
+    let foreign_arch = elf_architectures
+        .iter()
+        .any(|architecture| architecture != "x86_64");
+
+    for tag in &wheel.tags {
+        let platform = package::classify_platform(&tag.platform);
+        let tag_arch = match &platform {
+            package::PlatformClass::Manylinux { arch, .. }
+            | package::PlatformClass::Musllinux { arch, .. }
+            | package::PlatformClass::Linux { arch } => arch.clone(),
+            _ => String::new(),
+        };
+        if !tag_arch.is_empty() {
+            let tag_is_x86 = tag_arch == "x86_64";
+            let contains_x86 = elf_architectures.iter().any(|a| a == "x86_64");
+            if tag_is_x86 && foreign_arch {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::PackageTagMismatch,
+                    Severity::Violation,
+                    format!(
+                        "wheel platform tag {} targets {} but contains objects for other architectures",
+                        tag.platform, tag_arch
+                    ),
+                    None,
+                    all_targets.clone(),
+                );
+            }
+            if !tag_is_x86 && contains_x86 {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::PackageTagMismatch,
+                    Severity::Violation,
+                    format!(
+                        "wheel platform tag {} targets {} but contains x86_64 ELF objects",
+                        tag.platform, tag_arch
+                    ),
+                    None,
+                    all_targets.clone(),
+                );
+            }
+        }
+        match platform {
+            package::PlatformClass::Any => {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::PackageTagMismatch,
+                    Severity::Violation,
+                    format!(
+                        "wheel platform tag {} declares platform-independent contents, but the wheel contains ELF objects",
+                        tag.platform
+                    ),
+                    None,
+                    all_targets.clone(),
+                );
+            }
+            package::PlatformClass::Manylinux { major, minor, .. } => {
+                let ceiling = format!("{major}.{minor}");
+                if let Some((required, symbol)) = max_glibc_requirement(artifact) {
+                    let exceeds = compare_versions(&required, &ceiling)
+                        .is_some_and(|ordering| ordering == std::cmp::Ordering::Greater);
+                    if exceeds {
+                        push_finding(
+                            findings,
+                            &paths,
+                            FindingClass::PackageTagMismatch,
+                            Severity::Violation,
+                            format!(
+                                "wheel platform tag {} declares a glibc {ceiling} ceiling, but a contained ELF requires {symbol}@GLIBC_{required}",
+                                tag.platform
+                            ),
+                            None,
+                            all_targets.clone(),
+                        );
+                    }
+                }
+            }
+            package::PlatformClass::Musllinux { .. } => {
+                let loaders: Vec<String> = artifact
+                    .objects
+                    .iter()
+                    .filter_map(|object| object.elf.interpreter.clone())
+                    .collect();
+                for interpreter in loaders {
+                    if classify_loader(&interpreter) == LoaderKind::Glibc {
+                        push_finding(
+                            findings,
+                            &paths,
+                            FindingClass::PackageTagMismatch,
+                            Severity::Violation,
+                            format!(
+                                "wheel platform tag {} targets musl but a contained ELF uses the glibc loader {interpreter}",
+                                tag.platform
+                            ),
+                            None,
+                            all_targets.clone(),
+                        );
+                    }
+                }
+            }
+            package::PlatformClass::Linux { .. } => {
+                coverage.notes.push(format!(
+                    "{}: platform tag {} declares no glibc baseline; PEP 600 tag consistency was not evaluated",
+                    path, tag.platform
+                ));
+            }
+            package::PlatformClass::Other => {
+                coverage.notes.push(format!(
+                    "{}: platform tag {} is outside the Linux tags evaluated in Phase 7",
+                    path, tag.platform
+                ));
+            }
+        }
+    }
+
+    if let Some(label) = wheel.variant_label_in_filename.as_ref() {
+        let Some(variant) = wheel.variant.as_ref() else {
+            push_finding(
+                findings,
+                &paths,
+                FindingClass::PackageTagMismatch,
+                Severity::Violation,
+                format!(
+                    "wheel filename declares variant label {label} but the wheel carries no variant metadata file"
+                ),
+                None,
+                all_targets,
+            );
+            return;
+        };
+        if !variant.supported_schema {
+            push_finding(
+                findings,
+                &paths,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                format!(
+                    "variant metadata schema {} is not a supported PEP 825 major version; variant consistency was not evaluated",
+                    variant.schema_version.as_deref().unwrap_or("<missing>")
+                ),
+                None,
+                all_targets.clone(),
+            );
+            return;
+        }
+        if variant.declared_label.as_deref() != Some(label.as_str()) {
+            push_finding(
+                findings,
+                &paths,
+                FindingClass::PackageTagMismatch,
+                Severity::Violation,
+                format!(
+                    "variant metadata does not declare the wheel filename variant label {label}"
+                ),
+                None,
+                all_targets.clone(),
+            );
+        }
+        if let Some(level) = package::variant_level(variant) {
+            let declared = level.level.to_string();
+            let baseline = dataset.find_cpu("x86_64", &declared);
+            let Some(baseline) = baseline else {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::AnalysisLimit,
+                    Severity::Warning,
+                    format!(
+                        "variant level {declared} has no dataset baseline for x86_64; variant consistency was not evaluated"
+                    ),
+                    None,
+                    arch_targets,
+                );
+                return;
+            };
+            let unable = target_ids(profiles, |profile| {
+                profile.architecture == "x86_64"
+                    && !profile.cpu.features.is_superset(&baseline.features)
+            });
+            if !unable.is_empty() {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::PackageTagMismatch,
+                    Severity::Violation,
+                    format!(
+                        "wheel variant declares {} :: {} :: {}, which the target CPU baseline does not provide",
+                        level.namespace, level.feature, declared
+                    ),
+                    Some(Requirement::Cpu(CpuRequirement {
+                        features: baseline.features.clone(),
+                        declared_level: Some(declared.clone()),
+                        observed_level: None,
+                        effective_unguarded_level: None,
+                    })),
+                    unable,
+                );
+            }
+            let observed: Vec<String> = artifact
+                .objects
+                .iter()
+                .filter_map(|object| object.elf.instruction_scan.as_ref())
+                .filter_map(|scan| scan.observed_level.clone())
+                .collect();
+            if let Some(highest) = highest_level(&observed) {
+                let lies = level_rank(&highest) > level_rank(&declared);
+                if lies {
+                    push_finding(
+                        findings,
+                        &paths,
+                        FindingClass::PackageTagMismatch,
+                        Severity::Violation,
+                        format!(
+                            "wheel variant declares {} :: {} :: {}, but contained ELF objects observe {}",
+                            level.namespace, level.feature, declared, highest
+                        ),
+                        None,
+                        arch_targets,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn level_rank(level: &str) -> u32 {
+    match level {
+        "x86-64-v1" => 1,
+        "x86-64-v2" => 2,
+        "x86-64-v3" => 3,
+        "x86-64-v4" => 4,
+        _ => 0,
+    }
+}
+
+fn highest_level(levels: &[String]) -> Option<String> {
+    levels
+        .iter()
+        .max_by_key(|level| level_rank(level))
+        .cloned()
+        .filter(|level| level_rank(level) > 0)
+}
+
+fn evaluate_node_declarations(
+    profiles: &[TargetProfile],
+    artifact: &AnalyzedArtifact,
+    node: &NodeDeclarations,
+    findings: &mut Vec<Finding>,
+    coverage: &mut AnalysisCoverage,
+) {
+    let path = artifact.path.clone();
+    let paths = ObjectPaths::new(&path, &path);
+    let all_targets = target_ids(profiles, |_| true);
+    let arch_targets = target_ids(profiles, |profile| profile.architecture == "x86_64");
+
+    for object in &artifact.objects {
+        let architecture = &object.elf.architecture;
+        if !node.declared_cpu.is_empty() {
+            let declared = node
+                .declared_cpu
+                .iter()
+                .any(|cpu| (cpu == "x64" || cpu == "x86_64") && architecture == "x86_64");
+            if architecture == "x86_64" && !declared {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::PackageTagMismatch,
+                    Severity::Violation,
+                    format!(
+                        "package.json declares cpu {:?} but {} contains an x86_64 ELF",
+                        node.declared_cpu, object.object_path
+                    ),
+                    None,
+                    arch_targets.clone(),
+                );
+            }
+        }
+        if !node.declared_libc.is_empty() {
+            let Some(interpreter) = object.elf.interpreter.as_ref() else {
+                continue;
+            };
+            let loader = classify_loader(interpreter);
+            let declared_musl = node
+                .declared_libc
+                .iter()
+                .any(|libc| libc == "musl" || libc == "musl-dynamic");
+            let declared_glibc = node
+                .declared_libc
+                .iter()
+                .any(|libc| libc == "glibc" || libc == "glibc-dynamic");
+            let mismatch = (declared_musl && loader == LoaderKind::Glibc)
+                || (declared_glibc && loader == LoaderKind::Musl);
+            if mismatch {
+                push_finding(
+                    findings,
+                    &paths,
+                    FindingClass::PackageTagMismatch,
+                    Severity::Violation,
+                    format!(
+                        "package.json declares libc {:?} but {} uses loader {interpreter}",
+                        node.declared_libc, object.object_path
+                    ),
+                    None,
+                    all_targets.clone(),
+                );
+            }
+        }
+    }
+
+    if node.declared_os.iter().any(|os| {
+        os != "linux" && os != "aix" && os != "sunos" && os != "freebsd" && os != "openbsd"
+    }) {
+        coverage.notes.push(format!(
+            "{}: package.json declares non-Linux os {:?}; only Linux ELF objects are analyzed",
+            path, node.declared_os
+        ));
+    }
 }
 
 #[cfg(test)]

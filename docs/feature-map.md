@@ -4,7 +4,7 @@ External capability matrix plus current-state internal ownership. Phase history 
 
 ## Capability matrix
 
-The current external surface is the `check` command for raw x86-64 ELF artifacts and archive packages (tar, tar.gz, tar.zst, zip). In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
+The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, and Node native packages. In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
 
 Exit-code and stream contract: successful commands and allowed incomplete checks exit `0`; unwaived violations exit `1`; strict incomplete, malformed input, missing input, and CLI errors exit `2`. Successful report output writes only the selected report format to stdout and emits no panic or `ERROR` diagnostics to stderr.
 
@@ -26,6 +26,9 @@ Exit-code and stream contract: successful commands and allowed incomplete checks
 | Malformed, missing, or oversize input | `abigate check <missing-or-malformed-artifact> --target <target>` | stdout has no report, stderr contains a controlled diagnostic, exit is `2`, and `--allow-incomplete` does not turn malformed data into a pass. |
 | CLI diagnostics | Invalid command, missing artifact, unknown target, or invalid `--format` | stdout has no report, stderr contains usage/diagnostic output, and exit code is `2`. |
 | CLI lifecycle diagnostics | `abigate --help`, `abigate check --help`, or `abigate --version` | Help stdout contains usage and command/option text; version stdout begins with `abigate `; exit code is `0` and stderr is empty. |
+| Wheel platform-tag consistency | `abigate check <wheel> --target <target>` | Report `format` is `wheel`; a manylinux tag whose ceiling a contained ELF exceeds produces `PACKAGE_TAG_MISMATCH` and exit `1`; arch and loader disagreements are reported the same way. |
+| Wheel variant metadata (PEP 825) | `abigate check <variant-wheel> --target <target>` | A variant label without metadata produces `PACKAGE_TAG_MISMATCH`; an unsupported `$schema` major produces `ANALYSIS_LIMIT` and strict exit `2`; a declared level the target lacks, or below the observed ISA, produces `PACKAGE_TAG_MISMATCH`. |
+| Node package declarations | `abigate check <node-package> --target <target>` | Report `format` is `node-package`; `package.json` `cpu`/`libc` declarations that contradict contained ELF objects produce `PACKAGE_TAG_MISMATCH`. |
 | Archive package analysis | `abigate check <tar|tar-gz|tar-zst|zip> --target <target>` | The report lists one artifact row per ELF object inside the package (`logical_path` member, `source` archive); nested verdicts carry `object_path`; `coverage.archive_entries`/`archive_elf_objects` record the package shape. |
 | Bundled dependency resolution | `abigate check <archive-with-libs> --target <target>` | A `DT_NEEDED` soname matched through `$ORIGIN`, `$LIB`, `${PLATFORM}`, `DT_RUNPATH`, or `DT_RPATH` produces `BUNDLED_DEPENDENCY` with the resolved member path; unresolved sonames produce `UNRESOLVED_DEPENDENCY` and strict exit `2`; genuinely unknown tokens produce `UNSUPPORTED_RUNPATH_TOKEN`; `DT_RPATH` is ignored when `DT_RUNPATH` is present, matching `ld.so(8)`. |
 | Archive budget bounds | `abigate check <oversized-or-truncated-archive> --target <target>` | Budget exhaustion produces `RESOURCE_LIMIT`-class uncertainty and `INCOMPLETE`, never a panic or silent pass; a truncated archive is a controlled exit `2` error. |
@@ -53,6 +56,7 @@ cargo test --test phase3
 cargo test --test phase4
 cargo test --test phase5
 cargo test --test phase6
+cargo test --test phase7
 ```
 
 | Capability | Automated proof |
@@ -73,6 +77,9 @@ cargo test --test phase6
 | Malformed, missing, or oversize input | `tests/phase2.rs::malformed_elf_is_input_error_even_when_incomplete_allowed`, `tests/cli.rs::missing_artifact_exits_2`, `src/input.rs::read_bounded_accepts_input_at_exact_limit`, `src/input.rs::read_bounded_rejects_input_above_limit`, `src/input.rs::read_bounded_missing_file_is_io_error` |
 | CLI diagnostics | `tests/cli.rs::unknown_target_exits_2`, `tests/cli.rs::missing_artifact_exits_2`, `tests/cli.rs::unknown_cpu_for_os_target_exits_2`, `tests/cli.rs::invalid_output_format_exits_2_with_diagnostic_only_on_stderr`, `tests/cli.rs::human_output_and_diagnostics_use_correct_streams` |
 | CLI lifecycle diagnostics | `tests/cli.rs::root_help_and_version_exit_0_with_expected_stdout`, `tests/cli.rs::check_help_exits_0_with_options` |
+| Wheel platform-tag consistency | `tests/phase7.rs::manylinux_tag_ceiling_violation_is_a_package_tag_mismatch`, `tests/phase7.rs::wheel_architecture_tag_rejects_foreign_objects`, `tests/phase7.rs::musllinux_tag_rejects_glibc_loader_objects`, `tests/phase7.rs::wheel_is_recognized_and_nested_objects_are_named` |
+| Wheel variant metadata (PEP 825) | `tests/phase7.rs::variant_declared_level_must_be_provided_by_the_target`, `tests/phase7.rs::variant_level_below_observed_isa_is_a_mismatch`, `tests/phase7.rs::variant_label_without_metadata_is_a_violation`, `tests/phase7.rs::unsupported_variant_schema_major_is_incomplete_not_a_pass`, `src/package.rs::reads_variant_properties_and_level`, `src/package.rs::rejects_unsupported_variant_schema_major` |
+| Node package declarations | `tests/phase7.rs::node_package_is_recognized_and_declarations_are_consistent`, `tests/phase7.rs::node_declaration_mismatch_is_reported_per_object`, `tests/phase7.rs::node_musl_addon_passes_a_musl_target`, `src/package.rs::reads_node_platform_declarations` |
 | Archive package analysis | `tests/phase6.rs::tar_avx2_violation_names_the_nested_object`, `tests/phase6.rs::tar_artifacts_and_coverage_record_package_shape`, `tests/phase6.rs::gzip_and_zstd_tars_analyze_like_tar`, `tests/phase6.rs::zip_objects_are_detected_by_magic`, `tests/phase6.rs::nested_library_symbol_version_violation_names_the_object`, `tests/phase6.rs::pax_long_member_paths_are_preserved`, `src/archive.rs::tar_member_name_comes_from_a_pax_path_record` |
 | Bundled dependency resolution | `tests/phase6.rs::bundled_dependency_resolves_via_origin`, `tests/phase6.rs::unresolved_dependency_is_incomplete_not_silent_pass`, `tests/phase6.rs::unsupported_runpath_token_is_incomplete_not_silent_pass`, `src/deps.rs::origin_resolves_bundled_library_via_runpath`, `src/deps.rs::missing_bundled_library_is_unresolved_or_present_elsewhere` |
 | Archive budget bounds | `tests/phase6.rs::truncated_tar_is_a_controlled_error_even_with_allow_incomplete`, `tests/phase6.rs::zip64_markers_are_reported_not_silently_empty`, `src/archive.rs::oversized_entry_is_a_budget_note_not_an_error`, `src/archive.rs::total_budget_stops_enumeration`, `src/archive.rs::zip_without_eocd_is_rejected`, `src/archive.rs::zip64_markers_yield_an_explicit_note_not_a_silent_empty_archive` |
@@ -81,9 +88,10 @@ cargo test --test phase6
 
 - `src/main.rs` process entry only.
 - `src/lib.rs` crate root and public module surface.
-- `src/analyze.rs` artifact-analysis orchestration: bounded archive extraction, ELF discovery, parse, inspect, scan, and dependency resolution.
+- `src/analyze.rs` artifact-analysis orchestration: bounded archive extraction, ELF discovery, parse, inspect, scan, dependency resolution, and package-kind detection.
 - `src/archive.rs` bounded streaming readers for tar, gzip, zstd, and zip plus member budgets and notes.
-- `src/deps.rs` bundled `DT_NEEDED` resolution through `$ORIGIN`, `DT_RUNPATH`, and `DT_RPATH` with unsupported-token reporting.
+- `src/deps.rs` bundled `DT_NEEDED` resolution through `$ORIGIN`, `$LIB`, `${PLATFORM}`, `DT_RUNPATH`, and `DT_RPATH` with unsupported-token reporting.
+- `src/package.rs` wheel and Node package declaration parsing: platform tags and PEP 600 classification, PEP 825 variant metadata with schema gating, and `package.json` platform declarations.
 - `src/cli.rs` CLI parsing, artifact validation, report emission, exit-code mapping.
 - `src/report.rs` human-readable report rendering.
 - `src/input.rs` bounded file input, magic-byte classification, scan caps, controlled oversized/missing/malformed reads.
@@ -156,11 +164,12 @@ Boundaries:
 - `fixtures/phase5/` call-edge and dispatch fixtures.
 - `fixtures/phase6/` ELF members plus tar/tar.gz/tar.zst/zip archive fixtures; regenerate with `python fixtures/phase6/make_archive_fixtures.py` (the `.tar.zst` member uses the locked `fixtures/phase6/zstdpack` pure-Rust packer).
 - `tests/phase6.rs`: archive input, nested-object provenance, `$ORIGIN` resolution, budgets, and determinism.
+- `fixtures/phase7/` wheel and Node package fixtures plus their ELF members; regenerate with `python fixtures/phase7/make_package_fixtures.py`.
+- `tests/phase7.rs`: package detection, wheel tag consistency, PEP 825 variant checks, Node declarations, and determinism.
 - Regenerate fixtures with the committed `python fixtures/phaseN/make_elf_fixtures.py` scripts; commit generated `.elf` files that tests depend on.
 
 ## Not implemented yet
 
-- Python wheels and Node native packages
 - Docker/OCI images
 - `.abigate.toml` policy files and waivers
 - SARIF/HTML reports
