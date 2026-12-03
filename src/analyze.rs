@@ -133,23 +133,23 @@ fn bare_name(path: &Path, format: InputFormat) -> String {
     }
 }
 
-fn package_members(members: &[ArchiveMember]) -> Vec<PackageMember> {
+fn package_members(members: &[ArchiveMember]) -> Vec<PackageMember<'_>> {
     members
         .iter()
         .filter(|member| member.kind == archive::MemberKind::Regular)
         .map(|member| PackageMember {
-            path: member.path.clone(),
-            data: member.data.clone(),
+            path: member.path.as_str(),
+            data: member.data.as_slice(),
         })
         .collect()
 }
 
-fn metadata_bytes<'a>(members: &'a [PackageMember], suffix: &str) -> Option<&'a [u8]> {
-    let member = package::find_package_member(members, suffix)?;
+fn metadata_bytes<'a>(members: &'a [PackageMember<'a>], name: &str) -> Option<&'a [u8]> {
+    let member = package::find_package_member(members, name)?;
     if member.data.len() > package::MAX_PACKAGE_METADATA_BYTES {
         return None;
     }
-    Some(&member.data)
+    Some(member.data)
 }
 
 fn looks_like_platform_tag(component: &str) -> bool {
@@ -171,7 +171,7 @@ fn filename_variant_label(path: &Path) -> Option<String> {
     Some(label.to_string())
 }
 
-fn wheel_declarations(path: &Path, members: &[PackageMember]) -> Result<WheelDeclarations> {
+fn wheel_declarations(path: &Path, members: &[PackageMember<'_>]) -> Result<WheelDeclarations> {
     let mut declarations = WheelDeclarations::default();
     let mut notes = Vec::new();
     let dist_info = package::dist_info_prefix(members);
@@ -196,8 +196,7 @@ fn wheel_declarations(path: &Path, members: &[PackageMember]) -> Result<WheelDec
             .and_then(|path| metadata_bytes(members, path));
         match variant_data {
             Some(data) => {
-                let mut variant = package::parse_variant_json(data)?;
-                variant.declared_label = Some(label.clone());
+                let variant = package::parse_variant_json(data)?;
                 declarations.variant = Some(variant);
             }
             None => {
@@ -211,7 +210,7 @@ fn wheel_declarations(path: &Path, members: &[PackageMember]) -> Result<WheelDec
     Ok(declarations)
 }
 
-fn node_declarations(members: &[PackageMember]) -> Result<NodeDeclarations> {
+fn node_declarations(members: &[PackageMember<'_>]) -> Result<NodeDeclarations> {
     let Some(data) = metadata_bytes(members, "package.json") else {
         return Ok(NodeDeclarations::default());
     };
@@ -228,7 +227,7 @@ fn node_declarations(members: &[PackageMember]) -> Result<NodeDeclarations> {
     Ok(declarations)
 }
 
-fn detect_kind(format: InputFormat, members: &[PackageMember]) -> Option<PackageKind> {
+fn detect_kind(format: InputFormat, members: &[PackageMember<'_>]) -> Option<PackageKind> {
     match format {
         InputFormat::Zip => {
             if package::dist_info_prefix(members).is_some() {

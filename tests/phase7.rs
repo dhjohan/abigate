@@ -279,6 +279,97 @@ fn node_musl_addon_passes_a_musl_target() {
 }
 
 #[test]
+fn variant_metadata_label_must_match_the_filename() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &wheel("wheelpkg_labelmismatch-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(1));
+    let finding = find_finding(&report, "PACKAGE_TAG_MISMATCH").expect("label mismatch finding");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("declares label(s) x86_64_v2"),
+        "evidence: {evidence}"
+    );
+    assert!(
+        evidence.contains("declares variant label x86_64_v3"),
+        "evidence: {evidence}"
+    );
+}
+
+#[test]
+fn variant_metadata_without_schema_is_incomplete_not_a_pass() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &wheel("wheelpkg_noschema-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("schema warning");
+    assert!(finding["evidence"]
+        .as_str()
+        .unwrap()
+        .contains("schema <missing> is not a supported PEP 825 major version"));
+}
+
+#[test]
+fn multi_value_level_is_compatible_when_any_listed_value_fits() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &wheel("wheelpkg_multilevel-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_multi"),
+        "--target",
+        "x86-64-v2",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &wheel("wheelpkg_multilevel-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_multi"),
+        "--target",
+        "cpu:x86-64-v1",
+    ]);
+    assert_eq!(code, Some(1));
+    let finding = find_finding(&report, "PACKAGE_TAG_MISMATCH").expect("level finding");
+    let targets: Vec<&str> = finding["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    assert_eq!(targets, ["cpu:x86-64-v1"], "targets were {targets:?}");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("x86-64-v2/x86-64-v3"),
+        "evidence: {evidence}"
+    );
+}
+
+#[test]
+fn uninterpretable_variant_level_is_reported_not_skipped() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &wheel("wheelpkg_unknownlevel-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("level warning");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(
+        evidence.contains("x86_64 :: level :: v5"),
+        "evidence: {evidence}"
+    );
+    assert!(!finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"));
+}
+
+#[test]
 fn phase7_output_is_deterministic() {
     let args = [
         "check",

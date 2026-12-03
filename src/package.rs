@@ -156,7 +156,7 @@ pub struct VariantProperty {
 pub struct VariantDeclaration {
     pub schema_version: Option<String>,
     pub supported_schema: bool,
-    pub declared_label: Option<String>,
+    pub declared_labels: Vec<String>,
     pub properties: Vec<VariantProperty>,
 }
 
@@ -202,18 +202,20 @@ pub fn parse_variant_json(data: &[u8]) -> Result<VariantDeclaration> {
         .get("$schema")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let supported_schema =
-        schema_version
-            .as_deref()
-            .is_none_or(|schema| match schema_major(schema) {
-                Some(major) => major == SUPPORTED_VARIANT_SCHEMA_MAJOR,
-                None => false,
-            });
+    let supported_schema = match schema_version.as_deref() {
+        Some(schema) => match schema_major(schema) {
+            Some(major) => major == SUPPORTED_VARIANT_SCHEMA_MAJOR,
+            None => false,
+        },
+        None => false,
+    };
     let mut properties = Vec::new();
+    let mut declared_labels: Vec<String> = Vec::new();
     if let Some(variants) = parsed.get("variants").and_then(Value::as_object) {
         let mut keys: Vec<&String> = variants.keys().collect();
         keys.sort();
         for label in keys {
+            declared_labels.push(label.clone());
             if let Some(namespaces) = variants.get(label).and_then(Value::as_object) {
                 let mut namespace_names: Vec<&String> = namespaces.keys().collect();
                 namespace_names.sort();
@@ -247,7 +249,7 @@ pub fn parse_variant_json(data: &[u8]) -> Result<VariantDeclaration> {
     Ok(VariantDeclaration {
         schema_version,
         supported_schema,
-        declared_label: None,
+        declared_labels,
         properties,
     })
 }
@@ -263,22 +265,22 @@ fn schema_major(schema: &str) -> Option<u64> {
     major.parse::<u64>().ok()
 }
 
-#[must_use]
-pub fn level_from_components(major: u64, minor: u64, patch: u64) -> Option<&'static str> {
-    match (major, minor, patch) {
-        (0, _, _) => Some("x86-64-v1"),
-        (1, _, _) => Some("x86-64-v2"),
-        (2, _, _) => Some("x86-64-v3"),
-        (3, _, _) => Some("x86-64-v4"),
-        _ => None,
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VariantLevel {
     pub namespace: &'static str,
     pub feature: &'static str,
-    pub level: &'static str,
+    pub levels: Vec<&'static str>,
+    pub uninterpreted: Vec<String>,
+}
+
+fn interpret_level(value: &str) -> Option<&'static str> {
+    match value.trim_start_matches('v') {
+        "1" => Some("x86-64-v1"),
+        "2" => Some("x86-64-v2"),
+        "3" => Some("x86-64-v3"),
+        "4" => Some("x86-64-v4"),
+        _ => None,
+    }
 }
 
 #[must_use]
@@ -287,20 +289,38 @@ pub fn variant_level(declaration: &VariantDeclaration) -> Option<VariantLevel> {
         property.namespace == VARIANT_ARCHITECTURE_NAMESPACE
             && property.feature == VARIANT_LEVEL_FEATURE
     })?;
-    let value = property.values.first()?;
-    let normalized = value.trim_start_matches('v').to_string();
-    let level = match normalized.as_str() {
-        "1" => "x86-64-v1",
-        "2" => "x86-64-v2",
-        "3" => "x86-64-v3",
-        "4" => "x86-64-v4",
-        _ => return None,
-    };
+    let mut levels: Vec<&'static str> = Vec::new();
+    let mut uninterpreted: Vec<String> = Vec::new();
+    for value in &property.values {
+        match interpret_level(value) {
+            Some(level) => {
+                if !levels.contains(&level) {
+                    levels.push(level);
+                }
+            }
+            None => uninterpreted.push(value.clone()),
+        }
+    }
+    levels.sort_by_key(|level| level_rank(level));
+    uninterpreted.sort();
+    uninterpreted.dedup();
     Some(VariantLevel {
         namespace: VARIANT_ARCHITECTURE_NAMESPACE,
         feature: VARIANT_LEVEL_FEATURE,
-        level,
+        levels,
+        uninterpreted,
     })
+}
+
+#[must_use]
+pub fn level_rank(level: &str) -> u32 {
+    match level {
+        "x86-64-v1" => 1,
+        "x86-64-v2" => 2,
+        "x86-64-v3" => 3,
+        "x86-64-v4" => 4,
+        _ => 0,
+    }
 }
 
 pub fn parse_node_package_json(data: &[u8]) -> Result<NodeDeclarations> {
@@ -341,13 +361,15 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PackageMember {
-    pub path: String,
-    pub data: Vec<u8>,
+pub struct PackageMember<'a> {
+    pub path: &'a str,
+    pub data: &'a [u8],
 }
 
 #[must_use]
-pub fn dist_info_prefix(members: &[PackageMember]) -> Option<String> {
+pub fn dist_info_prefix<'a>(
+    members: impl IntoIterator<Item = &'a PackageMember<'a>>,
+) -> Option<String> {
     let mut prefixes: BTreeSet<String> = BTreeSet::new();
     for member in members {
         if let Some(prefix) = member.path.strip_suffix(".dist-info/WHEEL") {
@@ -359,21 +381,20 @@ pub fn dist_info_prefix(members: &[PackageMember]) -> Option<String> {
 
 #[must_use]
 pub fn find_package_member<'a>(
-    members: &'a [PackageMember],
+    members: &'a [PackageMember<'a>],
     suffix: &str,
-) -> Option<&'a PackageMember> {
-    members.iter().find(|member| member.path.ends_with(suffix))
+) -> Option<&'a PackageMember<'a>> {
+    members
+        .iter()
+        .find(|member| member.path == suffix || member.path.ends_with(&format!("/{suffix}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn member(path: &str, data: &[u8]) -> PackageMember {
-        PackageMember {
-            path: path.to_string(),
-            data: data.to_vec(),
-        }
+    fn member<'a>(path: &'a str, data: &'a [u8]) -> PackageMember<'a> {
+        PackageMember { path, data }
     }
 
     #[test]
@@ -467,8 +488,10 @@ mod tests {
             declaration.schema_version.as_deref(),
             Some("https://variants-schema.wheelnext.dev/peps/825/v0.1.1.json")
         );
+        assert_eq!(declaration.declared_labels, ["x86_64_v3"]);
         let level = variant_level(&declaration).expect("level property");
-        assert_eq!(level.level, "x86-64-v3");
+        assert_eq!(level.levels, ["x86-64-v3"]);
+        assert_eq!(level.uninterpreted, [] as [String; 0]);
     }
 
     #[test]
@@ -479,6 +502,45 @@ mod tests {
         }"#;
         let declaration = parse_variant_json(data).expect("variant.json parses");
         assert!(!declaration.supported_schema);
+    }
+
+    #[test]
+    fn missing_variant_schema_is_not_supported() {
+        let data = br#"{
+            "default-priorities": {"namespace": ["x86_64"]},
+            "variants": {"x86_64_v3": {"x86_64": {"level": ["v3"]}}}
+        }"#;
+        let declaration = parse_variant_json(data).expect("variant.json parses");
+        assert!(!declaration.supported_schema);
+        assert_eq!(declaration.schema_version, None);
+    }
+
+    #[test]
+    fn multi_value_level_reports_every_interpretable_level() {
+        let data = br#"{
+            "$schema": "https://variants-schema.wheelnext.dev/peps/825/v0.1.1.json",
+            "variants": {
+                "x86_64_multi": {"x86_64": {"level": ["v3", "v2", "v3"]}}
+            }
+        }"#;
+        let declaration = parse_variant_json(data).expect("variant.json parses");
+        let level = variant_level(&declaration).expect("level property");
+        assert_eq!(level.levels, ["x86-64-v2", "x86-64-v3"]);
+        assert_eq!(level.uninterpreted, [] as [String; 0]);
+    }
+
+    #[test]
+    fn uninterpretable_level_values_are_reported_not_skipped() {
+        let data = br#"{
+            "$schema": "https://variants-schema.wheelnext.dev/peps/825/v0.1.1.json",
+            "variants": {
+                "x86_64_v5": {"x86_64": {"level": ["v5", "avx2"]}}
+            }
+        }"#;
+        let declaration = parse_variant_json(data).expect("variant.json parses");
+        let level = variant_level(&declaration).expect("level property");
+        assert_eq!(level.levels, [] as [&'static str; 0]);
+        assert_eq!(level.uninterpreted, ["avx2", "v5"]);
     }
 
     #[test]
@@ -514,17 +576,10 @@ mod tests {
             member("mypkg-1.2.3.dist-info/variant.json", b"{}"),
         ];
         assert_eq!(
-            dist_info_prefix(&members).as_deref(),
+            dist_info_prefix(members.iter()).as_deref(),
             Some("mypkg-1.2.3.dist-info")
         );
-        assert!(find_package_member(&members, ".dist-info/variant.json").is_some());
-        assert!(find_package_member(&members, ".dist-info/MISSING").is_none());
-    }
-
-    #[test]
-    fn level_from_components_maps_versions() {
-        assert_eq!(level_from_components(0, 0, 0), Some("x86-64-v1"));
-        assert_eq!(level_from_components(2, 0, 0), Some("x86-64-v3"));
-        assert_eq!(level_from_components(9, 0, 0), None);
+        assert!(find_package_member(&members, "mypkg-1.2.3.dist-info/variant.json").is_some());
+        assert!(find_package_member(&members, "package.json").is_none());
     }
 }

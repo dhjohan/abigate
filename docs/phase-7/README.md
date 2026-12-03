@@ -44,16 +44,22 @@ A wheel filename carrying a trailing variant label
 checked against `*.dist-info/variant.json`:
 
 - Missing metadata for a declared label → `PACKAGE_TAG_MISMATCH` (violation).
-- `$schema` is read from the URL path; draft major `0` is supported. Any other
-  major version, or an unparseable schema, produces `ANALYSIS_LIMIT`
-  (warning → strict exit `2`) rather than a guess. Unsupported metadata stops
-  variant evaluation, it never produces a verdict.
-- The metadata `variants` entry must correspond to the filename label.
+- `$schema` is read from the URL path. Draft major `0` is supported; any other
+  major, an unparseable schema, **or a missing `$schema` key** produces
+  `ANALYSIS_LIMIT` (warning → strict exit `2`) rather than a guess.
+  Unsupported metadata stops variant evaluation, it never produces a verdict.
+- The metadata `variants` keys must include the filename's variant label.
+  A mismatched label (or zero entries) → `PACKAGE_TAG_MISMATCH`.
 - The `x86_64 :: level` feature is compared in two directions:
-  - a level the requested target CPU baseline does not provide →
-    `PACKAGE_TAG_MISMATCH` with the required feature set;
-  - a declared level below the ISA actually observed in contained ELF objects
-    → `PACKAGE_TAG_MISMATCH` (the wheel under-declares its requirement).
+  - **Any-listed-value compatibility**: the requested target must provide at
+    least one of the declared levels' feature sets. A target that provides
+    none of them → `PACKAGE_TAG_MISMATCH`. This follows PEP 825's rule that
+    "at least one value for every feature MUST be compatible".
+  - **Under-declaration**: a declared level below the **highest** declared
+    level, while contained objects observe a higher ISA →
+    `PACKAGE_TAG_MISMATCH`.
+- Values that do not map to an x86-64 level (e.g. `v5`, `avx2`) are reported
+  as `ANALYSIS_LIMIT` and never silently skipped.
 - Other namespaces and features are read and ignored; ordering and selection
   are out of scope for a static gate.
 
@@ -82,15 +88,18 @@ Absent declarations are recorded as a coverage note; they are never assumed.
   - aarch64-tagged wheel containing a foreign object (violation),
   - musllinux tag with a glibc loader (violation),
   - variant wheels: consistent `x86_64_v3`, under-declared `x86_64_v2`, a label
-    with no `variant.json`, and an unsupported `$schema` major version,
+    with no `variant.json`, an unsupported `$schema` major version, a
+    mismatched `variants` key, no `$schema` at all, a multi-value level list
+    (`["v3","v2"]`), and an uninterpretable level value (`v5`),
   - Node packages: consistent glibc declarations (PASS), contradictory
     `cpu`/`libc` declarations (violations), and a musl addon that passes an
     Alpine target and fails a glibc target.
-- `tests/phase7.rs`: 12 compiled-CLI integration tests covering detection,
+- `tests/phase7.rs`: 16 compiled-CLI integration tests covering detection,
   tag ceilings, arch agreement, loader agreement, variant level-vs-target,
   variant under-declaration, missing variant metadata, unsupported schema,
-  Node declaration consistency, per-object mismatch provenance, and
-  determinism.
+  variant label mismatch, missing schema, multi-value level compatibility,
+  uninterpretable level values, Node declaration consistency, per-object
+  mismatch provenance, and determinism.
 - `src/package.rs` unit tests cover platform classification (including legacy
   manylinux aliases and multi-underscore architectures), tag and record
   parsing, variant schema gating, and Node declaration parsing.
@@ -118,6 +127,14 @@ abigate check fixtures/phase7/wheelpkg-1.2.3-1-cp311-cp311-manylinux_2_17_x86_64
   --target rhel8
 # INCOMPLETE, exit 2: variant schema major is not supported
 
+abigate check fixtures/phase7/wheelpkg_labelmismatch-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3.whl \
+  --target rhel8
+# FAIL, exit 1: variant metadata key does not match the filename variant label
+
+abigate check fixtures/phase7/wheelpkg_multilevel-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_multi.whl \
+  --target x86-64-v2
+# PASS, exit 0: at least one declared level fits the target
+
 abigate check fixtures/phase7/node_native.tar.gz --target rhel8
 # PASS, exit 0: package.json cpu/os/libc agree with the addon
 ```
@@ -127,8 +144,8 @@ abigate check fixtures/phase7/node_native.tar.gz --target rhel8
 Verified locally on 2026-12-03:
 
 - `cargo fmt -- --check` passes.
-- `cargo test` passes across the workspace: 73 library tests, 13 generic CLI,
-  15 Phase 2, 9 Phase 3, 19 Phase 4, 7 Phase 5, 16 Phase 6, 12 Phase 7, 3
+- `cargo test` passes across the workspace: 75 library tests, 13 generic CLI,
+  15 Phase 2, 9 Phase 3, 19 Phase 4, 7 Phase 5, 16 Phase 6, 16 Phase 7, 3
   property tests, plus the dependency spike.
 - Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone`;
   no new production dependencies were added for Phase 7.
