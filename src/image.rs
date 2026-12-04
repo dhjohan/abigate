@@ -336,7 +336,11 @@ fn layer_refs(layers: &[Value], reference: &str) -> (Vec<LayerRef>, Vec<String>)
 #[must_use]
 pub fn oci_blob_path(digest: &str) -> Option<String> {
     let hex = digest.strip_prefix("sha256:")?;
-    if hex.is_empty() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
         return None;
     }
     Some(format!("{OCI_BLOB_PREFIX}{hex}"))
@@ -1238,11 +1242,14 @@ mod tests {
     #[test]
     fn oci_blob_paths_require_a_sha256_digest() {
         assert_eq!(
-            oci_blob_path("sha256:abcd").as_deref(),
-            Some("blobs/sha256/abcd")
+            oci_blob_path(&format!("sha256:{}", "a".repeat(64))).as_deref(),
+            Some("blobs/sha256/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
+        assert_eq!(oci_blob_path("sha256:abcd"), None);
         assert_eq!(oci_blob_path("sha512:abcd"), None);
         assert_eq!(oci_blob_path("sha256:zzzz"), None);
+        let uppercase = format!("sha256:{}", "A".repeat(64));
+        assert_eq!(oci_blob_path(&uppercase), None);
         assert_eq!(oci_blob_path("abcd"), None);
     }
 

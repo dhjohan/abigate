@@ -77,19 +77,60 @@ pub(crate) fn sleb(value: i64) -> Vec<u8> {
     }
 }
 
+/// Build a `.eh_frame` whose FDE encodes the initial location as
+/// `DW_EH_PE_pcrel | DW_EH_PE_sdata4`, the encoding GNU linkers emit.
+#[cfg(test)]
+pub(crate) fn sample_pcrel_eh_frame(section_addr: u64, target_addr: u64, len: u64) -> Vec<u8> {
+    let cie_content = [
+        0u32.to_le_bytes().to_vec(),
+        vec![1],
+        b"zR\0".to_vec(),
+        uleb(1),
+        sleb(-8),
+        vec![16],
+        uleb(1),
+        vec![0x1b],
+    ]
+    .concat();
+    let mut out = u32::try_from(cie_content.len())
+        .expect("cie content length fits u32")
+        .to_le_bytes()
+        .to_vec();
+    out.extend_from_slice(&cie_content);
+
+    let fde_start = out.len();
+    let cie_pointer = u32::try_from(fde_start + 4).expect("cie pointer fits u32");
+    let initial_offset = fde_start + 8;
+    let initial_offset = i64::try_from(initial_offset).expect("initial location offset fits i64");
+    let relative = i64::try_from(target_addr)
+        .expect("target address fits i64")
+        .saturating_sub(i64::try_from(section_addr).expect("section address fits i64"))
+        .saturating_sub(initial_offset);
+    let relative = i32::try_from(relative).expect("pc-relative offset fits i32");
+
+    let mut fde_content = cie_pointer.to_le_bytes().to_vec();
+    fde_content.extend_from_slice(&relative.to_le_bytes());
+    fde_content.extend_from_slice(
+        &i32::try_from(len)
+            .expect("fde length fits i32")
+            .to_le_bytes(),
+    );
+    fde_content.extend_from_slice(&uleb(0));
+    out.extend_from_slice(
+        &u32::try_from(fde_content.len())
+            .expect("fde content length fits u32")
+            .to_le_bytes(),
+    );
+    out.extend_from_slice(&fde_content);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn sample_eh_frame(addr: u64, len: u64) -> Vec<u8> {
         sample_eh_frame_many(&[(addr, len)])
-    }
-
-    #[test]
-    fn recovers_fde_range() {
-        let (ranges, truncated) = fde_ranges(&sample_eh_frame(0x1000, 0x20)).unwrap();
-        assert!(!truncated);
-        assert_eq!(ranges, vec![(0x1000, 0x1020)]);
     }
 
     fn sample_eh_frame_many(ranges: &[(u64, u64)]) -> Vec<u8> {
@@ -122,6 +163,13 @@ mod tests {
     }
 
     #[test]
+    fn recovers_fde_range() {
+        let (ranges, truncated) = fde_ranges(&sample_eh_frame(0x1000, 0x20)).unwrap();
+        assert!(!truncated);
+        assert_eq!(ranges, vec![(0x1000, 0x1020)]);
+    }
+
+    #[test]
     fn fde_cap_truncates_and_reports_truncation() {
         let data = sample_eh_frame_many(&[(0x1000, 0x10), (0x2000, 0x10), (0x3000, 0x10)]);
         let (ranges, truncated) = fde_ranges_with_limit(&data, 2, None).unwrap();
@@ -132,57 +180,11 @@ mod tests {
         assert_eq!(ranges.len(), 3);
     }
 
-    fn sample_eh_frame_pcrel(section_addr: u64, target_addr: u64, len: u64) -> Vec<u8> {
-        let cie_content = [
-            0u32.to_le_bytes().to_vec(),
-            vec![1],
-            b"zR\0".to_vec(),
-            uleb(1),
-            sleb(-8),
-            vec![16],
-            uleb(1),
-            vec![0x1b],
-        ]
-        .concat();
-        let mut out = u32::try_from(cie_content.len())
-            .expect("cie content length fits u32")
-            .to_le_bytes()
-            .to_vec();
-        out.extend_from_slice(&cie_content);
-
-        let fde_start = out.len();
-        let cie_pointer = u32::try_from(fde_start + 4).expect("cie pointer fits u32");
-        let initial_offset = fde_start + 8;
-        let initial_offset =
-            i64::try_from(initial_offset).expect("initial location offset fits i64");
-        let relative = i64::try_from(target_addr)
-            .expect("target address fits i64")
-            .saturating_sub(i64::try_from(section_addr).expect("section address fits i64"))
-            .saturating_sub(initial_offset);
-        let relative = i32::try_from(relative).expect("pc-relative offset fits i32");
-
-        let mut fde_content = cie_pointer.to_le_bytes().to_vec();
-        fde_content.extend_from_slice(&relative.to_le_bytes());
-        fde_content.extend_from_slice(
-            &i32::try_from(len)
-                .expect("fde length fits i32")
-                .to_le_bytes(),
-        );
-        fde_content.extend_from_slice(&uleb(0));
-        out.extend_from_slice(
-            &u32::try_from(fde_content.len())
-                .expect("fde content length fits u32")
-                .to_le_bytes(),
-        );
-        out.extend_from_slice(&fde_content);
-        out
-    }
-
     #[test]
     fn pc_relative_fde_recovers_link_time_address() {
         let section_addr = 0x20_0000u64;
         let target_addr = 0x40_1000u64;
-        let data = sample_eh_frame_pcrel(section_addr, target_addr, 0x20);
+        let data = sample_pcrel_eh_frame(section_addr, target_addr, 0x20);
         let (ranges, truncated) = fde_ranges_with_base(&data, section_addr).unwrap();
         assert!(!truncated);
         assert_eq!(ranges, vec![(target_addr, target_addr + 0x20)]);
@@ -190,7 +192,7 @@ mod tests {
 
     #[test]
     fn pc_relative_fde_without_base_is_a_controlled_error() {
-        let data = sample_eh_frame_pcrel(0x20_0000, 0x40_1000, 0x20);
+        let data = sample_pcrel_eh_frame(0x20_0000, 0x40_1000, 0x20);
         let err = fde_ranges(&data).unwrap_err();
         assert!(err.to_string().contains("malformed ELF"), "{err}");
         assert_eq!(err.exit_code(), 2);
@@ -200,7 +202,7 @@ mod tests {
     fn pc_relative_fde_ignores_a_wrong_section_base() {
         let section_addr = 0x20_0000u64;
         let target_addr = 0x40_1000u64;
-        let data = sample_eh_frame_pcrel(section_addr, target_addr, 0x20);
+        let data = sample_pcrel_eh_frame(section_addr, target_addr, 0x20);
         let (ranges, truncated) = fde_ranges_with_base(&data, section_addr + 0x1000).unwrap();
         assert!(!truncated);
         assert_eq!(ranges, vec![(target_addr + 0x1000, target_addr + 0x1020)]);

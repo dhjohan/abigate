@@ -67,7 +67,8 @@ Rules that matter for correctness:
   `layer.tar`, while the containerd image store writes the content-store
   blobs, which are normally gzip-compressed.
 - Blob content integrity is **not** verified (no digest recomputation); blobs
-  are matched by the digest string recorded in the index/manifest.
+  are matched by the digest string recorded in the index/manifest. The digest
+  itself must be exactly `sha256:` plus 64 lowercase hexadecimal characters.
 
 Multi-image and multi-platform behavior is an explicit choice, not a silent
 "first wins":

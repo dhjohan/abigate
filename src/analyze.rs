@@ -224,11 +224,12 @@ fn filename_variant_label(path: &Path) -> Option<String> {
 fn wheel_declarations(
     path: &Path,
     members: &[PackageMember<'_>],
+    dist_info: Option<&str>,
     unresolved: &mut Vec<String>,
 ) -> Result<WheelDeclarations> {
     let mut declarations = WheelDeclarations::default();
     let mut notes = Vec::new();
-    let dist_info = package::dist_info_prefix(members);
+    let dist_info = dist_info.map(str::to_string);
     if let Some(prefix) = &dist_info {
         match metadata_read(members, &format!("{prefix}/WHEEL")) {
             MetadataRead::Found(data) => {
@@ -325,7 +326,7 @@ fn node_metadata_path(members: &[PackageMember<'_>]) -> Option<String> {
 fn detect_kind(format: InputFormat, members: &[PackageMember<'_>]) -> Option<PackageKind> {
     match format {
         InputFormat::Zip => {
-            if package::dist_info_prefix(members).is_some() {
+            if package::dist_info_prefixes(members).len() == 1 {
                 Some(PackageKind::Wheel)
             } else {
                 None
@@ -564,9 +565,21 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
     let mut artifact_format = format.as_str();
     let mut wheel = None;
     let mut node = None;
+    let dist_info_prefixes = package::dist_info_prefixes(&package_members);
+    if dist_info_prefixes.len() > 1 {
+        unresolved.push(format!(
+            "zip carries multiple dist-info directories ({}); wheel metadata was not evaluated",
+            dist_info_prefixes.join(", ")
+        ));
+    }
     match detect_kind(format, &package_members) {
-        Some(PackageKind::Wheel) => {
-            let declarations = wheel_declarations(path, &package_members, &mut unresolved)?;
+        Some(PackageKind::Wheel) if dist_info_prefixes.len() == 1 => {
+            let declarations = wheel_declarations(
+                path,
+                &package_members,
+                dist_info_prefixes.first().map(String::as_str),
+                &mut unresolved,
+            )?;
             notes.extend(declarations.notes.clone());
             notes.push(
                 "input recognized as a wheel by its .dist-info layout; platform tag and variant metadata were read"
@@ -574,6 +587,12 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
             );
             artifact_format = PackageKind::Wheel.format();
             wheel = Some(declarations);
+        }
+        Some(PackageKind::Wheel) => {
+            notes.push(
+                "input has ambiguous wheel dist-info directories; wheel metadata was not evaluated"
+                    .to_string(),
+            );
         }
         Some(PackageKind::NodePackage) => {
             let metadata_path =
