@@ -10,6 +10,7 @@ use crate::cpu;
 use crate::ehframe;
 use crate::error::elf_input_error as input_error;
 use crate::error::Result;
+use crate::input::{MAX_CALL_EDGES, MAX_FUNCTIONS};
 
 /// One decoded instruction kept as evidence (capped at `MAX_EVIDENCE_SAMPLES`,
 /// in decode order, so output is deterministic).
@@ -51,6 +52,26 @@ pub struct StartupRange {
     pub reason: String,
 }
 
+/// Where the recovered function ranges came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FunctionRecovery {
+    /// No `.eh_frame` section and no usable symbol-table range.
+    #[default]
+    None,
+    /// Function ranges came from `.eh_frame` FDEs.
+    EhFrame,
+    /// Function ranges came from the symbol table; the artifact has no
+    /// `.eh_frame` section.
+    Symtab,
+    /// `.eh_frame` was present but yielded no usable executable range, so
+    /// function ranges came from the symbol table and unwind-based function
+    /// boundaries are unknown.
+    SymtabFallback,
+    /// `.eh_frame` was present but yielded no usable executable range and no
+    /// symbol table was available.
+    EhFrameUnusable,
+}
+
 /// The sweep decodes raw bytes, so it may include non-code data (jump tables,
 /// constant pools); evaluators must word findings accordingly.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,6 +100,13 @@ pub struct InstructionScan {
     pub call_edges: Vec<(u64, u64)>,
     pub unresolved_indirect_edges: u32,
     pub dispatch: Vec<DispatchIdiom>,
+    /// Function recovery stopped early because a limit was reached.
+    pub functions_capped: bool,
+    /// Direct call-edge collection stopped early because `MAX_CALL_EDGES`
+    /// was reached.
+    pub call_edges_capped: bool,
+    /// Which source the recovered function ranges came from.
+    pub function_recovery: FunctionRecovery,
 }
 
 struct ScanUnit<'a> {
@@ -96,6 +124,7 @@ struct ScanLimits {
     bytes: u64,
     instructions: u64,
     samples: usize,
+    call_edges: u64,
 }
 
 fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionScan) -> Result<()> {
@@ -129,9 +158,11 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
         }
         match instruction.flow_control() {
             FlowControl::Call => {
-                if (scan.call_edges.len() as u64) < crate::input::MAX_CALL_EDGES {
+                if (scan.call_edges.len() as u64) < limits.call_edges {
                     scan.call_edges
                         .push((instruction.ip(), instruction.near_branch_target()));
+                } else {
+                    scan.call_edges_capped = true;
                 }
             }
             FlowControl::IndirectCall => {
@@ -142,6 +173,7 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
         let mut mapped = BTreeSet::new();
         let mut unmapped = Vec::new();
         cpu::map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
+        cpu::map_mnemonic_features(instruction.mnemonic(), &mut mapped);
         for feature in &mapped {
             scan.observed_features.insert(feature.clone());
             if unit.startup {
@@ -274,6 +306,115 @@ fn add_startup_point(
     }
 }
 
+struct FunctionRecoveryInput<'ranges, 'data> {
+    eh_frame_ranges: &'ranges [(u64, u64)],
+    symtab_ranges: &'ranges [(u64, u64)],
+    func_symbols: &'ranges BTreeMap<u64, String>,
+    exec_sections: &'ranges [ExecSection<'data>],
+    eh_frame_present: bool,
+    use_symtab: bool,
+    max_functions: u64,
+}
+
+fn build_function_ranges(
+    raw_ranges: &[(u64, u64)],
+    exec_sections: &[ExecSection<'_>],
+    func_symbols: &BTreeMap<u64, String>,
+    max_functions: u64,
+    duplicate_functions: &mut u32,
+) -> (Vec<FunctionRange>, bool) {
+    let mut functions: Vec<FunctionRange> = Vec::new();
+    let mut capped = false;
+    for &(start_raw, end_raw) in raw_ranges {
+        let Some((section_index, section)) = exec_sections
+            .iter()
+            .enumerate()
+            .find(|(_, section)| start_raw >= section.addr && start_raw < section.end)
+        else {
+            continue;
+        };
+        let start = start_raw.max(section.addr);
+        let end = end_raw.min(section.end);
+        if end <= start {
+            continue;
+        }
+        if functions.len() as u64 >= max_functions {
+            capped = true;
+            break;
+        }
+        functions.push(FunctionRange {
+            start,
+            end,
+            section_index,
+            name: func_symbols
+                .get(&start)
+                .cloned()
+                .or_else(|| Some(format!("fcn_{start:#x}"))),
+            startup: false,
+            startup_reason: None,
+            features: BTreeSet::new(),
+        });
+    }
+    functions.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+    let mut deduped: Vec<FunctionRange> = Vec::with_capacity(functions.len());
+    for function in functions {
+        if let Some(last) = deduped.last() {
+            if function.start < last.end {
+                *duplicate_functions += 1;
+                continue;
+            }
+        }
+        deduped.push(function);
+    }
+    (deduped, capped)
+}
+
+fn recover_function_ranges(
+    input: &FunctionRecoveryInput<'_, '_>,
+    duplicate_functions: &mut u32,
+) -> (Vec<FunctionRange>, FunctionRecovery, bool) {
+    let (functions, mut capped) = build_function_ranges(
+        input.eh_frame_ranges,
+        input.exec_sections,
+        input.func_symbols,
+        input.max_functions,
+        duplicate_functions,
+    );
+    if !functions.is_empty() {
+        return (functions, FunctionRecovery::EhFrame, capped);
+    }
+    if input.use_symtab {
+        let symtab_ranges: Vec<(u64, u64)> = input
+            .symtab_ranges
+            .iter()
+            .copied()
+            .filter(|(start, end)| end > start)
+            .collect();
+        let (functions, symtab_capped) = build_function_ranges(
+            &symtab_ranges,
+            input.exec_sections,
+            input.func_symbols,
+            input.max_functions,
+            duplicate_functions,
+        );
+        capped |= symtab_capped;
+        if !functions.is_empty() {
+            let recovery = if input.eh_frame_present {
+                FunctionRecovery::SymtabFallback
+            } else {
+                FunctionRecovery::Symtab
+            };
+            return (functions, recovery, capped);
+        }
+    }
+    let recovery = if input.eh_frame_present {
+        FunctionRecovery::EhFrameUnusable
+    } else {
+        FunctionRecovery::None
+    };
+    (Vec::new(), recovery, capped)
+}
+
 pub(crate) fn scan_executable_regions<'data>(
     file: &ElfFile64<'data, Endianness>,
     byte_limit: u64,
@@ -285,7 +426,7 @@ pub(crate) fn scan_executable_regions<'data>(
     let mut init_array_partial = false;
 
     let mut exec_sections: Vec<ExecSection<'data>> = Vec::new();
-    let mut eh_frame_data: Option<&'data [u8]> = None;
+    let mut eh_frame: Option<(&'data [u8], u64)> = None;
     let mut init_array: Vec<u64> = Vec::new();
     let mut init_section: Option<(u64, u64)> = None;
     for section in file.sections() {
@@ -303,13 +444,17 @@ pub(crate) fn scan_executable_regions<'data>(
         }
         if sh_type == elf::SHT_INIT_ARRAY {
             init_array_partial = data.len() % 8 != 0;
-            for chunk in data.chunks_exact(8) {
+            for offset in (0..data.len()).step_by(8) {
+                let end = offset.saturating_add(8);
+                let Some(chunk) = data.get(offset..end) else {
+                    continue;
+                };
                 let bytes: [u8; 8] = chunk.try_into().map_err(|e| input_error("init_array", e))?;
                 init_array.push(u64::from_le_bytes(bytes));
             }
         }
         if name == ".eh_frame" {
-            eh_frame_data = Some(data);
+            eh_frame = Some((data, section.address()));
         }
         if name == ".init" && sh_flags.contains(elf::SHF_EXECINSTR) {
             let start = section.address();
@@ -409,61 +554,36 @@ pub(crate) fn scan_executable_regions<'data>(
     let entry_raw = file.elf_header().e_entry.get(endian);
     let entry_point = (entry_raw != 0).then_some(entry_raw);
 
-    let mut raw_ranges: Vec<(u64, u64)> = Vec::new();
-    if let Some(data) = &eh_frame_data {
-        match ehframe::fde_ranges(data) {
+    let mut eh_frame_ranges: Vec<(u64, u64)> = Vec::new();
+    let mut eh_frame_present = false;
+    if let Some((data, section_addr)) = eh_frame {
+        eh_frame_present = true;
+        match ehframe::fde_ranges_with_base(data, section_addr) {
             Ok((ranges, truncated)) => {
                 scan.eh_frame_truncated = truncated;
-                raw_ranges.extend(ranges);
+                scan.functions_capped = truncated;
+                eh_frame_ranges = ranges;
             }
             Err(error) => {
                 scan.eh_frame_error = Some(error.to_string());
             }
         }
     }
-    if raw_ranges.is_empty() && scan.has_symtab {
-        raw_ranges.extend(func_symbol_ranges.iter().copied().filter(|(s, e)| e > s));
-    }
 
-    let mut functions: Vec<FunctionRange> = Vec::new();
-    for (start_raw, end_raw) in raw_ranges {
-        let Some((section_index, section)) = exec_sections
-            .iter()
-            .enumerate()
-            .find(|(_, section)| start_raw >= section.addr && start_raw < section.end)
-        else {
-            continue;
-        };
-        let start = start_raw.max(section.addr);
-        let end = end_raw.min(section.end);
-        if end <= start {
-            continue;
-        }
-        functions.push(FunctionRange {
-            start,
-            end,
-            section_index,
-            name: func_symbols
-                .get(&start)
-                .cloned()
-                .or_else(|| Some(format!("fcn_{start:#x}"))),
-            startup: false,
-            startup_reason: None,
-            features: BTreeSet::new(),
-        });
-    }
-    functions.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
-    let mut deduped: Vec<FunctionRange> = Vec::with_capacity(functions.len());
-    for function in functions {
-        if let Some(last) = deduped.last() {
-            if function.start < last.end {
-                scan.duplicate_functions += 1;
-                continue;
-            }
-        }
-        deduped.push(function);
-    }
-    let mut functions = deduped;
+    let recovery_input = FunctionRecoveryInput {
+        eh_frame_ranges: &eh_frame_ranges,
+        symtab_ranges: &func_symbol_ranges,
+        func_symbols: &func_symbols,
+        exec_sections: &exec_sections,
+        eh_frame_present,
+        use_symtab: scan.has_symtab,
+        max_functions: MAX_FUNCTIONS,
+    };
+    let (functions, recovery, capped) =
+        recover_function_ranges(&recovery_input, &mut scan.duplicate_functions);
+    scan.function_recovery = recovery;
+    scan.functions_capped |= capped;
+    let mut functions = functions;
 
     let mut startup_ranges: Vec<StartupRange> = Vec::new();
     if let Some(entry) = entry_point {
@@ -521,40 +641,72 @@ pub(crate) fn scan_executable_regions<'data>(
     scan.functions = functions;
 
     let mut units: Vec<ScanUnit> = Vec::new();
-    for (index, function) in scan.functions.iter().enumerate() {
-        let section = exec_sections.get(function.section_index).ok_or_else(|| {
-            input_error(
-                "executable section index",
-                format!("missing section {}", function.section_index),
-            )
-        })?;
-        let (base_file_offset, data) =
-            checked_section_slice(section, function.start, function.end)?;
-        units.push(ScanUnit {
-            data,
-            base_ip: function.start,
-            base_file_offset,
-            section: section.name.clone(),
-            function: function.name.clone(),
-            function_index: Some(index),
-            startup: function.startup,
-            startup_reason: function.startup_reason.clone(),
-        });
-    }
-    for (section_index, section) in exec_sections.iter().enumerate() {
-        let section_end = section.end;
-        let mut cursor = section.addr;
-        for function in scan
-            .functions
-            .iter()
-            .filter(|function| function.section_index == section_index)
-        {
-            if function.start > cursor {
+    let mut units_capped = false;
+    'units: {
+        for (index, function) in scan.functions.iter().enumerate() {
+            if units.len() as u64 >= MAX_FUNCTIONS {
+                units_capped = true;
+                break 'units;
+            }
+            let section = exec_sections.get(function.section_index).ok_or_else(|| {
+                input_error(
+                    "executable section index",
+                    format!("missing section {}", function.section_index),
+                )
+            })?;
+            let (base_file_offset, data) =
+                checked_section_slice(section, function.start, function.end)?;
+            units.push(ScanUnit {
+                data,
+                base_ip: function.start,
+                base_file_offset,
+                section: section.name.clone(),
+                function: function.name.clone(),
+                function_index: Some(index),
+                startup: function.startup,
+                startup_reason: function.startup_reason.clone(),
+            });
+        }
+        for (section_index, section) in exec_sections.iter().enumerate() {
+            let section_end = section.end;
+            let mut cursor = section.addr;
+            for function in scan
+                .functions
+                .iter()
+                .filter(|function| function.section_index == section_index)
+            {
+                if function.start > cursor {
+                    if units.len() as u64 >= MAX_FUNCTIONS {
+                        units_capped = true;
+                        break 'units;
+                    }
+                    let startup = startup_ranges
+                        .iter()
+                        .any(|range| range.start < function.start && cursor < range.end);
+                    let (base_file_offset, data) =
+                        checked_section_slice(section, cursor, function.start)?;
+                    units.push(ScanUnit {
+                        data,
+                        base_ip: cursor,
+                        base_file_offset,
+                        section: section.name.clone(),
+                        function: None,
+                        function_index: None,
+                        startup,
+                        startup_reason: None,
+                    });
+                }
+                cursor = cursor.max(function.end);
+            }
+            if cursor < section_end {
+                if units.len() as u64 >= MAX_FUNCTIONS {
+                    units_capped = true;
+                    break 'units;
+                }
                 let startup = startup_ranges
                     .iter()
-                    .any(|range| range.start < function.start && cursor < range.end);
-                let (base_file_offset, data) =
-                    checked_section_slice(section, cursor, function.start)?;
+                    .any(|range| range.start < section_end && cursor < range.end);
+                let (base_file_offset, data) = checked_section_slice(section, cursor, section_end)?;
                 units.push(ScanUnit {
                     data,
                     base_ip: cursor,
@@ -565,26 +717,25 @@ pub(crate) fn scan_executable_regions<'data>(
                     startup,
                     startup_reason: None,
                 });
+            }
+        }
+    }
+    scan.functions_capped |= units_capped;
+
+    for (section_index, section) in exec_sections.iter().enumerate() {
+        let mut cursor = section.addr;
+        for function in scan
+            .functions
+            .iter()
+            .filter(|function| function.section_index == section_index)
+        {
+            if function.start > cursor {
                 scan.uncovered_executable_bytes += function.start - cursor;
             }
             cursor = cursor.max(function.end);
         }
-        if cursor < section_end {
-            let startup = startup_ranges
-                .iter()
-                .any(|range| range.start < section_end && cursor < range.end);
-            let (base_file_offset, data) = checked_section_slice(section, cursor, section_end)?;
-            units.push(ScanUnit {
-                data,
-                base_ip: cursor,
-                base_file_offset,
-                section: section.name.clone(),
-                function: None,
-                function_index: None,
-                startup,
-                startup_reason: None,
-            });
-            scan.uncovered_executable_bytes += section_end - cursor;
+        if cursor < section.end {
+            scan.uncovered_executable_bytes += section.end - cursor;
         }
     }
 
@@ -592,6 +743,7 @@ pub(crate) fn scan_executable_regions<'data>(
         bytes: byte_limit,
         instructions: instruction_limit,
         samples: sample_limit,
+        call_edges: MAX_CALL_EDGES,
     };
     for unit in &units {
         scan_slice(unit, &limits, &mut scan)?;
@@ -682,6 +834,7 @@ mod tests {
             bytes: u64::MAX,
             instructions: u64::MAX,
             samples: 8,
+            call_edges: MAX_CALL_EDGES,
         };
         scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
@@ -734,6 +887,7 @@ mod tests {
             bytes: u64::MAX,
             instructions: 4,
             samples: 8,
+            call_edges: MAX_CALL_EDGES,
         };
         scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         assert!(scan.truncated);
@@ -760,6 +914,7 @@ mod tests {
             bytes: u64::MAX,
             instructions: u64::MAX,
             samples: 8,
+            call_edges: MAX_CALL_EDGES,
         };
         scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
         assert_eq!(scan.samples.len(), 1);
@@ -768,5 +923,213 @@ mod tests {
         assert_eq!(scan.samples[0].function.as_deref(), Some("main"));
         assert!(scan.samples[0].startup);
         assert!(scan.startup_features.contains("avx2"));
+    }
+
+    fn exec_section<'a>(name: &str, addr: u64, data: &'a [u8]) -> ExecSection<'a> {
+        ExecSection {
+            name: name.to_string(),
+            addr,
+            end: addr + data.len() as u64,
+            data,
+            file_offset: 0,
+        }
+    }
+
+    fn recovery_input<'a>(
+        exec_sections: &'a [ExecSection<'a>],
+        eh_frame_ranges: &'a [(u64, u64)],
+        symtab_ranges: &'a [(u64, u64)],
+        func_symbols: &'a BTreeMap<u64, String>,
+        eh_frame_present: bool,
+        use_symtab: bool,
+    ) -> FunctionRecoveryInput<'a, 'a> {
+        FunctionRecoveryInput {
+            eh_frame_ranges,
+            symtab_ranges,
+            func_symbols,
+            exec_sections,
+            eh_frame_present,
+            use_symtab,
+            max_functions: MAX_FUNCTIONS,
+        }
+    }
+
+    #[test]
+    fn eh_frame_ranges_are_preferred_over_the_symbol_table() {
+        let text = [0x90u8; 0x40];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::from([(0x1000u64, "main".to_string())]);
+        let eh_frame_ranges = vec![(0x1010u64, 0x1020u64)];
+        let symtab_ranges = vec![(0x1000u64, 0x1040u64)];
+        let input = recovery_input(
+            &sections,
+            &eh_frame_ranges,
+            &symtab_ranges,
+            &symbols,
+            true,
+            true,
+        );
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::EhFrame);
+        assert!(!capped);
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].start, 0x1010);
+        assert_eq!(functions[0].end, 0x1020);
+    }
+
+    #[test]
+    fn unusable_eh_frame_falls_back_to_the_symbol_table() {
+        let text = [0x90u8; 0x40];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::from([(0x1000u64, "main".to_string())]);
+        let eh_frame_ranges = vec![(0x9000u64, 0x9020u64)];
+        let symtab_ranges = vec![(0x1000u64, 0x1040u64)];
+        let input = recovery_input(
+            &sections,
+            &eh_frame_ranges,
+            &symtab_ranges,
+            &symbols,
+            true,
+            true,
+        );
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::SymtabFallback);
+        assert!(!capped);
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].start, 0x1000);
+        assert_eq!(functions[0].end, 0x1040);
+        assert_eq!(functions[0].name.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn missing_eh_frame_uses_the_symbol_table_without_a_fallback() {
+        let text = [0x90u8; 0x40];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::from([(0x1000u64, "main".to_string())]);
+        let symtab_ranges = vec![(0x1000u64, 0x1040u64)];
+        let input = recovery_input(&sections, &[], &symtab_ranges, &symbols, false, true);
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::Symtab);
+        assert!(!capped);
+        assert_eq!(functions.len(), 1);
+    }
+
+    #[test]
+    fn unusable_eh_frame_without_a_symbol_table_recovers_nothing() {
+        let text = [0x90u8; 0x40];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::new();
+        let eh_frame_ranges = vec![(0x9000u64, 0x9020u64)];
+        let input = recovery_input(&sections, &eh_frame_ranges, &[], &symbols, true, false);
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::EhFrameUnusable);
+        assert!(!capped);
+        assert_eq!(functions.len(), 0);
+    }
+
+    #[test]
+    fn missing_eh_frame_without_a_symbol_table_recovers_nothing() {
+        let text = [0x90u8; 0x40];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::new();
+        let input = recovery_input(&sections, &[], &[], &symbols, false, false);
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::None);
+        assert!(!capped);
+        assert_eq!(functions.len(), 0);
+    }
+
+    #[test]
+    fn function_recovery_reports_the_function_cap() {
+        let text = [0x90u8; 0x100];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::new();
+        let eh_frame_ranges = vec![(0x1000u64, 0x1010), (0x1010, 0x1020), (0x1020, 0x1030)];
+        let mut input = recovery_input(&sections, &eh_frame_ranges, &[], &symbols, true, false);
+        input.max_functions = 2;
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::EhFrame);
+        assert!(capped);
+        assert_eq!(functions.len(), 2);
+    }
+
+    #[test]
+    fn function_recovery_applies_the_cap_to_symbol_table_ranges() {
+        let text = [0x90u8; 0x100];
+        let sections = vec![exec_section(".text", 0x1000, &text)];
+        let symbols = BTreeMap::new();
+        let symtab_ranges = vec![(0x1000u64, 0x1010), (0x1010, 0x1020), (0x1020, 0x1030)];
+        let mut input = recovery_input(&sections, &[], &symtab_ranges, &symbols, false, true);
+        input.max_functions = 2;
+        let mut duplicates = 0;
+        let (functions, recovery, capped) = recover_function_ranges(&input, &mut duplicates);
+        assert_eq!(recovery, FunctionRecovery::Symtab);
+        assert!(capped);
+        assert_eq!(functions.len(), 2);
+    }
+
+    #[test]
+    fn scan_reports_the_call_edge_cap() {
+        let mut scan = InstructionScan::default();
+        let data = [0xE8, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00];
+        let unit = ScanUnit {
+            data: &data,
+            base_ip: 0x1000,
+            base_file_offset: 0,
+            section: ".text".to_string(),
+            function: None,
+            function_index: None,
+            startup: false,
+            startup_reason: None,
+        };
+        let limits = ScanLimits {
+            bytes: u64::MAX,
+            instructions: u64::MAX,
+            samples: 8,
+            call_edges: 1,
+        };
+        scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
+        assert_eq!(scan.call_edges.len(), 1);
+        assert!(scan.call_edges_capped);
+    }
+
+    #[test]
+    fn scan_does_not_report_a_call_edge_cap_below_the_limit() {
+        let mut scan = InstructionScan::default();
+        let data = [0xE8, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00];
+        let unit = ScanUnit {
+            data: &data,
+            base_ip: 0x1000,
+            base_file_offset: 0,
+            section: ".text".to_string(),
+            function: None,
+            function_index: None,
+            startup: false,
+            startup_reason: None,
+        };
+        let limits = ScanLimits {
+            bytes: u64::MAX,
+            instructions: u64::MAX,
+            samples: 8,
+            call_edges: MAX_CALL_EDGES,
+        };
+        scan_slice(&unit, &limits, &mut scan).expect("scan in-memory buffer");
+        assert_eq!(scan.call_edges.len(), 2);
+        assert!(!scan.call_edges_capped);
+    }
+
+    #[test]
+    fn scan_detects_lahf_lm_and_osxsave() {
+        // lahf; sahf; xgetbv
+        let scan = scan_bytes(&[0x9F, 0x9E, 0x0F, 0x01, 0xD0]);
+        assert!(scan.observed_features.contains("lahf_lm"));
+        assert!(scan.observed_features.contains("osxsave"));
+        assert_eq!(scan.observed_level.as_deref(), Some("x86-64-v3"));
     }
 }

@@ -6,9 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -19,11 +23,42 @@ jobs:
       - name: Install pinned cargo-machete
         run: cargo install cargo-machete --version 0.10.1 --locked
 
-      - name: Run static checks and runtime integration tests
+      - name: Run static checks, runtime integration tests, and reproducibility gate
         run: python3 scripts/check.py
 
       - name: Install pinned cargo-deny
         run: cargo install cargo-deny --version 0.22.2 --locked
 
       - name: Run supply-chain checks
-        run: cargo deny check bans licenses sources
+        run: cargo deny check advisories bans licenses sources
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the locked-graph MSRV toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.88.0
+
+      - name: Type-check workspace on MSRV
+        run: cargo check --workspace --all-targets --all-features --locked
+
+      - name: Test workspace on MSRV
+        run: cargo test --workspace --all-targets --locked
+
+  release-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Smoke check the release binary
+        run: ./target/release/abigate --version

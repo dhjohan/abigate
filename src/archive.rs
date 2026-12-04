@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Read;
 
 use flate2::read::{DeflateDecoder, MultiGzDecoder};
@@ -277,10 +278,13 @@ fn parse_tar_number(field: Option<&[u8]>) -> Result<u64> {
     };
     if let Some(first) = field.first() {
         if *first & 0x80 != 0 {
-            let mut value: u64 = 0;
+            if *first & 0x40 != 0 {
+                return Err(input_error("tar size field", "base-256 value is negative"));
+            }
+            let mut value: u64 = u64::from(*first & 0x7f);
             for byte in field.iter().skip(1) {
                 value = value
-                    .checked_shl(8)
+                    .checked_mul(256)
                     .and_then(|shifted| shifted.checked_add(u64::from(*byte)))
                     .ok_or_else(|| input_error("tar size field", "value is too large"))?;
             }
@@ -295,15 +299,15 @@ fn parse_tar_number(field: Option<&[u8]>) -> Result<u64> {
     u64::from_str_radix(digits, 8).map_err(|error| input_error("tar size field", error))
 }
 
-fn c_string(field: Option<&[u8]>) -> String {
+fn c_string_bytes(field: Option<&[u8]>) -> Vec<u8> {
     let Some(field) = field else {
-        return String::new();
+        return Vec::new();
     };
     let end = field
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(field.len());
-    String::from_utf8_lossy(field.get(..end).unwrap_or(&[])).into_owned()
+    field.get(..end).unwrap_or(&[]).to_vec()
 }
 
 fn checksum_matches(header: &[u8]) -> bool {
@@ -423,14 +427,29 @@ pub(crate) fn normalize_member_path(raw: &str) -> Option<String> {
 fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
     let mut contents = ArchiveContents::default();
     let mut offset = 0usize;
-    let mut pending_name: Option<String> = None;
+    let mut pending_name: Option<Vec<u8>> = None;
     let mut pending_size: Option<u64> = None;
     let mut global_overrides = PaxOverrides::default();
     let mut total: u64 = 0;
+    let mut records_seen: usize = 0;
+    let mut terminated = false;
+    let mut stopped_early = false;
+    let mut seen_paths: HashSet<String> = HashSet::new();
     while let Some(header) = data.get(offset..offset + TAR_BLOCK) {
         if header.iter().all(|byte| *byte == 0) {
+            terminated = true;
             break;
         }
+        if records_seen >= budget.entries {
+            contents.incomplete = true;
+            contents.notes.push(format!(
+                "archive entry cap ({}) reached; remaining members were not enumerated",
+                budget.entries
+            ));
+            stopped_early = true;
+            break;
+        }
+        records_seen += 1;
         if !checksum_matches(header) {
             return Err(input_error(
                 "tar header",
@@ -441,13 +460,17 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
         let Some(&typeflag) = header.get(156) else {
             return Err(input_error("tar header", "type flag is missing"));
         };
-        let name = c_string(header.get(0..100));
-        let prefix = c_string(header.get(345..500));
-        let raw_name = if prefix.is_empty() {
-            name
+        let name_bytes = c_string_bytes(header.get(0..100));
+        let prefix_bytes = c_string_bytes(header.get(345..500));
+        let raw_name_bytes = if prefix_bytes.is_empty() {
+            name_bytes
         } else {
-            format!("{prefix}/{name}")
+            let mut joined = prefix_bytes;
+            joined.push(b'/');
+            joined.extend(name_bytes);
+            joined
         };
+        let raw_name = String::from_utf8_lossy(&raw_name_bytes).into_owned();
         let data_start = offset + TAR_BLOCK;
         let overridden_size = pending_size.or(global_overrides.size).unwrap_or(size);
         let bounds_size = match typeflag {
@@ -472,7 +495,7 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
 
         match typeflag {
             b'L' => {
-                pending_name = Some(c_string(Some(member_data)));
+                pending_name = Some(c_string_bytes(Some(member_data)));
             }
             b'K' => {
                 contents.incomplete = true;
@@ -483,7 +506,7 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
             b'x' => {
                 let overrides = parse_pax_records(member_data)?;
                 if overrides.path.is_some() {
-                    pending_name = overrides.path;
+                    pending_name = overrides.path.map(String::into_bytes);
                 }
                 pending_size = overrides.size;
             }
@@ -491,10 +514,10 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                 global_overrides = parse_pax_records(member_data)?;
             }
             _ => {
-                let effective = pending_name
+                let effective_bytes = pending_name
                     .take()
-                    .or_else(|| global_overrides.path.clone())
-                    .unwrap_or(raw_name);
+                    .or_else(|| global_overrides.path.clone().map(String::into_bytes))
+                    .unwrap_or_else(|| raw_name_bytes.clone());
                 let effective_size = pending_size
                     .take()
                     .or(global_overrides.size)
@@ -522,11 +545,24 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                 if kind == MemberKind::Skipped && typeflag != b'5' {
                     contents.incomplete = true;
                 }
+                let Ok(effective) = std::str::from_utf8(&effective_bytes) else {
+                    contents.incomplete = true;
+                    contents.members.push(ArchiveMember {
+                        path: String::from_utf8_lossy(&effective_bytes).into_owned(),
+                        kind: MemberKind::Skipped,
+                        data: Vec::new(),
+                        skip_reason: Some("member name is not valid UTF-8".to_string()),
+                    });
+                    offset = next_offset;
+                    continue;
+                };
+                let effective = effective.to_string();
                 if kind == MemberKind::Regular {
                     if let Some(reason) =
                         budget_exceeded(&mut contents, &effective, effective_size, total, budget)
                     {
                         if reason.is_terminal {
+                            stopped_early = true;
                             break;
                         }
                         offset = next_offset;
@@ -546,25 +582,18 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                         offset = next_offset;
                         continue;
                     };
+                    if !seen_paths.insert(path.clone()) {
+                        contents.incomplete = true;
+                        contents.notes.push(format!(
+                            "duplicate member path {path}; every occurrence was analyzed"
+                        ));
+                    }
                     contents.members.push(ArchiveMember {
                         path,
                         kind: MemberKind::Regular,
                         data: member_data.to_vec(),
                         skip_reason: None,
                     });
-                    if contents.members.len() >= budget.entries {
-                        let has_more = data
-                            .get(next_offset..)
-                            .is_some_and(|rest| !rest.is_empty() && !rest.iter().all(|b| *b == 0));
-                        if has_more {
-                            contents.incomplete = true;
-                            contents.notes.push(format!(
-                                "archive entry cap ({}) reached; remaining members were not enumerated",
-                                budget.entries
-                            ));
-                            break;
-                        }
-                    }
                 } else if let Some(path) = normalize_member_path(&effective) {
                     contents.members.push(ArchiveMember {
                         path,
@@ -577,11 +606,30 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
         }
         offset = next_offset;
     }
-    let trailing = data.len().saturating_sub(offset);
-    if trailing > 0 && trailing < TAR_BLOCK {
+    if terminated {
+        let remaining = data.get(offset..).unwrap_or(&[]);
+        if remaining.len() < TAR_BLOCK * 2 {
+            return Err(input_error(
+                "tar footer",
+                format!(
+                    "the end-of-archive marker is truncated ({} trailing byte(s) where two zero blocks are required)",
+                    remaining.len()
+                ),
+            ));
+        }
+        if remaining.iter().any(|byte| *byte != 0) {
+            return Err(input_error(
+                "tar footer",
+                "nonzero trailing data follows the end-of-archive marker",
+            ));
+        }
+    } else if !stopped_early {
+        let trailing = data.len().saturating_sub(offset);
         return Err(input_error(
             "tar footer",
-            format!("{trailing} trailing byte(s) after the last 512-byte block"),
+            format!(
+                "the end-of-archive marker is missing ({trailing} trailing byte(s) after the last member block)"
+            ),
         ));
     }
     Ok(contents)
@@ -617,11 +665,49 @@ fn budget_exceeded(
     None
 }
 
+enum ZipName {
+    Valid(String),
+    Unsupported { display: String, reason: String },
+}
+
 struct ZipEntry {
-    name: String,
+    name: ZipName,
     method: u16,
+    encrypted: bool,
     compressed_size: u64,
+    uncompressed_size: u64,
+    crc: u32,
     local_offset: u64,
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
+}
+
+fn decode_zip_name(name_bytes: &[u8], flags: u16) -> ZipName {
+    let utf8_flag = flags & 0x0800 != 0;
+    let Ok(text) = std::str::from_utf8(name_bytes) else {
+        let reason = if utf8_flag {
+            "zip member name is flagged UTF-8 but is not valid UTF-8"
+        } else {
+            "zip member name is not valid UTF-8 and is not flagged UTF-8 (CP437 names are not supported)"
+        };
+        return ZipName::Unsupported {
+            display: String::from_utf8_lossy(name_bytes).into_owned(),
+            reason: reason.to_string(),
+        };
+    };
+    if !utf8_flag && !text.is_ascii() {
+        return ZipName::Unsupported {
+            display: text.to_string(),
+            reason:
+                "zip member name is not flagged UTF-8 and holds non-ASCII bytes (CP437 names are not supported)"
+                    .to_string(),
+        };
+    }
+    ZipName::Valid(text.to_string())
 }
 
 fn u16_at(data: &[u8], offset: usize) -> Option<u16> {
@@ -657,22 +743,49 @@ fn find_eocd(data: &[u8]) -> Option<usize> {
     found
 }
 
-fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>, bool)> {
+fn read_zip_entries(
+    data: &[u8],
+    budget: ArchiveBudget,
+) -> Result<(Vec<ZipEntry>, Vec<String>, bool)> {
     let mut notes: Vec<String> = Vec::new();
     let eocd = find_eocd(data)
         .ok_or_else(|| input_error("zip end-of-central-directory", "record not found"))?;
+    let disk_number = u16_at(data, eocd + 4)
+        .ok_or_else(|| input_error("zip end-of-central-directory", "disk number is unreadable"))?;
+    let central_disk = u16_at(data, eocd + 6).ok_or_else(|| {
+        input_error(
+            "zip end-of-central-directory",
+            "central-directory disk is unreadable",
+        )
+    })?;
+    let disk_entries = u16_at(data, eocd + 8).ok_or_else(|| {
+        input_error(
+            "zip end-of-central-directory",
+            "per-disk entry count is unreadable",
+        )
+    })?;
     let entry_count = u16_at(data, eocd + 10)
         .ok_or_else(|| input_error("zip end-of-central-directory", "entry count is unreadable"))?;
     let central_size = u32_at(data, eocd + 12)
         .ok_or_else(|| input_error("zip central directory", "size is unreadable"))?;
     let central_offset = u32_at(data, eocd + 16)
         .ok_or_else(|| input_error("zip central directory", "offset is unreadable"))?;
+    if disk_number != 0 || central_disk != 0 {
+        notes.push("multi-disk zip archives are not analyzed".to_string());
+        return Ok((Vec::new(), notes, true));
+    }
     if entry_count == 0xFFFF || central_size == 0xFFFF_FFFF || central_offset == 0xFFFF_FFFF {
         notes.push(
             "zip64 markers present in the end-of-central-directory record; zip64 entries are not analyzed in Phase 6"
                 .to_string(),
         );
         return Ok((Vec::new(), notes, true));
+    }
+    if disk_entries != entry_count {
+        return Err(input_error(
+            "zip end-of-central-directory",
+            format!("declares {entry_count} total entries but {disk_entries} entries on the starting disk"),
+        ));
     }
 
     let central_start = usize::try_from(central_offset)
@@ -687,6 +800,8 @@ fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>, bool)> {
 
     let mut entries = Vec::new();
     let mut position = 0usize;
+    let mut records = 0usize;
+    let mut capped = false;
     while let Some(header) = central.get(position..position + 46) {
         if header.get(..4) != Some(ZIP_CENTRAL_SIG) {
             return Err(input_error(
@@ -694,69 +809,121 @@ fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>, bool)> {
                 format!("bad record signature at entry {position}"),
             ));
         }
+        if records >= budget.entries {
+            notes.push(format!(
+                "archive entry cap ({}) reached; remaining members were not enumerated",
+                budget.entries
+            ));
+            incomplete = true;
+            capped = true;
+            break;
+        }
+        let flags = u16_at(central, position + 8).ok_or_else(|| {
+            input_error(
+                "zip central directory",
+                "general-purpose flags are unreadable",
+            )
+        })?;
         let method = u16_at(central, position + 10).ok_or_else(|| {
             input_error("zip central directory", "compression method is unreadable")
         })?;
-        let compressed_size = u32_at(central, position + 20).unwrap_or(0);
-        let name_len = u16_at(central, position + 28).unwrap_or(0);
-        let extra_len = u16_at(central, position + 30).unwrap_or(0);
-        let comment_len = u16_at(central, position + 32).unwrap_or(0);
-        let local_offset = u32_at(central, position + 42).unwrap_or(0);
+        let crc = u32_at(central, position + 16)
+            .ok_or_else(|| input_error("zip central directory", "CRC-32 is unreadable"))?;
+        let compressed_size = u32_at(central, position + 20)
+            .ok_or_else(|| input_error("zip central directory", "compressed size is unreadable"))?;
+        let uncompressed_size = u32_at(central, position + 24).ok_or_else(|| {
+            input_error("zip central directory", "uncompressed size is unreadable")
+        })?;
+        let name_len = u16_at(central, position + 28)
+            .ok_or_else(|| input_error("zip central directory", "name length is unreadable"))?;
+        let extra_len = u16_at(central, position + 30)
+            .ok_or_else(|| input_error("zip central directory", "extra length is unreadable"))?;
+        let comment_len = u16_at(central, position + 32)
+            .ok_or_else(|| input_error("zip central directory", "comment length is unreadable"))?;
+        let local_offset = u32_at(central, position + 42)
+            .ok_or_else(|| input_error("zip central directory", "local offset is unreadable"))?;
         let name_start = position + 46;
         let name_end = name_start
             .checked_add(usize::from(name_len))
             .ok_or_else(|| input_error("zip central directory", "name length is out of bounds"))?;
-        let name = c_string(central.get(name_start..name_end));
+        let name_bytes = central
+            .get(name_start..name_end)
+            .ok_or_else(|| input_error("zip central directory", "name is out of bounds"))?;
+        if name_bytes.is_empty() {
+            return Err(input_error(
+                "zip central directory",
+                "a central-directory record has an empty member name",
+            ));
+        }
         let next = position
             .checked_add(46)
             .and_then(|base| base.checked_add(usize::from(name_len)))
             .and_then(|base| base.checked_add(usize::from(extra_len)))
             .and_then(|base| base.checked_add(usize::from(comment_len)))
             .ok_or_else(|| input_error("zip central directory", "entry size is out of bounds"))?;
-        if !name.is_empty() {
-            entries.push(ZipEntry {
-                name,
-                method,
-                compressed_size: u64::from(compressed_size),
-                local_offset: u64::from(local_offset),
-            });
-        }
         if next <= position {
             return Err(input_error(
                 "zip central directory",
                 "entry does not advance",
             ));
         }
+        records += 1;
         position = next;
+        entries.push(ZipEntry {
+            name: decode_zip_name(name_bytes, flags),
+            method,
+            encrypted: flags & 0x0001 != 0 || flags & 0x0040 != 0,
+            compressed_size: u64::from(compressed_size),
+            uncompressed_size: u64::from(uncompressed_size),
+            crc,
+            local_offset: u64::from(local_offset),
+        });
     }
-    if position != central.len() {
-        notes.push(
-            "zip central directory has trailing bytes after the last complete record".to_string(),
-        );
-        incomplete = true;
-    }
-    let declared_entries = usize::from(entry_count);
-    if declared_entries != entries.len() {
-        notes.push(format!(
-            "zip end-of-central-directory declares {declared_entries} entries but {count} complete central records were parsed",
-            count = entries.len()
-        ));
-        incomplete = true;
+    if !capped {
+        if position != central.len() {
+            notes.push(
+                "zip central directory has trailing bytes after the last complete record"
+                    .to_string(),
+            );
+            incomplete = true;
+        }
+        if usize::from(entry_count) != records {
+            return Err(input_error(
+                "zip central directory",
+                format!(
+                    "end-of-central-directory declares {entry_count} entries but {records} central records were parsed"
+                ),
+            ));
+        }
     }
     Ok((entries, notes, incomplete))
 }
 
 fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
-    let (entries, notes, incomplete) = read_zip_entries(data)?;
+    let (entries, notes, incomplete) = read_zip_entries(data, budget)?;
     let mut contents = ArchiveContents {
         members: Vec::new(),
         notes,
         incomplete,
     };
     let mut total: u64 = 0;
+    let mut seen_paths: HashSet<String> = HashSet::new();
     for entry in entries {
-        if entry.name.ends_with('/') {
-            if let Some(path) = normalize_member_path(&entry.name) {
+        let name = match entry.name {
+            ZipName::Valid(text) => text,
+            ZipName::Unsupported { display, reason } => {
+                contents.incomplete = true;
+                contents.members.push(ArchiveMember {
+                    path: display,
+                    kind: MemberKind::Skipped,
+                    data: Vec::new(),
+                    skip_reason: Some(reason),
+                });
+                continue;
+            }
+        };
+        if name.ends_with('/') {
+            if let Some(path) = normalize_member_path(&name) {
                 contents.members.push(ArchiveMember {
                     path,
                     kind: MemberKind::Skipped,
@@ -766,26 +933,41 @@ fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
             }
             continue;
         }
-        if contents.members.len() >= budget.entries {
-            contents.notes.push(format!(
-                "archive entry cap ({}) reached; remaining members were not enumerated",
-                budget.entries
-            ));
+        if entry.encrypted {
             contents.incomplete = true;
-            break;
+            contents.members.push(ArchiveMember {
+                path: name.clone(),
+                kind: MemberKind::Skipped,
+                data: Vec::new(),
+                skip_reason: Some("encrypted zip entries are not supported".to_string()),
+            });
+            continue;
+        }
+        if entry.compressed_size == 0xFFFF_FFFF
+            || entry.uncompressed_size == 0xFFFF_FFFF
+            || entry.local_offset == 0xFFFF_FFFF
+        {
+            contents.incomplete = true;
+            contents.members.push(ArchiveMember {
+                path: name.clone(),
+                kind: MemberKind::Skipped,
+                data: Vec::new(),
+                skip_reason: Some("zip64 entry markers are not analyzed".to_string()),
+            });
+            continue;
         }
         let local_offset = usize::try_from(entry.local_offset)
             .map_err(|_| input_error("zip local header", "offset is out of bounds"))?;
         let Some(signature) = data.get(local_offset..local_offset + 4) else {
             return Err(input_error(
                 "zip local header",
-                format!("member {} has no local header", entry.name),
+                format!("member {name} has no local header"),
             ));
         };
         if signature != ZIP_LOCAL_SIG {
             return Err(input_error(
                 "zip local header",
-                format!("member {} has a bad local header signature", entry.name),
+                format!("member {name} has a bad local header signature"),
             ));
         }
         let name_len = u16_at(data, local_offset + 26)
@@ -805,12 +987,12 @@ fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
         let Some(compressed) = data.get(data_start..data_end) else {
             return Err(input_error(
                 "zip member",
-                format!("member {} extends past the end of the archive", entry.name),
+                format!("member {name} extends past the end of the archive"),
             ));
         };
-        let Some(path) = normalize_member_path(&entry.name) else {
+        let Some(path) = normalize_member_path(&name) else {
             contents.members.push(ArchiveMember {
-                path: entry.name.clone(),
+                path: name.clone(),
                 kind: MemberKind::Skipped,
                 data: Vec::new(),
                 skip_reason: Some("unsafe member path (absolute or escaping)".to_string()),
@@ -851,7 +1033,7 @@ fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                     .take(entry_limit)
                     .read_to_end(&mut out)
                     .map_err(|error| {
-                        input_error("zip deflate stream", format!("{}: {error}", entry.name))
+                        input_error("zip deflate stream", format!("member {name}: {error}"))
                     })?;
                 out
             }
@@ -876,6 +1058,31 @@ fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
             ));
             contents.incomplete = true;
             continue;
+        }
+        if decoded_len != entry.uncompressed_size {
+            return Err(input_error(
+                "zip member",
+                format!(
+                    "member {path} decodes to {decoded_len} bytes but the central directory declares {} bytes",
+                    entry.uncompressed_size
+                ),
+            ));
+        }
+        let actual_crc = crc32(&decoded);
+        if actual_crc != entry.crc {
+            return Err(input_error(
+                "zip member",
+                format!(
+                    "member {path} fails its CRC-32 check (declared {:#010x}, computed {:#010x})",
+                    entry.crc, actual_crc
+                ),
+            ));
+        }
+        if !seen_paths.insert(path.clone()) {
+            contents.incomplete = true;
+            contents.notes.push(format!(
+                "duplicate member path {path}; every occurrence was analyzed"
+            ));
         }
         total = total.saturating_add(decoded_len);
         contents.members.push(ArchiveMember {
@@ -915,6 +1122,15 @@ mod tests {
         field
     }
 
+    fn fix_checksum(header: &mut [u8]) {
+        header[148..156].copy_from_slice(b"        ");
+        let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
+        let mut field = checksum_field_value(checksum);
+        field[6] = 0;
+        field[7] = b' ';
+        header[148..156].copy_from_slice(&field);
+    }
+
     fn tar_header(name: &str, size: u64, typeflag: u8) -> Vec<u8> {
         let mut header = vec![0u8; TAR_BLOCK];
         let name_bytes = name.as_bytes();
@@ -925,12 +1141,7 @@ mod tests {
         header[size_start..size_start + size_text.len()].copy_from_slice(size_text.as_bytes());
         header[156] = typeflag;
         header[257..263].copy_from_slice(b"ustar\0");
-        header[148..156].copy_from_slice(b"        ");
-        let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
-        let mut field = checksum_field_value(checksum);
-        field[6] = 0;
-        field[7] = b' ';
-        header[148..156].copy_from_slice(&field);
+        fix_checksum(&mut header);
         header
     }
 
@@ -1027,6 +1238,106 @@ mod tests {
             .notes
             .iter()
             .any(|note| note.contains("total budget")));
+    }
+
+    #[test]
+    fn nonzero_trailing_data_after_the_marker_is_rejected() {
+        let mut data = tar_bytes(&[("app.elf", 4, b'0', b"abcd")]);
+        data.extend(std::iter::repeat_n(b'X', TAR_BLOCK));
+        let error = read_tar(&data, budget()).expect_err("nonzero trailing data is rejected");
+        assert!(error.to_string().contains("trailing"));
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn missing_end_of_archive_marker_is_rejected() {
+        let mut data = tar_bytes(&[("app.elf", 4, b'0', b"abcd")]);
+        let len = data.len();
+        data.truncate(len - TAR_BLOCK * 2);
+        let error = read_tar(&data, budget()).expect_err("missing marker is rejected");
+        assert!(error.to_string().contains("trailing"));
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn truncated_end_of_archive_marker_is_rejected() {
+        let mut data = tar_bytes(&[("app.elf", 4, b'0', b"abcd")]);
+        let len = data.len();
+        data.truncate(len - TAR_BLOCK);
+        let error = read_tar(&data, budget()).expect_err("truncated marker is rejected");
+        assert!(error.to_string().contains("trailing"));
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn base256_tar_sizes_reject_overflow_and_negative_values() {
+        let mut overflowing = vec![0x80u8];
+        overflowing.extend(std::iter::repeat_n(0xFF, 11));
+        let error = parse_tar_number(Some(&overflowing)).expect_err("overflow is rejected");
+        assert!(error.to_string().contains("too large"));
+        assert_eq!(error.exit_code(), 2);
+
+        let mut negative = vec![0xC0u8];
+        negative.extend(std::iter::repeat_n(0, 11));
+        let error = parse_tar_number(Some(&negative)).expect_err("negative values are rejected");
+        assert!(error.to_string().contains("negative"));
+        assert_eq!(error.exit_code(), 2);
+
+        let mut valid = vec![0x80u8];
+        valid.extend(std::iter::repeat_n(0, 10));
+        valid.push(0x08);
+        assert_eq!(
+            parse_tar_number(Some(&valid)).expect("valid base-256 parses"),
+            8
+        );
+    }
+
+    #[test]
+    fn duplicate_normalized_member_paths_flag_incomplete() {
+        let data = tar_bytes(&[
+            ("a/../dup.elf", 4, b'0', b"abcd"),
+            ("dup.elf", 4, b'0', b"efgh"),
+        ]);
+        let contents = read_tar(&data, budget()).expect("tar parses");
+        assert_eq!(contents.members.len(), 2);
+        assert!(contents.incomplete);
+        assert!(contents.notes.iter().any(|note| note.contains("duplicate")));
+    }
+
+    #[test]
+    fn metadata_records_exhaust_the_entry_budget() {
+        let count = budget().entries + 1;
+        let mut data = Vec::new();
+        for index in 0..count {
+            data.extend(tar_header(&format!("PaxHeaders/{index}"), 0, b'x'));
+        }
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
+        let contents = read_tar(&data, budget()).expect("cap handling is not an error");
+        assert_eq!(contents.members, [] as [ArchiveMember; 0]);
+        assert!(contents.incomplete);
+        assert!(contents.notes.iter().any(|note| note.contains("entry cap")));
+    }
+
+    #[test]
+    fn invalid_utf8_tar_member_names_are_skipped_as_unsupported() {
+        let mut header = tar_header("placeholder", 4, b'0');
+        header[0] = 0xFF;
+        header[1] = 0xFE;
+        header[2] = b'.';
+        fix_checksum(&mut header);
+        let mut data = header;
+        data.extend_from_slice(b"abcd");
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK - 4));
+        data.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
+        let contents = read_tar(&data, budget()).expect("invalid names are skipped, not an error");
+        let member = contents.members.first().expect("member recorded");
+        assert_eq!(member.kind, MemberKind::Skipped);
+        assert!(member
+            .skip_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("UTF-8"));
+        assert!(contents.incomplete);
     }
 
     #[test]
@@ -1174,60 +1485,7 @@ mod tests {
 
     #[test]
     fn zip_roundtrip_extracts_regular_entries() {
-        let mut zip = Vec::new();
-        let name = b"bin/app.elf";
-        let data = b"APPBIN01";
-        let crc = crc32(data);
-        zip.extend(ZIP_LOCAL_SIG);
-        zip.extend(20u16.to_le_bytes());
-        zip.extend(2048u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(crc.to_le_bytes());
-        zip.extend(u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
-        zip.extend(u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
-        zip.extend(u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend_from_slice(name);
-        zip.extend_from_slice(data);
-        let local_size = zip.len();
-        let central_start = local_size;
-        zip.extend(ZIP_CENTRAL_SIG);
-        zip.extend(20u16.to_le_bytes());
-        zip.extend(20u16.to_le_bytes());
-        zip.extend(2048u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(crc.to_le_bytes());
-        zip.extend(u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
-        zip.extend(u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
-        zip.extend(u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend_from_slice(name);
-        let central_size = zip.len() - central_start;
-        zip.extend(ZIP_EOCD_SIG);
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(1u16.to_le_bytes());
-        zip.extend(1u16.to_le_bytes());
-        zip.extend(
-            u32::try_from(central_size)
-                .unwrap_or(u32::MAX)
-                .to_le_bytes(),
-        );
-        zip.extend(
-            u32::try_from(central_start)
-                .unwrap_or(u32::MAX)
-                .to_le_bytes(),
-        );
-        zip.extend(0u16.to_le_bytes());
+        let zip = build_zip(&[TestZipEntry::stored("bin/app.elf", b"APPBIN01")]);
         let contents = read_zip(&zip, budget()).expect("zip parses");
         assert_eq!(contents.members.len(), 1);
         assert_eq!(
@@ -1236,8 +1494,9 @@ mod tests {
         );
         assert_eq!(
             contents.members.first().map(|m| m.data.as_slice()),
-            Some(data.as_slice())
+            Some(b"APPBIN01".as_slice())
         );
+        assert!(!contents.incomplete);
     }
 
     #[test]
@@ -1272,53 +1531,10 @@ mod tests {
 
     #[test]
     fn unsupported_zip_method_is_skipped_with_reason() {
-        let mut zip = Vec::new();
-        let name = b"app.bin";
-        let crc = crc32(b"");
-        zip.extend(ZIP_LOCAL_SIG);
-        zip.extend(20u16.to_le_bytes());
-        zip.extend(2048u16.to_le_bytes());
-        zip.extend(99u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(crc.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend(u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend_from_slice(name);
-        let local_size = zip.len();
-        zip.extend(ZIP_CENTRAL_SIG);
-        zip.extend(20u16.to_le_bytes());
-        zip.extend(20u16.to_le_bytes());
-        zip.extend(2048u16.to_le_bytes());
-        zip.extend(99u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(crc.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend(u16::try_from(name.len()).unwrap_or(u16::MAX).to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend(0u32.to_le_bytes());
-        zip.extend_from_slice(name);
-        let central_size = zip.len() - local_size;
-        zip.extend(ZIP_EOCD_SIG);
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
-        zip.extend(1u16.to_le_bytes());
-        zip.extend(1u16.to_le_bytes());
-        zip.extend(
-            u32::try_from(central_size)
-                .unwrap_or(u32::MAX)
-                .to_le_bytes(),
-        );
-        zip.extend(u32::try_from(local_size).unwrap_or(u32::MAX).to_le_bytes());
-        zip.extend(0u16.to_le_bytes());
+        let mut entry = TestZipEntry::stored("app.bin", b"");
+        entry.method = 99;
+        entry.crc = crc32(b"");
+        let zip = build_zip(&[entry]);
         let contents = read_zip(&zip, budget()).expect("zip parses");
         let member = contents.members.first().expect("member recorded");
         assert_eq!(member.kind, MemberKind::Skipped);
@@ -1329,15 +1545,240 @@ mod tests {
             .contains("compression method"));
     }
 
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc: u32 = 0xFFFF_FFFF;
-        for byte in data {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                let mask = (!crc & 1).wrapping_sub(1) & 0xEDB8_8320;
-                crc = (crc >> 1) ^ mask;
+    #[test]
+    fn encrypted_zip_entries_are_skipped_with_incomplete() {
+        let mut entry = TestZipEntry::stored("secret.bin", b"ENCRYPTED");
+        entry.flags = 0x0001;
+        let zip = build_zip(&[entry]);
+        let contents =
+            read_zip(&zip, budget()).expect("encrypted entries are skipped, not an error");
+        let member = contents.members.first().expect("member recorded");
+        assert_eq!(member.kind, MemberKind::Skipped);
+        assert!(member
+            .skip_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("encrypted"));
+        assert!(contents.incomplete);
+    }
+
+    #[test]
+    fn corrupted_deflate_crc_is_a_controlled_error() {
+        let payload = b"APPBIN01";
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(payload).expect("compress payload");
+        let compressed = encoder.finish().expect("finish deflate stream");
+        let compressed_len = u64::try_from(compressed.len()).unwrap_or(u64::MAX);
+        let entry = TestZipEntry {
+            name: b"app.elf".to_vec(),
+            flags: 0x0800,
+            method: 8,
+            crc: crc32(payload).wrapping_add(1),
+            payload: compressed,
+            compressed_size: compressed_len,
+            uncompressed_size: u64::try_from(payload.len()).unwrap_or(u64::MAX),
+        };
+        let zip = build_zip(&[entry]);
+        let error = read_zip(&zip, budget()).expect_err("CRC mismatch is rejected");
+        let message = error.to_string();
+        assert!(message.contains("app.elf"), "message was {message}");
+        assert!(message.contains("CRC"), "message was {message}");
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn duplicate_zip_member_paths_flag_incomplete() {
+        let zip = build_zip(&[
+            TestZipEntry::stored("dup.elf", b"AAAA"),
+            TestZipEntry::stored("dup.elf", b"BBBB"),
+        ]);
+        let contents = read_zip(&zip, budget()).expect("zip parses");
+        assert_eq!(contents.members.len(), 2);
+        assert!(contents.incomplete);
+        assert!(contents.notes.iter().any(|note| note.contains("duplicate")));
+    }
+
+    #[test]
+    fn stored_zip_entry_over_the_entry_budget_is_not_analyzed() {
+        let payload = vec![0u8; 2048];
+        let zip = build_zip(&[TestZipEntry::stored("big.bin", &payload)]);
+        let contents = read_zip(&zip, budget()).expect("budget handling is not an error");
+        assert_eq!(contents.members, [] as [ArchiveMember; 0]);
+        assert!(contents
+            .notes
+            .iter()
+            .any(|note| note.contains("stored bytes")));
+        assert!(contents.incomplete);
+    }
+
+    #[test]
+    fn invalid_utf8_zip_member_names_are_skipped_as_unsupported() {
+        let mut entry = TestZipEntry::stored("placeholder.bin", b"DATA");
+        entry.name = vec![0xC3, 0x28];
+        let zip = build_zip(&[entry]);
+        let contents = read_zip(&zip, budget()).expect("invalid names are skipped, not an error");
+        let member = contents.members.first().expect("member recorded");
+        assert_eq!(member.kind, MemberKind::Skipped);
+        assert!(member
+            .skip_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("UTF-8"));
+        assert!(contents.incomplete);
+    }
+
+    #[test]
+    fn unflagged_non_ascii_zip_member_names_are_skipped_as_unsupported() {
+        let mut entry = TestZipEntry::stored("placeholder.bin", b"DATA");
+        entry.name = vec![0xC3, 0xA9, b'.', b'e', b'l', b'f'];
+        entry.flags = 0;
+        let zip = build_zip(&[entry]);
+        let contents = read_zip(&zip, budget()).expect("CP437 names are skipped, not an error");
+        let member = contents.members.first().expect("member recorded");
+        assert_eq!(member.kind, MemberKind::Skipped);
+        assert!(member
+            .skip_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("CP437"));
+        assert!(contents.incomplete);
+    }
+
+    #[test]
+    fn zip_entry_count_mismatch_is_a_controlled_error() {
+        let mut zip = build_zip(&[TestZipEntry::stored("app.elf", b"DATA")]);
+        let eocd_start = zip.len() - 22;
+        zip[eocd_start + 8..eocd_start + 10].copy_from_slice(&3u16.to_le_bytes());
+        zip[eocd_start + 10..eocd_start + 12].copy_from_slice(&3u16.to_le_bytes());
+        let error = read_zip(&zip, budget()).expect_err("count mismatch is rejected");
+        assert!(error.to_string().contains("declares"));
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn zip_central_records_with_empty_names_are_rejected() {
+        let mut entry = TestZipEntry::stored("app.elf", b"DATA");
+        entry.name.clear();
+        let zip = build_zip(&[entry]);
+        let error = read_zip(&zip, budget()).expect_err("empty names are rejected");
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    struct TestZipEntry {
+        name: Vec<u8>,
+        flags: u16,
+        method: u16,
+        crc: u32,
+        payload: Vec<u8>,
+        compressed_size: u64,
+        uncompressed_size: u64,
+    }
+
+    impl TestZipEntry {
+        fn stored(name: &str, payload: &[u8]) -> TestZipEntry {
+            let size = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+            TestZipEntry {
+                name: name.as_bytes().to_vec(),
+                flags: 0x0800,
+                method: 0,
+                crc: crc32(payload),
+                payload: payload.to_vec(),
+                compressed_size: size,
+                uncompressed_size: size,
             }
         }
-        !crc
+    }
+
+    fn build_zip(entries: &[TestZipEntry]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut offsets: Vec<u32> = Vec::new();
+        for entry in entries {
+            offsets.push(u32::try_from(out.len()).unwrap_or(u32::MAX));
+            out.extend_from_slice(ZIP_LOCAL_SIG);
+            out.extend(20u16.to_le_bytes());
+            out.extend(entry.flags.to_le_bytes());
+            out.extend(entry.method.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(entry.crc.to_le_bytes());
+            out.extend(
+                u32::try_from(entry.compressed_size)
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+            out.extend(
+                u32::try_from(entry.uncompressed_size)
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+            out.extend(
+                u16::try_from(entry.name.len())
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
+            out.extend(0u16.to_le_bytes());
+            out.extend_from_slice(&entry.name);
+            out.extend_from_slice(&entry.payload);
+        }
+        let central_start = out.len();
+        for (entry, offset) in entries.iter().zip(offsets) {
+            out.extend_from_slice(ZIP_CENTRAL_SIG);
+            out.extend(20u16.to_le_bytes());
+            out.extend(20u16.to_le_bytes());
+            out.extend(entry.flags.to_le_bytes());
+            out.extend(entry.method.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(entry.crc.to_le_bytes());
+            out.extend(
+                u32::try_from(entry.compressed_size)
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+            out.extend(
+                u32::try_from(entry.uncompressed_size)
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+            out.extend(
+                u16::try_from(entry.name.len())
+                    .unwrap_or(u16::MAX)
+                    .to_le_bytes(),
+            );
+            out.extend(0u16.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(0u16.to_le_bytes());
+            out.extend(0u32.to_le_bytes());
+            out.extend(offset.to_le_bytes());
+            out.extend_from_slice(&entry.name);
+        }
+        let central_size = out.len() - central_start;
+        out.extend_from_slice(ZIP_EOCD_SIG);
+        out.extend(0u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(
+            u16::try_from(entries.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        out.extend(
+            u16::try_from(entries.len())
+                .unwrap_or(u16::MAX)
+                .to_le_bytes(),
+        );
+        out.extend(
+            u32::try_from(central_size)
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        out.extend(
+            u32::try_from(central_start)
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        out.extend(0u16.to_le_bytes());
+        out
     }
 }

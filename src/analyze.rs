@@ -6,7 +6,7 @@ use object::Endianness;
 use crate::archive::{self, ArchiveMember};
 use crate::deps::{self, DependencyReport, PackageIndex};
 use crate::elf::{self, ElfFacts};
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::image;
 use crate::input::{InputFormat, MAX_DECODE_BYTES, MAX_EVIDENCE_SAMPLES, MAX_INSTRUCTIONS};
 use crate::package::{self, NodeDeclarations, PackageKind, PackageMember, WheelDeclarations};
@@ -121,6 +121,13 @@ fn raw_notes(path: &Path, facts: &ElfFacts) -> Vec<String> {
             .to_string(),
     );
     notes
+}
+
+fn member_error(context: &str, layer: Option<&str>, error: &AppError) -> AppError {
+    match layer {
+        Some(layer) => AppError::Input(format!("{context} in {layer}: {error}")),
+        None => AppError::Input(format!("{context}: {error}")),
+    }
 }
 
 fn inspect_elf(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
@@ -351,8 +358,20 @@ fn analyze_elf_members(
             notes.push(format!("skipped non-ELF member {}", member.object_path));
             continue;
         }
-        let file = elf::parse(member.data)?;
-        let facts = inspect_elf(&file)?;
+        let file = elf::parse(member.data).map_err(|error| {
+            member_error(
+                &format!("malformed ELF in {}", member.object_path),
+                member.layer.as_deref(),
+                &error,
+            )
+        })?;
+        let facts = inspect_elf(&file).map_err(|error| {
+            member_error(
+                &format!("ELF member {}", member.object_path),
+                member.layer.as_deref(),
+                &error,
+            )
+        })?;
         elf_members.push((member, facts));
     }
     if elf_members.is_empty() {
@@ -395,6 +414,18 @@ fn analyze_elf_members(
             notes.push(format!(
                 "{}: runpath token {token} is not supported by Phase 6 resolution",
                 member.object_path
+            ));
+        }
+        for path in &dependencies.unsupported_paths {
+            notes.push(format!(
+                "{member_object}: runpath entry {path} is not supported by Phase 6 resolution",
+                member_object = member.object_path
+            ));
+        }
+        for soname in &dependencies.present_elsewhere_without_search_dirs {
+            notes.push(format!(
+                "{}: DT_NEEDED {} exists in the archive but ancestor RPATH/RUNPATH semantics were not modeled",
+                member.object_path, soname
             ));
         }
         objects.push(AnalyzedObject {
@@ -592,6 +623,25 @@ mod tests {
         assert_eq!(artifact.format, "unsupported");
         assert!(artifact.objects.is_empty());
         assert!(artifact.notes.iter().any(|note| note.contains("Phase 8")));
+    }
+
+    #[test]
+    fn malformed_nested_elf_names_the_member_and_layer() {
+        let mut notes = Vec::new();
+        let member = ElfMemberInput {
+            object_path: "app/bad.elf",
+            data: b"\x7fELFnot-a-real-object",
+            layer: Some("l1/layer.tar [1/1]".to_string()),
+        };
+        let error =
+            analyze_elf_members(&[member], &mut notes).expect_err("malformed ELF is rejected");
+        let message = error.to_string();
+        assert!(message.contains("app/bad.elf"), "message was {message}");
+        assert!(
+            message.contains("l1/layer.tar [1/1]"),
+            "message was {message}"
+        );
+        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]

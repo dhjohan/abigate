@@ -1,0 +1,128 @@
+# CI and Verification Infrastructure
+
+This document describes what the GitHub Actions workflows and
+`scripts/check.py` enforce, and why. `docs/git-workflow.md` covers the
+branch/PR process itself.
+
+## Workflows
+
+| Workflow | Trigger | Jobs |
+|---|---|---|
+| `.github/workflows/ci.yml` | push/PR to `main` | `build`, `msrv`, `release-smoke` |
+| `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `report` |
+
+The `build` job id is part of the branch-protection required-check
+configuration; do not rename it without updating protection rules.
+
+### build (stable toolchain)
+
+Runs `python3 scripts/check.py` — the unified gate: rustfmt, `cargo check`,
+clippy with `-D warnings`, the full workspace test suite, cargo-machete for
+both workspaces, the dependency-spike verification, the Linux-target
+dependency purity audit, and the dataset/fixture reproducibility gate.
+Then `cargo deny check advisories bans licenses sources` runs the RustSec
+advisory database plus the bans, licenses, and sources checks.
+
+### msrv (pinned 1.88.0)
+
+`cargo check --workspace --all-targets --all-features --locked` and
+`cargo test --workspace --all-targets --locked` with the pinned MSRV
+toolchain. The stable lint/format job (`build`) stays separate so MSRV
+compliance and lint enforcement cannot mask each other.
+
+The job pins **1.88.0** because that is the MSRV of the locked dependency
+graph: `ruzstd 0.9.1` declares `rust-version = "1.87"`, and `gimli 0.34.0`
+and the `proptest 1.12.0` dev-dependency declare `1.88`. `Cargo.toml` declares
+`rust-version = "1.88"`, matching the locked graph.
+Bump the pinned toolchain here and `rust-version` together when the locked
+dependency graph changes.
+
+### release-smoke
+
+`cargo build --release --locked` followed by `./target/release/abigate
+--version`. This proves the release profile compiles from the locked graph
+and the binary links and starts. It does not publish or upload anything.
+
+### nightly
+
+`verify` reruns the unified gate and the cargo-deny checks on a schedule
+and uploads `unified-check.log` / `cargo-deny.log` as an artifact on
+failure. `report` (needs `verify`, runs only on failure) opens or comments
+on the `nightly-regression` issue; it is the only job anywhere with
+`issues: write`.
+
+## Permissions and timeouts
+
+Every job declares `timeout-minutes` (build 45, msrv 30, release-smoke 20,
+nightly verify 60, nightly report 10). A hung verification — including a
+pathological artifact that stalls analysis (see the known gap below) — is
+therefore bounded by the workflow runner, not by an internal tool deadline.
+
+Permissions are least-privilege: both workflows set `contents: read` at the
+top level, and the nightly `report` job alone adds `issues: write`. No job
+uses the token for anything else, and no workflow publishes artifacts
+outside job logs and the nightly log artifact.
+
+Third-party actions are referenced by major tag (`actions/checkout@v4`,
+`actions/upload-artifact@v4`, `actions/github-script@v7`,
+`dtolnay/rust-toolchain@stable|@master`) rather than by commit SHA. The
+repository has no automated SHA-pinning tooling, and hand-maintained SHAs
+rot silently when maintainers rotate; the exposure of these widely used
+actions is bounded by the read-only permissions above. Pin SHAs (or adopt
+automated pinning) before the first public release.
+
+## Dependency purity audit
+
+`scripts/check.py::dependency_audit` runs
+`cargo tree --locked --all-features --target x86_64-unknown-linux-gnu
+-e normal,build --prefix none` and matches exact package names against the
+reviewed forbidden list: `cc`, `cmake`, `pkg-config`, `bindgen`,
+`nasm-rs`, `vcpkg` (native build orchestrators that compile or bind C
+code) and `capstone`, `zstd-sys`, `libc` (the banned native bindings, per
+`docs/phase-0/dependency-decisions.md`). Names are parsed from
+`name vX.Y.Z` tokens at line starts only — never from raw output text —
+so path strings cannot trigger false positives. The parsed names are also
+cross-checked against `Cargo.lock`, so the audit always runs over
+reviewed, locked metadata. Extend the forbidden list only together with
+`docs/phase-0/dependency-decisions.md`.
+
+## Reproducibility gate
+
+`scripts/check.py::reproducibility_gate` regenerates:
+
+- `data/targets/dataset.json` via `data/targets/build_dataset.py`;
+- Phase 2, 6, 7, and 8 fixtures via the committed `make_*.py` generators
+  (Phase 6 regeneration invokes the locked pure-Rust zstd packer in
+  `fixtures/phase6/zstdpack/`; this builds the packer but runs no Rust
+  tests);
+- the Phase 0 spike fixture via
+  `spikes/dependency-spike/fixtures/make_minimal_elf.py`.
+
+It then fails on any unstaged byte drift (`git diff --exit-code`) or any
+untracked file under those generated paths. Only the generated paths are
+compared, so unrelated work in the tree does not fail the gate. Staged
+generator-and-output changes are the deliberate in-progress case and are
+accepted; a legitimate generator change must be committed together with
+the regenerated output it produces.
+
+Determinism contract for the generators:
+
+- the dataset is written as explicit UTF-8 bytes with LF newlines, never
+  platform text-mode newlines;
+- zip members pin `create_system = 0` (matching the committed fixtures)
+  with the 1980 timestamp;
+- tar members pin mtime 0, uid/gid 0, empty uname/gname;
+- gzip members use `mtime = 0`.
+
+The deflate payload itself is produced by the host zlib: it is stable for
+a given zlib build, and a zlib upgrade that changes compressed bytes must
+be committed together with the regenerated fixtures. Gzip byte-output
+identity across arbitrary zlib versions is not guaranteed; when it
+breaks, the gate surfaces it as a diff that must be resolved by
+committing the new bytes, never by suppressing the check.
+
+## Analysis resource model
+
+abigate bounds analysis deterministically with byte/entry/instruction/function/call-edge/overlay-operation caps, so repeated runs produce the same result for the same input. The image resolver, instruction sweep, archive readers, and evaluator report controlled `RESOURCE_LIMIT`/`ANALYSIS_LIMIT` outcomes when those caps are reached.
+
+Known release-blocking follow-up: add a tool-internal wall-clock deadline for pathological inputs that stay within the deterministic caps. Until then, CI `timeout-minutes` remains the backstop against a pathological input stalling analysis.

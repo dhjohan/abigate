@@ -22,6 +22,8 @@ pub struct DependencyReport {
     pub attempted: bool,
     pub edges: Vec<DependencyEdge>,
     pub unsupported_tokens: Vec<String>,
+    pub unsupported_paths: Vec<String>,
+    pub present_elsewhere_without_search_dirs: Vec<String>,
 }
 
 pub struct PackageIndex {
@@ -78,10 +80,10 @@ pub fn is_core_soname(soname: &str) -> bool {
 
 #[must_use]
 pub fn object_directory(object_path: &str) -> String {
-    match object_path.rsplit_once('/') {
-        Some((directory, _)) => directory.to_string(),
-        None => String::new(),
-    }
+    object_path
+        .rsplit_once('/')
+        .map(|(directory, _)| directory.to_string())
+        .unwrap_or_default()
 }
 
 fn join_path(directory: &str, relative: &str) -> Option<String> {
@@ -114,6 +116,7 @@ fn join_path(directory: &str, relative: &str) -> Option<String> {
 pub struct RunpathEntry {
     pub directory: Option<String>,
     pub unsupported_token: Option<String>,
+    pub unsupported_path: Option<String>,
 }
 
 fn normalize_segments(expanded: &str) -> Option<String> {
@@ -131,8 +134,7 @@ fn normalize_segments(expanded: &str) -> Option<String> {
 }
 
 fn dynamic_token_value(token: &str, object_dir: &str, architecture: &str) -> Option<String> {
-    let upper = token.to_ascii_uppercase();
-    match upper.as_str() {
+    match token {
         "ORIGIN" => Some(if object_dir.is_empty() {
             ".".to_string()
         } else {
@@ -150,6 +152,7 @@ fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathE
     let mut expanded = String::new();
     let mut rest = entry;
     let mut unsupported_token = None;
+    let mut unsupported_path = None;
     let mut origin_expanded = false;
     while !rest.is_empty() {
         let Some(start) = rest.find('$') else {
@@ -166,7 +169,7 @@ fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathE
             let token = body.get(..end).unwrap_or("");
             match dynamic_token_value(token, object_dir, architecture) {
                 Some(value) => {
-                    if token.eq_ignore_ascii_case("ORIGIN") {
+                    if token == "ORIGIN" {
                         origin_expanded = true;
                     }
                     expanded.push_str(&value);
@@ -182,7 +185,7 @@ fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathE
             let token = after_token.get(..end).unwrap_or("");
             match dynamic_token_value(token, object_dir, architecture) {
                 Some(value) => {
-                    if token.eq_ignore_ascii_case("ORIGIN") {
+                    if token == "ORIGIN" {
                         origin_expanded = true;
                     }
                     expanded.push_str(&value);
@@ -192,7 +195,9 @@ fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathE
             rest = after_token.get(end..).unwrap_or("");
         }
     }
-    let directory = if expanded.starts_with('/') {
+    let directory = if unsupported_token.is_some() {
+        None
+    } else if expanded.starts_with('/') {
         let mut parts: Vec<&str> = Vec::new();
         for segment in expanded.split('/') {
             match segment {
@@ -207,11 +212,13 @@ fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathE
     } else if origin_expanded {
         normalize_segments(&expanded)
     } else {
-        join_path(object_dir, &expanded)
+        unsupported_path = Some(entry.to_string());
+        None
     };
     RunpathEntry {
         directory,
         unsupported_token,
+        unsupported_path,
     }
 }
 
@@ -232,9 +239,7 @@ pub fn resolve(
     let mut origin_labels: Vec<String> = Vec::new();
     // ld.so(8): DT_RPATH is consulted only when DT_RUNPATH is absent, so DT_RUNPATH
     // fully replaces it rather than supplementing it.
-    let runpath_present = runpaths
-        .iter()
-        .any(|entry| entry.split(':').any(|part| !part.is_empty()));
+    let runpath_present = !runpaths.is_empty();
     let labeled: Vec<(&String, &str)> = if runpath_present {
         runpaths.iter().map(|entry| (entry, "DT_RUNPATH")).collect()
     } else {
@@ -249,6 +254,11 @@ pub fn resolve(
             if let Some(token) = expanded.unsupported_token {
                 if !report.unsupported_tokens.contains(&token) {
                     report.unsupported_tokens.push(token);
+                }
+            }
+            if let Some(path) = expanded.unsupported_path {
+                if !report.unsupported_paths.contains(&path) {
+                    report.unsupported_paths.push(path);
                 }
             }
             if let Some(directory) = expanded.directory {
@@ -270,25 +280,56 @@ pub fn resolve(
             continue;
         }
         let mut resolved = None;
-        for (position, directory) in search_dirs.iter().enumerate() {
-            if let Some(candidate) = join_path(directory, soname) {
+        if soname.contains('/') {
+            let candidate = if let Some(anchored) = soname.strip_prefix('/') {
+                join_path("", anchored)
+            } else {
+                join_path(&object_dir, soname)
+            };
+            if let Some(candidate) = candidate {
                 if index.contains_path(&candidate) {
-                    let via = origin_labels
-                        .get(position)
-                        .cloned()
-                        .unwrap_or_else(|| "search path".to_string());
+                    let via = if soname.starts_with('/') {
+                        format!("direct pathname ({candidate})")
+                    } else {
+                        format!("object-relative pathname ({candidate})")
+                    };
                     resolved = Some(DependencyEdge {
                         soname: soname.clone(),
-                        state: DependencyState::Resolved {
-                            via: format!("{via} ({candidate})"),
-                        },
+                        state: DependencyState::Resolved { via },
                     });
-                    break;
+                }
+            }
+        } else {
+            for (position, directory) in search_dirs.iter().enumerate() {
+                if let Some(candidate) = join_path(directory, soname) {
+                    if index.contains_path(&candidate) {
+                        let via = origin_labels
+                            .get(position)
+                            .cloned()
+                            .unwrap_or_else(|| "search path".to_string());
+                        resolved = Some(DependencyEdge {
+                            soname: soname.clone(),
+                            state: DependencyState::Resolved {
+                                via: format!("{via} ({candidate})"),
+                            },
+                        });
+                        break;
+                    }
                 }
             }
         }
         let edge = resolved.unwrap_or_else(|| {
             if index.contains_basename(soname) {
+                if !soname.contains('/')
+                    && search_dirs.is_empty()
+                    && !report
+                        .present_elsewhere_without_search_dirs
+                        .contains(soname)
+                {
+                    report
+                        .present_elsewhere_without_search_dirs
+                        .push(soname.clone());
+                }
                 DependencyEdge {
                     soname: soname.clone(),
                     state: DependencyState::PresentElsewhere,
@@ -535,5 +576,153 @@ mod tests {
             }
             other => panic!("expected rpath resolution, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn empty_runpath_entry_still_disables_rpath() {
+        let index = index(&["app/bin/app", "app/bin/rpath/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &["$ORIGIN/rpath".to_string()],
+            &[String::default()],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+        assert_eq!(report.unsupported_paths, [] as [String; 0]);
+        assert_eq!(
+            report.present_elsewhere_without_search_dirs,
+            ["libhelper.so.1".to_string()]
+        );
+    }
+
+    #[test]
+    fn lowercase_dynamic_tokens_are_unsupported() {
+        let index = index(&["app/bin/app", "app/bin/lib/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["$origin/lib".to_string(), "${platform}".to_string()],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert!(report.unsupported_tokens.contains(&"$origin".to_string()));
+        assert!(report
+            .unsupported_tokens
+            .contains(&"${platform}".to_string()));
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+    }
+
+    #[test]
+    fn relative_entry_without_origin_is_an_unsupported_path() {
+        let index = index(&["app/bin/app", "app/bin/lib/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &["lib".to_string()],
+            &[],
+            "app/bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(report.unsupported_paths, ["lib".to_string()]);
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+    }
+
+    #[test]
+    fn slash_needed_resolves_against_the_archive_root() {
+        let index = index(&["bin/app", "usr/lib/libhelper.so.1"]);
+        let report = resolve(
+            &["/usr/lib/libhelper.so.1".to_string()],
+            &[],
+            &[],
+            "bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::Resolved {
+                via: "direct pathname (usr/lib/libhelper.so.1)".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn slash_needed_resolves_relative_to_the_object_directory() {
+        let index = index(&["bin/app", "lib/libhelper.so.1"]);
+        let report = resolve(
+            &["../lib/libhelper.so.1".to_string()],
+            &[],
+            &[],
+            "bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::Resolved {
+                via: "object-relative pathname (lib/libhelper.so.1)".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn slash_needed_without_exact_member_is_unresolved() {
+        let index = index(&["bin/app", "elsewhere/libhelper.so.1"]);
+        let report = resolve(
+            &["/usr/lib/libhelper.so.1".to_string()],
+            &[],
+            &[],
+            "bin/app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::Unresolved)
+        );
+        assert_eq!(
+            report.present_elsewhere_without_search_dirs,
+            [] as [String; 0]
+        );
+    }
+
+    #[test]
+    fn present_elsewhere_without_search_dirs_signals_uncertainty() {
+        let index = index(&["app", "other/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &[],
+            "app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+        assert_eq!(
+            report.present_elsewhere_without_search_dirs,
+            ["libhelper.so.1".to_string()]
+        );
     }
 }

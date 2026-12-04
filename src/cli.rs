@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -86,7 +87,7 @@ where
     match run_command(cli) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("{error}");
+            emit_diagnostic(&format!("{error}\n"));
             error.exit_code()
         }
     }
@@ -129,7 +130,7 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
             size_bytes: bytes.len() as u64,
         });
         for object in &artifact.objects {
-            if object.object_path == artifact.path {
+            if artifact.format == "raw-elf" {
                 continue;
             }
             artifacts.push(ArtifactSummary {
@@ -167,15 +168,25 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
     Ok(report.exit_code(args.allow_incomplete))
 }
 
+fn emit_diagnostic(message: &str) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(message.as_bytes());
+    let _ = stderr.flush();
+}
+
+fn write_stdout(text: &str) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()?;
+    Ok(())
+}
+
 fn emit(report: &Report, format: OutputFormat, json_path: Option<&Path>) -> Result<()> {
-    match format {
-        OutputFormat::Json => {
-            println!("{}", report.to_json()?);
-        }
-        OutputFormat::Human => {
-            print!("{}", report::render_human(report));
-        }
-    }
+    let stdout_text = match format {
+        OutputFormat::Json => report.to_json()?,
+        OutputFormat::Human => report::render_human(report),
+    };
+    write_stdout(&stdout_text)?;
     if let Some(path) = json_path {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {

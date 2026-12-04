@@ -108,6 +108,8 @@ pub struct TargetProfile {
     pub cpu: CpuBaseline,
     pub abi: AbiBaseline,
     pub provenance: Provenance,
+    #[serde(default)]
+    pub provisional: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,6 +384,17 @@ mod tests {
         assert!(dataset.find_profile("rhel8").is_some());
         assert!(dataset.find_profile("cpu:x86-64-v2").is_some());
         assert!(dataset.find_profile("x86-64-v3").is_some());
+    }
+
+    #[test]
+    fn provisional_profiles_are_flagged_in_the_embedded_dataset() {
+        let dataset = Dataset::embedded().unwrap();
+        assert!(dataset
+            .find_profile("ubuntu26.04")
+            .is_some_and(|profile| profile.provisional));
+        assert!(!dataset
+            .find_profile("rhel8")
+            .is_some_and(|profile| profile.provisional));
     }
 
     #[test]

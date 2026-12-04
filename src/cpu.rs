@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use iced_x86::CpuidFeature;
+use iced_x86::{CpuidFeature, Mnemonic};
 
 /// Feature sets per x86-64 level, kept in sync with
 /// `data/targets/build_dataset.py`.
@@ -147,6 +147,22 @@ pub fn map_cpuid_features(
     }
 }
 
+/// Map one decoded instruction mnemonic into the dataset vocabulary.
+///
+/// Some dataset features have no `CpuidFeature` counterpart in iced-x86:
+/// `lahf_lm` is implied by `LAHF`/`SAHF` in 64-bit mode, and `osxsave` is
+/// implied by `XGETBV`, which faults unless the OS enabled `XSAVE` state.
+pub fn map_mnemonic_features(mnemonic: Mnemonic, mapped: &mut BTreeSet<String>) {
+    let name = match mnemonic {
+        Mnemonic::Lahf | Mnemonic::Sahf => Some("lahf_lm"),
+        Mnemonic::Xgetbv => Some("osxsave"),
+        _ => None,
+    };
+    if let Some(name) = name {
+        mapped.insert(name.to_string());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +267,55 @@ mod tests {
                 x86_64_feature_set(level),
                 baseline.features,
                 "{level} drifted from the embedded dataset"
+            );
+        }
+    }
+
+    #[test]
+    fn lahf_and_sahf_map_to_lahf_lm() {
+        let mut mapped = BTreeSet::new();
+        map_mnemonic_features(Mnemonic::Lahf, &mut mapped);
+        map_mnemonic_features(Mnemonic::Sahf, &mut mapped);
+        assert_eq!(mapped, ["lahf_lm".to_string()].into_iter().collect());
+    }
+
+    #[test]
+    fn xgetbv_maps_to_osxsave() {
+        let mut mapped = BTreeSet::new();
+        map_mnemonic_features(Mnemonic::Xgetbv, &mut mapped);
+        assert_eq!(mapped, ["osxsave".to_string()].into_iter().collect());
+    }
+
+    #[test]
+    fn unrelated_mnemonics_map_to_nothing() {
+        let mut mapped = BTreeSet::new();
+        map_mnemonic_features(Mnemonic::Ret, &mut mapped);
+        map_mnemonic_features(Mnemonic::Nop, &mut mapped);
+        assert!(mapped.is_empty());
+    }
+
+    #[test]
+    fn curated_mapping_covers_the_dataset_feature_vocabulary() {
+        let mut covered: BTreeSet<String> = BTreeSet::new();
+        for feature in CpuidFeature::values() {
+            let mut mapped = BTreeSet::new();
+            let mut unmapped = Vec::new();
+            map_cpuid_features(&[feature], &mut mapped, &mut unmapped);
+            covered.extend(mapped);
+        }
+        for mnemonic in Mnemonic::values() {
+            let mut mapped = BTreeSet::new();
+            map_mnemonic_features(mnemonic, &mut mapped);
+            covered.extend(mapped);
+        }
+        let dataset = crate::targets::Dataset::embedded().unwrap();
+        let baseline = dataset
+            .find_cpu("x86_64", "x86-64-v4")
+            .unwrap_or_else(|| panic!("dataset is missing x86-64-v4"));
+        for feature in &baseline.features {
+            assert!(
+                covered.contains(feature),
+                "dataset feature {feature} is not reachable from the curated mapping"
             );
         }
     }

@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: nightly-${{ github.ref }}
@@ -16,6 +15,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -29,7 +31,7 @@ jobs:
       - name: Install pinned cargo-deny
         run: cargo install cargo-deny --version 0.22.2 --locked
 
-      - name: Run static checks and runtime integration tests
+      - name: Run static checks, runtime integration tests, and reproducibility gate
         run: |
           set -o pipefail
           python3 scripts/check.py 2>&1 | tee unified-check.log
@@ -37,7 +39,7 @@ jobs:
       - name: Run supply-chain checks
         run: |
           set -o pipefail
-          cargo deny check bans licenses sources 2>&1 | tee cargo-deny.log
+          cargo deny check advisories bans licenses sources 2>&1 | tee cargo-deny.log
 
       - name: Upload nightly failure logs
         id: upload_logs
@@ -51,8 +53,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Clean up nightly log files
+        if: always()
+        run: rm -f unified-check.log cargo-deny.log
+
+  report:
+    needs: verify
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
       - name: Open or update nightly regression issue
-        if: failure()
         uses: actions/github-script@v7
         with:
           script: |
@@ -110,7 +123,3 @@ jobs:
                 labels: [label],
               });
             }
-
-      - name: Clean up nightly log files
-        if: always()
-        run: rm -f unified-check.log cargo-deny.log

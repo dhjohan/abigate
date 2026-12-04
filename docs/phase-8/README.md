@@ -85,6 +85,7 @@ Multi-image and multi-platform behavior is an explicit choice, not a silent
 |---|---|---|
 | `MAX_IMAGE_LAYERS` | 1,024 layers per image | `ANALYSIS_LIMIT`, remaining layers not applied, resolved layers still analyzed |
 | `MAX_IMAGE_TOTAL_BYTES` | 512 MiB accumulated final filesystem per image | `ANALYSIS_LIMIT`, later layers not applied |
+| `MAX_IMAGE_OVERLAY_WORK` | 16,000,000 deterministic overlay-resolution operations per image | `ANALYSIS_LIMIT`, later layers not applied |
 | outer archive caps | Phase 6 `MAX_ARCHIVE_ENTRIES` / `MAX_ARCHIVE_ENTRY_BYTES` / `MAX_ARCHIVE_TOTAL_BYTES` | Phase 6 notes; the outer reader bounds everything |
 
 Every layer tar is parsed under the Phase 6 per-layer budget, so nested
@@ -200,10 +201,11 @@ abigate check fixtures/phase8/oci_layout.tar --target rhel8,x86-64-v2
 
 ## Verified result
 
-Verified locally on 2026-12-03:
+Verified locally on 2026-12-03 with the Phase 8 review fixes; refreshed on
+2026-12-04 after the high-severity no-silent-unknown fixes (#56) merged:
 
-- `python scripts/check.py` exits 0: 102 library tests, 13 generic CLI,
-  15 Phase 2, 9 Phase 3, 19 Phase 4, 7 Phase 5, 16 Phase 6, 16 Phase 7,
+- `python scripts/check.py` exits 0: 109 library tests, 13 generic CLI,
+  19 Phase 2, 9 Phase 3, 19 Phase 4, 7 Phase 5, 18 Phase 6, 20 Phase 7,
   22 Phase 8, 3 property tests, plus the dependency spike.
 - Runtime smoke: `cargo run -- check fixtures/phase2/static_no_interp.elf
   --target rhel8` → `PASS`, exit 0.

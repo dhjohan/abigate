@@ -6,6 +6,12 @@ linkage, versioned imports, and CPU-visible code match the Phase 6 fixtures.
 Wheels are zip archives carrying a dist-info layout; Node packages are
 compressed tarballs with a root package.json.
 
+Regeneration is host-independent: zip members pin ``create_system = 0`` and a
+1980 timestamp, tar members pin mtime 0 with zero ids and empty owner names,
+and gzip members use ``mtime = 0``. The deflate payload comes from the host
+zlib and is stable for a given zlib build; a zlib upgrade that changes
+compressed bytes must be committed together with the regenerated fixtures.
+
 Regenerate with:
 
     python fixtures/phase7/make_package_fixtures.py
@@ -64,6 +70,7 @@ def build_wheel(
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in members:
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 0
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             archive.writestr(info, data)
@@ -75,10 +82,12 @@ def build_wheel(
             f"Tag: cp311-cp311-{platform_tag}\n"
         ).encode()
         info = zipfile.ZipInfo(f"{dist_info}/METADATA", date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 0
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = 0o644 << 16
         archive.writestr(info, metadata)
         info = zipfile.ZipInfo(f"{dist_info}/WHEEL", date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 0
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = 0o644 << 16
         archive.writestr(info, wheel_file)
@@ -98,6 +107,7 @@ def build_wheel(
             if variant_schema is not None:
                 variant = {"$schema": variant_schema, **variant}
             info = zipfile.ZipInfo(f"{dist_info}/variant.json", date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 0
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             archive.writestr(info, json.dumps(variant, indent=2).encode())
