@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic};
 use object::elf;
-use object::read::elf::ElfFile64;
+use object::read::elf::{ElfFile64, ProgramHeader};
 use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::{Endianness, SectionFlags};
 
@@ -330,6 +330,59 @@ pub(crate) fn scan_executable_regions<'data>(
         }
     }
     exec_sections.sort_by_key(|section| section.addr);
+    if exec_sections.is_empty() {
+        for segment in file.elf_program_headers() {
+            if segment.p_type(endian) != elf::PT_LOAD {
+                continue;
+            }
+            if segment.p_flags(endian).0 & 0x1 == 0 {
+                continue;
+            }
+            let filesz = usize::try_from(segment.p_filesz(endian))
+                .map_err(|error| input_error("executable program segment", error))?;
+            if filesz == 0 {
+                continue;
+            }
+            let file_offset = usize::try_from(segment.p_offset(endian))
+                .map_err(|error| input_error("executable program segment offset", error))?;
+            let data_end = file_offset.checked_add(filesz).ok_or_else(|| {
+                input_error("executable program segment", "range is out of bounds")
+            })?;
+            let Some(data) = file.data().get(file_offset..data_end) else {
+                return Err(input_error(
+                    "executable program segment",
+                    format!(
+                        "segment range {file_offset:#x}..{data_end:#x} exceeds the file-backed ELF data"
+                    ),
+                ));
+            };
+            let addr = segment.p_vaddr(endian);
+            let end = checked_address_end(addr, data.len(), "executable program segment address")?;
+            let entry = file.elf_header().e_entry.get(endian);
+            let start_addr = if entry >= addr && entry < end {
+                entry
+            } else {
+                addr
+            };
+            let start_offset = usize::try_from(start_addr.saturating_sub(addr))
+                .map_err(|error| input_error("executable program segment offset", error))?;
+            let data = data.get(start_offset..).ok_or_else(|| {
+                input_error(
+                    "executable program segment",
+                    "entry point is outside the file-backed segment data",
+                )
+            })?;
+            exec_sections.push(ExecSection {
+                name: "<executable PT_LOAD>".to_string(),
+                addr: start_addr,
+                end,
+                data,
+                file_offset: u64::try_from(file_offset.saturating_add(start_offset))
+                    .unwrap_or(u64::MAX),
+            });
+        }
+        exec_sections.sort_by_key(|section| section.addr);
+    }
 
     let mut func_symbols: BTreeMap<u64, String> = BTreeMap::new();
     let mut func_symbol_ranges: Vec<(u64, u64)> = Vec::new();

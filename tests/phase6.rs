@@ -52,6 +52,18 @@ fn object_paths(report: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+fn has_member(report: &serde_json::Value, needle: &str) -> bool {
+    report["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|artifact| {
+            artifact["logical_path"]
+                .as_str()
+                .is_some_and(|path| path.contains(needle))
+        })
+}
+
 #[test]
 fn tar_avx2_violation_names_the_nested_object() {
     let (code, report, _stderr) = check_json(&[
@@ -76,8 +88,8 @@ fn tar_artifacts_and_coverage_record_package_shape() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     let artifacts = report["artifacts"].as_array().unwrap();
     assert!(artifacts
         .iter()
@@ -100,8 +112,8 @@ fn gzip_and_zstd_tars_analyze_like_tar() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert_eq!(report["artifacts"][0]["format"], "tar.gz");
 
     let (code, report, _stderr) = check_json(&[
@@ -112,8 +124,8 @@ fn gzip_and_zstd_tars_analyze_like_tar() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert_eq!(report["artifacts"][0]["format"], "tar.zst");
 }
 
@@ -127,7 +139,8 @@ fn bundled_dependency_resolves_via_origin() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     let finding = find_finding(&report, "BUNDLED_DEPENDENCY").expect("resolved dependency finding");
     let evidence = finding["evidence"].as_str().unwrap();
     assert!(evidence.contains("libhelper.so.1"), "evidence: {evidence}");
@@ -186,8 +199,8 @@ fn lib_and_platform_tokens_resolve_on_the_supported_architecture() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     let finding = find_finding(&report, "BUNDLED_DEPENDENCY").expect("resolved dependency finding");
     let evidence = finding["evidence"].as_str().unwrap();
     assert!(
@@ -203,8 +216,8 @@ fn lib_and_platform_tokens_resolve_on_the_supported_architecture() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     let finding = find_finding(&report, "BUNDLED_DEPENDENCY").expect("resolved dependency finding");
     let evidence = finding["evidence"].as_str().unwrap();
     assert!(
@@ -237,8 +250,8 @@ fn pax_long_member_paths_are_preserved() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     let artifacts = report["artifacts"].as_array().unwrap();
     let long_name = artifacts
         .iter()
@@ -292,8 +305,8 @@ fn zip_objects_are_detected_by_magic() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert_eq!(report["artifacts"][0]["format"], "zip");
     assert_eq!(report["coverage"]["archive_elf_objects"], 2);
     assert!(find_finding(&report, "BUNDLED_DEPENDENCY").is_some());
@@ -333,6 +346,36 @@ fn truncated_tar_is_a_controlled_error_even_with_allow_incomplete() {
     ]);
     assert_eq!(code, Some(2));
     assert!(stderr.contains("malformed archive"), "stderr was: {stderr}");
+}
+
+#[test]
+fn archive_with_omitted_content_is_resource_limited_not_a_silent_pass() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("bundle_incomplete.tar"),
+        "--target",
+        "rhel8",
+        "--cpu",
+        "x86-64-v3",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(finding_classes(&report).contains(&"RESOURCE_LIMIT"));
+    assert!(has_member(&report, "app/bin/app.elf"));
+}
+
+#[test]
+fn non_elf_member_does_not_resolve_a_bundled_dependency() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("bundle_non_elf_dependency.tar"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(finding_classes(&report).contains(&"UNRESOLVED_DEPENDENCY"));
+    assert!(!finding_classes(&report).contains(&"BUNDLED_DEPENDENCY"));
 }
 
 #[test]

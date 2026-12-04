@@ -22,6 +22,7 @@ abigate inspects build outputs **without executing them** and produces a determi
   - `GLIBCXX`
   - `CXXABI`
   - dedicated `GLIBC_PRIVATE` violation
+  - explicit `ANALYSIS_LIMIT` when symbol presence is not modeled; a provided version is not treated as proof that a symbol exists
 - Treats unsupported version namespaces as `ANALYSIS_LIMIT`, not false failures.
 - Checks glibc vs musl loader compatibility and enforces `--require-static` policies.
 - Checks declared `GNU_PROPERTY_X86_ISA_1_NEEDED` CPU requirements.
@@ -85,7 +86,8 @@ abigate check <artifact>... \
 ## Examples
 
 ```sh
-# newer glibc symbol: fails RHEL 8, passes Ubuntu 24.04
+# newer glibc symbol: fails RHEL 8; Ubuntu 24.04 is version-compatible but
+# symbol-presence modeling remains an explicit ANALYSIS_LIMIT
 cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
 
 # declared GNU property requires x86-64-v3

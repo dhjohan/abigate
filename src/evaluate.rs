@@ -177,6 +177,28 @@ pub fn evaluate(
     for artifact in artifacts {
         let path = artifact.path.clone();
         let all_targets = target_ids(profiles, |_| true);
+        for reason in &artifact.resource_limits {
+            push_finding(
+                &mut findings,
+                &ObjectPaths::new(&path, &path),
+                FindingClass::ResourceLimit,
+                Severity::Warning,
+                reason.clone(),
+                None,
+                all_targets.clone(),
+            );
+        }
+        for reason in &artifact.unresolved {
+            push_finding(
+                &mut findings,
+                &ObjectPaths::new(&path, &path),
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                reason.clone(),
+                None,
+                all_targets.clone(),
+            );
+        }
         if let Some(summary) = artifact.image.as_ref() {
             coverage.image_layers = Some(coverage.image_layers.unwrap_or(0) + summary.layers);
             coverage.image_files = Some(coverage.image_files.unwrap_or(0) + summary.files);
@@ -344,6 +366,22 @@ fn evaluate_declared_isa(
     findings: &mut Vec<Finding>,
     dataset: &Dataset,
 ) {
+    if let Some(bits) = elf.gnu_property_isa_needed_bits {
+        if bits & !crate::elf::SUPPORTED_GNU_ISA_1_MASK != 0 {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                format!(
+                    "GNU_PROPERTY_X86_ISA_1_NEEDED bits {bits:#x} contain unsupported requirement bits (masked out: {:#x})",
+                    bits & !crate::elf::SUPPORTED_GNU_ISA_1_MASK
+                ),
+                None,
+                target_ids(profiles, |p| p.architecture == elf.architecture),
+            );
+        }
+    }
     let Some(level) = elf.declared_isa_level.as_deref() else {
         return;
     };
@@ -393,6 +431,38 @@ fn evaluate_needed(
     findings: &mut Vec<Finding>,
 ) {
     let elf = &object.elf;
+    let glibc_system_needed: Vec<String> = elf
+        .needed
+        .iter()
+        .filter(|soname| {
+            matches!(
+                soname.as_str(),
+                "libc.so.6" | "libm.so.6" | "libpthread.so.0" | "libdl.so.2" | "librt.so.1"
+            )
+        })
+        .cloned()
+        .collect();
+    if !glibc_system_needed.is_empty() {
+        let musl_targets = target_ids(profiles, |p| {
+            p.kind == TargetKind::Os
+                && p.abi.kind == AbiKind::Musl
+                && p.architecture == elf.architecture
+        });
+        if !musl_targets.is_empty() {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::LinkagePolicyViolation,
+                Severity::Violation,
+                format!(
+                    "DT_NEEDED {} requires a glibc runtime but target ABI is musl",
+                    glibc_system_needed.join(", ")
+                ),
+                None,
+                musl_targets,
+            );
+        }
+    }
     if object.dependencies.attempted {
         for edge in &object.dependencies.edges {
             match &edge.state {
@@ -483,8 +553,35 @@ fn evaluate_imports(
     elf: &ElfFacts,
     findings: &mut Vec<Finding>,
 ) {
+    let glibc_os_targets = target_ids(profiles, |p| {
+        p.kind == TargetKind::Os
+            && p.abi.kind == AbiKind::Glibc
+            && p.architecture == elf.architecture
+    });
+    let musl_os_targets = target_ids(profiles, |p| {
+        p.kind == TargetKind::Os
+            && p.abi.kind == AbiKind::Musl
+            && p.architecture == elf.architecture
+    });
     for import in &elf.imports {
         let version = &import.version;
+        if (import.version.namespace.as_deref() == Some("GLIBC")
+            || version.kind == VersionKind::Private)
+            && !musl_os_targets.is_empty()
+        {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::LinkagePolicyViolation,
+                Severity::Violation,
+                format!(
+                    "{}@{} from {} uses glibc symbol versioning but target ABI is musl",
+                    import.symbol, version.raw, import.soname
+                ),
+                None,
+                musl_os_targets.clone(),
+            );
+        }
         match version.kind {
             VersionKind::Private => {
                 push_finding(
@@ -513,14 +610,27 @@ fn evaluate_imports(
             VersionKind::Supported => {
                 let namespace = version.namespace.clone().unwrap_or_default();
                 let required_version = version.version.clone().unwrap_or_default();
-                let affected = target_ids(profiles, |p| {
-                    p.kind == TargetKind::Os
-                        && p.abi.kind == AbiKind::Glibc
-                        && p.architecture == elf.architecture
-                        && !p
-                            .abi
-                            .provides_symbol(&import.soname, &namespace, &required_version)
-                });
+                let supported: Vec<String> = glibc_os_targets
+                    .iter()
+                    .filter(|id| {
+                        profiles
+                            .iter()
+                            .find(|profile| &profile.id == *id)
+                            .is_some_and(|profile| {
+                                profile.abi.provides_symbol(
+                                    &import.soname,
+                                    &namespace,
+                                    &required_version,
+                                )
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                let affected: Vec<String> = glibc_os_targets
+                    .iter()
+                    .filter(|id| !supported.contains(id))
+                    .cloned()
+                    .collect();
                 if !affected.is_empty() {
                     push_finding(
                         findings,
@@ -539,6 +649,20 @@ fn evaluate_imports(
                             raw_version: Some(version.raw.clone()),
                         })),
                         affected,
+                    );
+                }
+                if !supported.is_empty() {
+                    push_finding(
+                        findings,
+                        paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "symbol {}@{} is not in the target symbol-availability dataset; only its {} version requirement was checked",
+                            import.symbol, version.raw, namespace
+                        ),
+                        None,
+                        supported,
                     );
                 }
             }
@@ -561,6 +685,26 @@ fn evaluate_imports(
                             && p.abi.kind == AbiKind::Glibc
                             && p.architecture == elf.architecture
                     }),
+                );
+            }
+        }
+    }
+    if !elf.unversioned_imports.is_empty() {
+        let affected = target_ids(profiles, |p| {
+            p.kind == TargetKind::Os && p.architecture == elf.architecture
+        });
+        if !affected.is_empty() {
+            for symbol in &elf.unversioned_imports {
+                push_finding(
+                    findings,
+                    paths,
+                    FindingClass::AnalysisLimit,
+                    Severity::Warning,
+                    format!(
+                        "unversioned import {symbol} has no symbol-version evidence and target symbol availability is not modeled"
+                    ),
+                    None,
+                    affected.clone(),
                 );
             }
         }
@@ -1052,6 +1196,20 @@ fn evaluate_wheel_declarations(
     let all_targets = target_ids(profiles, |_| true);
     let arch_targets = target_ids(profiles, |p| p.architecture == "x86_64");
 
+    if let Some(limit_path) = wheel.metadata_limit.as_deref() {
+        push_finding(
+            findings,
+            &paths,
+            FindingClass::ResourceLimit,
+            Severity::Warning,
+            format!(
+                "wheel metadata {limit_path} exceeds the package metadata cap; wheel consistency was not evaluated"
+            ),
+            None,
+            all_targets.clone(),
+        );
+        return;
+    }
     if wheel.tags.is_empty() {
         push_finding(
             findings,
@@ -1227,6 +1385,19 @@ fn evaluate_wheel_declarations(
                 format!(
                     "variant metadata declares label(s) {} but the wheel filename declares variant label {label}",
                     describe_labels(&variant.declared_labels)
+                ),
+                None,
+                all_targets.clone(),
+            );
+        }
+        for property in &variant.unsupported_properties {
+            push_finding(
+                findings,
+                &paths,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                format!(
+                    "PEP 825 property {property} is not evaluated; variant compatibility was not established"
                 ),
                 None,
                 all_targets.clone(),

@@ -61,6 +61,7 @@ def build_elf(
     ifunc: list[str] | None = None,
     gnu_property_bits: int | None = None,
     with_dynamic: bool = True,
+    gnu_property_program_header: bool = True,
 ) -> bytes:
     needed = list(needed or [])
     imports = list(imports or [])
@@ -195,7 +196,7 @@ def build_elf(
         phnum += 1
     if with_dynamic:
         phnum += 1
-    if gnu_property_bits is not None:
+    if gnu_property_bits is not None and gnu_property_program_header:
         phnum += 1
     phoff = ehdr_size if phnum else 0
 
@@ -227,7 +228,7 @@ def build_elf(
         phdrs += struct.pack(
             "<IIQQQQQQ", PT_DYNAMIC, PF_R, dynamic_offset, 0, 0, dynamic_size, dynamic_size, 8
         )
-    if gnu_property_bits is not None:
+    if gnu_property_bits is not None and gnu_property_program_header:
         phdrs += struct.pack(
             "<IIQQQQQQ", PT_NOTE, PF_R, note_offset, 0, 0, len(note), len(note), 8
         )
@@ -297,6 +298,31 @@ def write(path: Path, data: bytes) -> None:
     print(path.name, len(data))
 
 
+def build_sectionless_elf(text: bytes) -> bytes:
+    ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + bytes(8)
+    code_offset = 0x80
+    size = code_offset + len(text)
+    ehdr = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        ident,
+        ET_EXEC,
+        EM_X86_64,
+        1,
+        0x1000 + code_offset,
+        64,
+        0,
+        0,
+        64,
+        56,
+        1,
+        0,
+        0,
+        0,
+    )
+    phdr = struct.pack("<IIQQQQQQ", 1, PF_R | 0x1, 0, 0x1000, 0, size, size, 0x1000)
+    return ehdr + phdr + bytes([0]) * (code_offset - len(ehdr) - len(phdr)) + text
+
+
 def main() -> None:
     out = Path(__file__).parent
 
@@ -362,6 +388,42 @@ def main() -> None:
     write(
         out / "static_no_interp.elf",
         build_elf(etype=ET_EXEC, with_dynamic=False),
+    )
+
+    write(
+        out / "sectionless_avx2.elf",
+        build_sectionless_elf(elfgen.AVX2 + b"\xC3"),
+    )
+
+    write(
+        out / "shared_glibc_versioned.elf",
+        build_elf(
+            etype=ET_DYN,
+            interp=None,
+            needed=["libc.so.6"],
+            imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
+        ),
+    )
+
+    write(
+        out / "gnu_property_unknown.elf",
+        build_elf(
+            interp=GLIBC_LOADER,
+            needed=["libc.so.6"],
+            imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
+            gnu_property_bits=ISA_BASELINE | ISA_V2 | ISA_V3 | 0x100,
+        ),
+    )
+
+    write(
+        out / "gnu_property_section_only.elf",
+        build_elf(
+            interp=GLIBC_LOADER,
+            needed=["libc.so.6"],
+            imports=[("memcpy", "GLIBC_2.28", "libc.so.6")],
+            gnu_property_bits=ISA_BASELINE | ISA_V2 | ISA_V3,
+            gnu_property_program_header=False,
+        ),
     )
 
     write(

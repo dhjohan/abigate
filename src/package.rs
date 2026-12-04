@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 
 pub const MAX_PACKAGE_METADATA_BYTES: usize = 1 << 20;
 pub const SUPPORTED_VARIANT_SCHEMA_MAJOR: u64 = 0;
@@ -158,6 +158,7 @@ pub struct VariantDeclaration {
     pub supported_schema: bool,
     pub declared_labels: Vec<String>,
     pub properties: Vec<VariantProperty>,
+    pub unsupported_properties: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -166,6 +167,7 @@ pub struct WheelDeclarations {
     pub variant: Option<VariantDeclaration>,
     pub variant_label_in_filename: Option<String>,
     pub notes: Vec<String>,
+    pub metadata_limit: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -210,6 +212,7 @@ pub fn parse_variant_json(data: &[u8]) -> Result<VariantDeclaration> {
         None => false,
     };
     let mut properties = Vec::new();
+    let mut unsupported_properties: Vec<String> = Vec::new();
     let mut declared_labels: Vec<String> = Vec::new();
     if let Some(variants) = parsed.get("variants").and_then(Value::as_object) {
         let mut keys: Vec<&String> = variants.keys().collect();
@@ -235,22 +238,37 @@ pub fn parse_variant_json(data: &[u8]) -> Result<VariantDeclaration> {
                                         .collect()
                                 })
                                 .unwrap_or_default();
+                            let unsupported_property = !values.is_empty()
+                                && (namespace != VARIANT_ARCHITECTURE_NAMESPACE
+                                    || feature != VARIANT_LEVEL_FEATURE);
                             properties.push(VariantProperty {
                                 namespace: namespace.clone(),
                                 feature: feature.clone(),
                                 values,
                             });
+                            if unsupported_property {
+                                unsupported_properties.push(format!("{namespace} :: {feature}"));
+                            }
                         }
                     }
                 }
             }
         }
     }
+    if declared_labels.len() > 1 {
+        return Err(AppError::Input(format!(
+            "wheel variant.json must declare exactly one variant label for this wheel; found {}",
+            declared_labels.len()
+        )));
+    }
+    unsupported_properties.sort();
+    unsupported_properties.dedup();
     Ok(VariantDeclaration {
         schema_version,
         supported_schema,
         declared_labels,
         properties,
+        unsupported_properties,
     })
 }
 
@@ -387,6 +405,14 @@ pub fn find_package_member<'a>(
     members
         .iter()
         .find(|member| member.path == suffix || member.path.ends_with(&format!("/{suffix}")))
+}
+
+#[must_use]
+pub fn find_exact_member<'a>(
+    members: &'a [PackageMember<'a>],
+    path: &str,
+) -> Option<&'a PackageMember<'a>> {
+    members.iter().find(|member| member.path == path)
 }
 
 #[cfg(test)]

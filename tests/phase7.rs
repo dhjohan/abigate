@@ -68,8 +68,8 @@ fn wheel_is_recognized_and_nested_objects_are_named() {
         "--target",
         "rhel8",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert_eq!(report["artifacts"][0]["format"], "wheel");
     let paths: Vec<&str> = report["artifacts"]
         .as_array()
@@ -168,8 +168,9 @@ fn variant_declared_level_must_be_provided_by_the_target() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
 }
 
 #[test]
@@ -229,8 +230,8 @@ fn unsupported_variant_schema_major_is_incomplete_not_a_pass() {
 #[test]
 fn node_package_is_recognized_and_declarations_are_consistent() {
     let (code, report, _stderr) = check_json(&["check", &node("node_native"), "--target", "rhel8"]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert_eq!(report["artifacts"][0]["format"], "node-package");
     assert!(object_paths(&report).contains(&"prebuilds/linux-x64/addon.node"));
     assert!(find_finding(&report, "BUNDLED_DEPENDENCY").is_some());
@@ -367,6 +368,66 @@ fn uninterpretable_variant_level_is_reported_not_skipped() {
         "evidence: {evidence}"
     );
     assert!(!finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"));
+}
+
+#[test]
+fn npm_prefixed_package_declarations_are_evaluated() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("node_npm_layout.tar.gz"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["artifacts"][0]["format"], "node-package");
+    assert!(finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"));
+    assert!(report
+        .to_string()
+        .contains("package/prebuilds/linux-x64/addon.node"));
+}
+
+#[test]
+fn oversized_node_metadata_is_resource_limited_not_a_silent_pass() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("node_oversized_metadata.tar.gz"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(report.to_string().contains("package.json"));
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
+}
+
+#[test]
+fn pep825_multi_label_metadata_is_a_controlled_error() {
+    let (code, stdout, stderr) = check(&[
+        "check",
+        &wheel("wheelpkg-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v2_invalid"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert!(stdout.is_empty(), "stdout was: {stdout}");
+    assert!(stderr.contains("exactly one variant label"));
+}
+
+#[test]
+fn unsupported_pep825_properties_are_incomplete_not_skipped() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &wheel("wheelpkg-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3_unsupported"),
+        "--target",
+        "rhel8",
+        "--cpu",
+        "x86-64-v3",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(report
+        .to_string()
+        .contains("nvidia :: cuda_version_lower_bound"));
 }
 
 #[test]

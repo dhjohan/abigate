@@ -429,6 +429,26 @@ def main() -> None:
         "app/bin/rpath/libhelper.so.1": helper_baseline,
     })
 
+    write_tar(
+        out / "bundle_non_elf_dependency.tar",
+        {
+            "app/bin/app.elf": app_baseline,
+            "app/lib/libhelper.so.1": b"not an ELF object\n",
+        },
+    )
+
+    with tarfile.open(out / "bundle_incomplete.tar", "w", format=tarfile.USTAR_FORMAT) as tar:
+        add_bytes(tar, "app/bin/app.elf", app_baseline)
+        add_bytes(tar, "app/README.txt", b"regular member\n")
+        link = tarfile.TarInfo("app/lib/libhelper-link.so.1")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "libhelper.so.1"
+        link.mtime = 0
+        link.mode = 0o777
+        link.uid = link.gid = 0
+        link.uname = link.gname = ""
+        tar.addfile(link)
+
     zip64 = bytearray()
     zip64 += b"PK\x05\x06"
     zip64 += struct.pack("<HHHHIIH", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)

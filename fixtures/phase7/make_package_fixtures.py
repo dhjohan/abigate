@@ -56,6 +56,8 @@ def build_wheel(
     variant_schema: str | None = "https://variants-schema.wheelnext.dev/peps/825/v0.1.1.json",
     variant_levels: list[str] | None = None,
     variant_key: str | None = None,
+    extra_variant_labels: list[str] | None = None,
+    extra_properties: dict[str, dict[str, list[str]]] | None = None,
     platform_tag: str = "manylinux_2_17_x86_64",
     dist_info: str = DIST,
 ) -> None:
@@ -81,13 +83,17 @@ def build_wheel(
         info.external_attr = 0o644 << 16
         archive.writestr(info, wheel_file)
         if include_variant_json:
+            selected_label = variant_key or variant_label or "x86_64_v3"
+            variants = {
+                selected_label: {"x86_64": {"level": variant_levels or ["v3"]}}
+            }
+            for label in extra_variant_labels or []:
+                variants[label] = {"x86_64": {"level": ["v2"]}}
+            if extra_properties:
+                variants[selected_label].update(extra_properties)
             variant = {
                 "default-priorities": {"namespace": ["x86_64"]},
-                "variants": {
-                    variant_key or variant_label or "x86_64_v3": {
-                        "x86_64": {"level": variant_levels or ["v3"]}
-                    }
-                },
+                "variants": variants,
             }
             if variant_schema is not None:
                 variant = {"$schema": variant_schema, **variant}
@@ -366,6 +372,37 @@ def main() -> None:
         ).encode(),
         "prebuilds/linux-x64/addon.node": node_musl_app,
     })
+
+    write_tar_gz(out / "node_npm_layout.tar.gz", {
+        "package/package.json": node_mismatch,
+        "package/prebuilds/linux-x64/addon.node": node_addon,
+        "package/prebuilds/linux-x64/lib/libhelper.so.1": helper_baseline,
+    })
+
+    write_tar_gz(out / "node_oversized_metadata.tar.gz", {
+        "package.json": b"{" + b"x" * ((1 << 20) + 1) + b"}",
+        "prebuilds/linux-x64/addon.node": node_addon,
+    })
+
+    build_wheel(
+        out / "wheelpkg-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v2_invalid.whl",
+        [wheel_member("wheelpkg/_native.so", app_baseline)],
+        variant_label="x86_64_v2_invalid",
+        include_variant_json=True,
+        variant_levels=["v2"],
+        variant_key="x86_64_v2",
+        extra_variant_labels=["x86_64_v3"],
+    )
+
+    build_wheel(
+        out / "wheelpkg-1.2.3-cp311-cp311-manylinux_2_17_x86_64-x86_64_v3_unsupported.whl",
+        [wheel_member("wheelpkg/_native.so", app_baseline)],
+        variant_label="x86_64_v3_unsupported",
+        include_variant_json=True,
+        variant_levels=["v3"],
+        variant_key="x86_64_v3_unsupported",
+        extra_properties={"nvidia": {"cuda_version_lower_bound": ["12.8"]}},
+    )
 
 
 if __name__ == "__main__":

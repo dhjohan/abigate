@@ -26,6 +26,13 @@ Supported:
   `MAX_ARCHIVE_TOTAL_BYTES` in `src/input.rs`. Budget exhaustion produces
   `coverage.notes` plus `RESOURCE_LIMIT`-class uncertainty (INCOMPLETE), never
   a panic and never a silent pass;
+- typed archive uncertainty is now propagated into evaluation: a package with a
+  valid ELF member and omitted or unsupported member content reports
+  `RESOURCE_LIMIT` rather than examining only the surviving member;
+- multi-member gzip streams and multi-frame zstd streams are decoded under one
+  shared budget; unconsumed compressed data is rejected;
+- PAX extended headers are parsed by their declared record lengths, and PAX
+  `size` overrides are applied to the following member;
 - per-object analysis: every ELF member keeps full provenance
   (`artifact_path` = the archive on the command line, `object_path` = the
   logical member path inside the archive), and each member is evaluated with
@@ -34,11 +41,13 @@ Supported:
 - bundled dependency resolution in `src/deps.rs`: `DT_NEEDED` sonames other
   than the core loader set are matched against package members using the
   object's own directory, `$ORIGIN`/`${ORIGIN}` expansion (including `..`
-  segments), and exact member-path matching. Resolved edges produce
-  `BUNDLED_DEPENDENCY` (informational, keeps provenance); unresolved or
-  present-elsewhere edges produce `UNRESOLVED_DEPENDENCY` (warning,
-  INCOMPLETE); genuinely unknown runpath tokens produce
-  `UNSUPPORTED_RUNPATH_TOKEN` (warning). Following the review fixes,
+  segments), and exact member-path matching. The dependency index contains only
+  members that were successfully extracted and parsed as ELF, so a non-ELF file
+  or skipped tar member with the requested name is `UNRESOLVED_DEPENDENCY`, not
+  a false `BUNDLED_DEPENDENCY`. Resolved edges produce `BUNDLED_DEPENDENCY`
+  (informational, keeps provenance); unresolved or present-elsewhere edges
+  produce `UNRESOLVED_DEPENDENCY` (warning, INCOMPLETE); genuinely unknown
+  runpath tokens produce `UNSUPPORTED_RUNPATH_TOKEN` (warning). Following the review fixes,
   `$LIB` expands to `lib64` and `${PLATFORM}` to `x86_64` on the single
   supported architecture, and `DT_RPATH` is consulted only when `DT_RUNPATH`
   is absent, matching `ld.so(8)`;
@@ -112,13 +121,14 @@ abigate check fixtures/phase6/bundle_violation.tar --target cpu:x86-64-v2
 # FAIL, exit 1: UNGUARDED_ISA for app/bin/app.elf and app/lib/libhelper.so.1
 
 abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
-# PASS, exit 0: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN/../lib
+# INCOMPLETE, exit 2: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN/../lib,
+#   while symbol presence remains an explicit ANALYSIS_LIMIT
 
 abigate check fixtures/phase6/bundle_lib64.tar --target rhel8 --cpu x86-64-v3
-# PASS, exit 0: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN and $LIB
+# INCOMPLETE, exit 2: BUNDLED_DEPENDENCY resolves libhelper.so.1 via $ORIGIN and $LIB
 
 abigate check fixtures/phase6/bundle_pax.tar --target rhel8 --cpu x86-64-v3
-# PASS, exit 0: the PAX-extended long member path appears in artifacts[]
+# INCOMPLETE, exit 2: the PAX-extended long member path appears in artifacts[]
 
 abigate check fixtures/phase6/bundle_rpath_and_runpath.tar --target rhel8
 # INCOMPLETE, exit 2: DT_RPATH is ignored because DT_RUNPATH is present

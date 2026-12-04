@@ -14,8 +14,10 @@ Supported:
 - `GLIBC`, `GLIBCXX`, `CXXABI` dataset lookup through full provided-version sets;
 - dedicated `GLIBC_PRIVATE` violation;
 - unsupported version namespaces reported as `ANALYSIS_LIMIT`, not false failures;
-- glibc/musl loader compatibility;
-- `GNU_PROPERTY_X86_ISA_1_NEEDED` as a declared CPU requirement;
+- glibc/musl loader compatibility, including GNU-versioned shared objects on musl targets;
+- `GNU_PROPERTY_X86_ISA_1_NEEDED` as a declared CPU requirement, including GNU
+  properties present only in `SHT_NOTE` sections and unsupported requirement
+  bits;
 - `--require-static` policy flag: any `PT_INTERP` or `DT_NEEDED` is a
   `LINKAGE_POLICY_VIOLATION` on every requested target;
 - per-target `PASS`/`FAIL`/`INCOMPLETE`, JSON findings, deterministic output, exit codes.
@@ -23,6 +25,11 @@ Supported:
 Not supported in Phase 2 (instruction scanning landed in Phase 3, see
 `docs/phase-3/README.md`):
 
+- symbol-level target availability. A provided `soname`/namespace/version set is
+  not a symbol list, so supported versioned imports now produce an explicit
+  `ANALYSIS_LIMIT` rather than implying that the imported symbol exists. This is
+  deliberate: a forged symbol with an otherwise provided version must not pass.
+  Unversioned imports are reported for the same reason.
 - archives, wheels, Node packages, container images;
 - bundled `$ORIGIN` dependency resolution;
 - waivers/policy files;
@@ -67,13 +74,15 @@ Representative CLI checks:
 
 ```sh
 abigate check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
-# FAIL, exit 1: rhel8 FAIL, ubuntu24.04 PASS
+# FAIL, exit 1: rhel8 FAIL, ubuntu24.04 INCOMPLETE
+#   (version compatibility is checked; symbol presence is not modeled yet)
 
 abigate check fixtures/phase2/dynamic_glibc_2_28.elf --target rhel8,al2
-# FAIL, exit 1: rhel8 PASS, al2 FAIL
+# FAIL, exit 1: rhel8 INCOMPLETE, al2 FAIL
+#   (symbol-presence limitation is still reported while the ABI violation dominates)
 
 abigate check fixtures/phase2/gnu_property_v3.elf --target cpu:x86-64-v2,cpu:x86-64-v3,rhel10
-# FAIL, exit 1: v2 FAIL, v3 PASS, rhel10 PASS
+# FAIL, exit 1: v2 FAIL, v3 PASS (CPU-only), rhel10 INCOMPLETE (symbol presence)
 
 abigate check fixtures/phase2/glibc_private.elf --target rhel8
 # FAIL, exit 1: GLIBC_PRIVATE_SYMBOL

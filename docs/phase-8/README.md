@@ -104,7 +104,11 @@ unresolved content: exceeding a bound is an `ANALYSIS_LIMIT` finding.
 | No `linux/amd64` manifest in an OCI index | `ANALYSIS_LIMIT`, INCOMPLETE |
 | Nested image index (multi-arch inside a manifest) | `ANALYSIS_LIMIT`, INCOMPLETE |
 | Bare `.wh.` marker (no basename; invalid per the OCI layer spec) | `ANALYSIS_LIMIT`, INCOMPLETE, not applied |
-| Image with no surviving ELF object | Existing Phase 6/7 `UNSUPPORTED_INPUT` warning, INCOMPLETE |
+| Image with no surviving ELF object | Per-image `ANALYSIS_LIMIT` warning, INCOMPLETE; sibling images with ELF cannot mask it |
+| Layer payload that decompresses to a bare ELF object | Controlled input error naming the layer |
+| Symlink, hardlink, device/fifo, or other non-regular layer entry | `ANALYSIS_LIMIT`, INCOMPLETE, entry named |
+| Upper regular file replacing a lower-layer directory | `ANALYSIS_LIMIT`, INCOMPLETE; lower descendants are not analyzed |
+| Outer image archive reader omitted content | `RESOURCE_LIMIT`, INCOMPLETE |
 
 Dependency resolution (`$ORIGIN`/`DT_RUNPATH` against bundled members) is scoped
 **per image**: an object's `DT_NEEDED` is resolved only against files in the

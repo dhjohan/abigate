@@ -44,6 +44,14 @@ fn finding_classes(report: &serde_json::Value) -> Vec<&str> {
         .collect()
 }
 
+fn find_finding<'a>(report: &'a serde_json::Value, class: &str) -> Option<&'a serde_json::Value> {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == class)
+}
+
 #[test]
 fn glibc_2_28_passes_rhel8_and_fails_al2() {
     let (code, report, _stderr) = check_json(&[
@@ -54,12 +62,16 @@ fn glibc_2_28_passes_rhel8_and_fails_al2() {
     ]);
     assert_eq!(code, Some(1));
     assert_eq!(report["verdict"], "FAIL");
-    assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "PASS");
+    assert_eq!(
+        target_verdict(&report, "rhel8-x86_64")["verdict"],
+        "INCOMPLETE"
+    );
     assert_eq!(
         target_verdict(&report, "amazonlinux2-x86_64")["verdict"],
         "FAIL"
     );
     assert!(finding_classes(&report).contains(&"MISSING_SYMBOL_VERSION"));
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
 }
 
 #[test]
@@ -74,7 +86,7 @@ fn glibc_2_38_fails_rhel8_and_passes_ubuntu24() {
     assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "FAIL");
     assert_eq!(
         target_verdict(&report, "ubuntu24.04-x86_64")["verdict"],
-        "PASS"
+        "INCOMPLETE"
     );
     let finding = &report["findings"][0];
     assert_eq!(finding["class"], "MISSING_SYMBOL_VERSION");
@@ -97,7 +109,7 @@ fn glibcxx_and_cxxabi_are_evaluated_independently() {
     assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "FAIL");
     assert_eq!(
         target_verdict(&report, "ubuntu24.04-x86_64")["verdict"],
-        "PASS"
+        "INCOMPLETE"
     );
 
     let (code, report, _stderr) = check_json(&[
@@ -111,7 +123,7 @@ fn glibcxx_and_cxxabi_are_evaluated_independently() {
     assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "FAIL");
     assert_eq!(
         target_verdict(&report, "ubuntu24.04-x86_64")["verdict"],
-        "PASS"
+        "INCOMPLETE"
     );
 }
 
@@ -136,7 +148,10 @@ fn linkage_rules_separate_glibc_and_musl_loaders() {
         "rhel8,alpine",
     ]);
     assert_eq!(code, Some(1));
-    assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "PASS");
+    assert_eq!(
+        target_verdict(&report, "rhel8-x86_64")["verdict"],
+        "INCOMPLETE"
+    );
     assert_eq!(target_verdict(&report, "alpine-x86_64")["verdict"], "FAIL");
     assert!(finding_classes(&report).contains(&"LINKAGE_POLICY_VIOLATION"));
 
@@ -175,7 +190,10 @@ fn gnu_property_v3_fails_v2_and_passes_v3_and_rhel10() {
     assert_eq!(code, Some(1));
     assert_eq!(target_verdict(&report, "cpu:x86-64-v2")["verdict"], "FAIL");
     assert_eq!(target_verdict(&report, "cpu:x86-64-v3")["verdict"], "PASS");
-    assert_eq!(target_verdict(&report, "rhel10-x86_64")["verdict"], "PASS");
+    assert_eq!(
+        target_verdict(&report, "rhel10-x86_64")["verdict"],
+        "INCOMPLETE"
+    );
     assert!(finding_classes(&report).contains(&"DECLARED_ISA_UNSUPPORTED"));
 }
 
@@ -280,9 +298,10 @@ fn require_static_passes_fully_static_binary() {
 fn without_require_static_dynamic_binary_keeps_normal_verdicts() {
     let (code, report, _stderr) =
         check_json(&["check", &fixture("glibc_loader.elf"), "--target", "rhel8"]);
-    assert_eq!(code, Some(0));
+    assert_eq!(code, Some(2));
     assert_eq!(report["policy"]["require_static"], false);
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
 }
 
 #[test]
@@ -300,6 +319,68 @@ fn rpath_note_only_when_rpath_or_runpath_present() {
             .all(|n| !n.as_str().unwrap().contains("RPATH/RUNPATH recorded")),
         "unexpected RPATH note in {notes:?}"
     );
+}
+
+#[test]
+fn executable_program_segment_is_scanned_without_section_headers() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("sectionless_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2,cpu:x86-64-v3",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    assert_eq!(target_verdict(&report, "cpu:x86-64-v2")["verdict"], "FAIL");
+    assert_eq!(target_verdict(&report, "cpu:x86-64-v3")["verdict"], "PASS");
+    assert!(finding_classes(&report).contains(&"UNGUARDED_ISA"));
+    assert!(
+        report.to_string().contains("<executable PT_LOAD>"),
+        "executable program-header fallback must name its source"
+    );
+}
+
+#[test]
+fn gnu_property_notes_only_in_section_data_are_inspected() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("gnu_property_section_only.elf"),
+        "--target",
+        "cpu:x86-64-v2,cpu:x86-64-v3",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(target_verdict(&report, "cpu:x86-64-v2")["verdict"], "FAIL");
+    assert!(finding_classes(&report).contains(&"DECLARED_ISA_UNSUPPORTED"));
+    assert!(report.to_string().contains("bits 0x7"));
+}
+
+#[test]
+fn unknown_gnu_isa_requirement_bits_are_incomplete_not_silent() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("gnu_property_unknown.elf"),
+        "--target",
+        "cpu:x86-64-v3",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("unknown requirement bits");
+    assert!(finding["evidence"]
+        .as_str()
+        .is_some_and(|evidence| evidence.contains("unsupported requirement bits")));
+}
+
+#[test]
+fn glibc_versioned_shared_object_fails_musl_targets() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("shared_glibc_versioned.elf"),
+        "--target",
+        "alpine",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(finding_classes(&report).contains(&"LINKAGE_POLICY_VIOLATION"));
+    assert!(report.to_string().contains("memcpy@GLIBC_2.28"));
 }
 
 #[test]
