@@ -1,0 +1,9 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-bad-target"
+rule = "abigate.startup-isa-unsupported"
+object = "**/cpuid_dispatch.elf"
+feature = "avx2"
+targets = ["not-a-target-x86_64"]
+reason = "waiver targets must name resolved targets"

@@ -1,0 +1,7 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-uncertainty"
+rule = "abigate.analysis-limit"
+object = "wheelpkg/_native.so"
+reason = "uncertainty must never be waivable"

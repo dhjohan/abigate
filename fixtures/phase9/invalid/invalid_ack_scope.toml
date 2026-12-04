@@ -1,0 +1,7 @@
+targets = ["rhel8-x86_64"]
+
+[[acknowledged_incomplete]]
+id = "ack-analysis-limit"
+rule = "abigate.analysis-limit"
+object = "wheelpkg/_native.so"
+reason = "only unknown dispatch may be acknowledged"

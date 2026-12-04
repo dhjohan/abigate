@@ -1,0 +1,3 @@
+targets = ["rhel8-x86_64"]
+
+released = 2027-06-01

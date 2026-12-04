@@ -1,0 +1,14 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-startup-avx2"
+rule = "abigate.startup-isa-unsupported"
+object = "**/cpuid_dispatch.elf"
+feature = "avx2"
+reason = "audited: startup AVX2 use is behind a verified CPU check"
+
+[[acknowledged_incomplete]]
+id = "ack-cpuid-dispatch"
+rule = "abigate.unknown-dispatch"
+object = "**/cpuid_dispatch.elf"
+reason = "CPUID dispatch idiom audited; guarded at runtime by the verified check"

@@ -41,10 +41,21 @@ pub fn render_human(report: &Report) -> String {
             .as_deref()
             .map(|layer| format!(" layer={layer}"))
             .unwrap_or_default();
+        let policy_state = match (&finding.waiver, &finding.acknowledged) {
+            (Some(waiver), _) => format!(" waiver={waiver}"),
+            (None, Some(acknowledged)) => format!(" ack={acknowledged}"),
+            (None, None) => String::new(),
+        };
         let _ = writeln!(
             out,
-            "finding: {:?} severity={:?} artifact={}{}{} evidence={}\n",
-            finding.class, finding.severity, finding.artifact_path, object, layer, finding.evidence
+            "finding: {:?} severity={:?} artifact={}{}{}{} evidence={}\n",
+            finding.class,
+            finding.severity,
+            finding.artifact_path,
+            object,
+            layer,
+            policy_state,
+            finding.evidence
         );
     }
     out

@@ -1,0 +1,8 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-no-reason"
+rule = "abigate.missing-symbol-version"
+object = "wheelpkg/_native.so"
+symbol = "memcpy@GLIBC_2.38"
+reason = ""
