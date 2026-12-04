@@ -12,8 +12,9 @@ Package kind is decided by structure, not by file extension:
 
 - **Wheel**: a zip whose members include a `*.dist-info/WHEEL` file. Reported
   `format` is `wheel`.
-- **Node package**: a tar/tar.gz/tar.zst whose root contains `package.json`.
-  Reported `format` is `node-package`.
+- **Node package**: a tar/tar.gz/tar.zst whose root contains `package.json`, or
+  whose standard npm `package/package.json` metadata path is present. Reported
+  `format` is `node-package`.
 
 Anything else stays `tar`, `tar.gz`, `tar.zst`, or `zip` as in Phase 6.
 
@@ -60,13 +61,19 @@ checked against `*.dist-info/variant.json`:
     `PACKAGE_TAG_MISMATCH`.
 - Values that do not map to an x86-64 level (e.g. `v5`, `avx2`) are reported
   as `ANALYSIS_LIMIT` and never silently skipped.
-- Other namespaces and features are read and ignored; ordering and selection
-  are out of scope for a static gate.
+- A wheel `variant.json` must declare exactly one variant label for the wheel.
+  Multiple labels are malformed artifact input and exit `2`; abigate does not
+  evaluate a different variant's properties than the filename selected.
+- Other namespaces and features are no longer ignored: each nonempty
+  unsupported property produces `ANALYSIS_LIMIT`, because PEP 825 compatibility
+  requires at least one compatible value for every declared feature.
 
 ## Node native packages
 
-`package.json` is parsed under the same metadata size cap (1 MiB). When it
-declares `cpu`, `os`, or `libc`, each contained ELF object is compared:
+`package.json` is parsed under the same metadata size cap (1 MiB). Metadata over
+the cap is a `RESOURCE_LIMIT`/`ANALYSIS_LIMIT` case, not silently missing
+metadata. When `package.json` declares `cpu`, `os`, or `libc`, each contained
+ELF object is compared:
 
 - declared `cpu` (e.g. `x64`) against the object architecture → mismatch is a
   `PACKAGE_TAG_MISMATCH`;
@@ -91,10 +98,16 @@ Absent declarations are recorded as a coverage note; they are never assumed.
     with no `variant.json`, an unsupported `$schema` major version, a
     mismatched `variants` key, no `$schema` at all, a multi-value level list
     (`["v3","v2"]`), and an uninterpretable level value (`v5`),
-  - Node packages: consistent glibc declarations (PASS), contradictory
-    `cpu`/`libc` declarations (violations), and a musl addon that passes an
+  - Node packages: consistent glibc declarations (PASS without the symbol-presence
+    limitation), contradictory `cpu`/`libc` declarations (violations), and a
+    musl addon that passes an
     Alpine target and fails a glibc target.
-- `tests/phase7.rs`: 16 compiled-CLI integration tests covering detection,
+- adversarial fixtures: `node_npm_layout.tar.gz` (npm `package/package.json`
+  layout), `node_oversized_metadata.tar.gz` (metadata above the cap),
+  `*-x86_64_v2_invalid.whl` (two variant labels), and
+  `*-x86_64_v3_unsupported.whl` (valid PEP 825 metadata with an unsupported
+  property).
+- `tests/phase7.rs`: 20 compiled-CLI integration tests covering detection,
   tag ceilings, arch agreement, loader agreement, variant level-vs-target,
   variant under-declaration, missing variant metadata, unsupported schema,
   variant label mismatch, missing schema, multi-value level compatibility,
@@ -136,7 +149,8 @@ abigate check fixtures/phase7/wheelpkg_multilevel-1.2.3-cp311-cp311-manylinux_2_
 # PASS, exit 0: at least one declared level fits the target
 
 abigate check fixtures/phase7/node_native.tar.gz --target rhel8
-# PASS, exit 0: package.json cpu/os/libc agree with the addon
+# INCOMPLETE, exit 2: package.json cpu/os/libc agree with the addon,
+#   while symbol presence remains an explicit ANALYSIS_LIMIT
 ```
 
 ## Verified result

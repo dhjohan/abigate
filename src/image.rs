@@ -4,7 +4,9 @@ use serde_json::Value;
 
 use crate::archive::{self, ArchiveMember, MemberKind};
 use crate::error::{AppError, Result};
-use crate::input::{InputFormat, MAX_IMAGE_LAYERS, MAX_IMAGE_TOTAL_BYTES};
+use crate::input::{
+    MAX_IMAGE_COUNT, MAX_IMAGE_FILES, MAX_IMAGE_LAYERS, MAX_IMAGE_NOTES, MAX_IMAGE_TOTAL_BYTES,
+};
 
 pub const DOCKER_MANIFEST_MEMBER: &str = "manifest.json";
 pub const OCI_LAYOUT_MEMBER: &str = "oci-layout";
@@ -55,6 +57,9 @@ pub struct ImageResolution {
     pub whiteouts: usize,
     pub notes: Vec<String>,
     pub unresolved: Vec<String>,
+    pub accumulated_bytes: u64,
+    pub accumulated_files: usize,
+    pub note_count: usize,
 }
 
 struct LayerRef {
@@ -135,6 +140,12 @@ fn docker_resolution(members: &[ArchiveMember]) -> Result<ImageResolution> {
         return Ok(resolution);
     }
     for entry in entries {
+        if resolution.images.len() >= MAX_IMAGE_COUNT {
+            resolution.unresolved.push(format!(
+                "docker image archive exceeds the {MAX_IMAGE_COUNT}-image cap; later images were not analyzed"
+            ));
+            break;
+        }
         let reference = docker_reference(entry);
         let Some(layers) = entry.get("Layers").and_then(Value::as_array) else {
             resolution.unresolved.push(format!(
@@ -211,6 +222,12 @@ fn oci_resolution(members: &[ArchiveMember]) -> Result<ImageResolution> {
         return Ok(resolution);
     }
     for entry in selected {
+        if resolution.images.len() >= MAX_IMAGE_COUNT {
+            resolution.unresolved.push(format!(
+                "oci image archive exceeds the {MAX_IMAGE_COUNT}-image cap; later images were not analyzed"
+            ));
+            break;
+        }
         let digest = entry.get("digest").and_then(Value::as_str);
         let Some(digest) = digest else {
             resolution.unresolved.push(
@@ -260,6 +277,13 @@ fn oci_layer_refs(layers: &[Value], reference: &str) -> (Vec<LayerRef>, Vec<Stri
     let mut refs = Vec::new();
     let mut skipped = Vec::new();
     for (index, layer) in layers.iter().enumerate() {
+        if refs.len() >= MAX_IMAGE_LAYERS {
+            skipped.push(format!(
+                "image {reference} exceeds the {MAX_IMAGE_LAYERS}-layer cap at layer entry {}; later layer entries were not applied",
+                index + 1
+            ));
+            break;
+        }
         let Some(digest) = layer.get("digest").and_then(Value::as_str) else {
             skipped.push(format!(
                 "image {reference} layer entry {} declares no digest; it was not applied",
@@ -286,6 +310,13 @@ fn layer_refs(layers: &[Value], reference: &str) -> (Vec<LayerRef>, Vec<String>)
     let mut refs = Vec::new();
     let mut skipped = Vec::new();
     for (index, layer) in layers.iter().enumerate() {
+        if refs.len() >= MAX_IMAGE_LAYERS {
+            skipped.push(format!(
+                "image {reference} exceeds the {MAX_IMAGE_LAYERS}-layer cap at layer entry {}; later layer entries were not applied",
+                index + 1
+            ));
+            break;
+        }
         let Some(path) = layer.as_str() else {
             skipped.push(format!(
                 "image {reference} layer entry {} is not a string path; it was not applied",
@@ -324,17 +355,53 @@ fn empty_resolution(format: ImageFormat) -> ImageResolution {
         whiteouts: 0,
         notes: Vec::new(),
         unresolved: Vec::new(),
+        accumulated_bytes: 0,
+        accumulated_files: 0,
+        note_count: 0,
     }
+}
+
+fn record_bytes(record: &ImageRecord) -> u64 {
+    record.files.iter().fold(0u64, |total, file| {
+        total.saturating_add(file.data.len() as u64)
+    })
 }
 
 fn merge_record(resolution: &mut ImageResolution, record: ImageRecord) {
     resolution.layers += record.layers;
     resolution.whiteouts += record.whiteouts;
-    resolution.notes.extend(record.notes.iter().cloned());
+    let record_bytes = record_bytes(&record);
+    let next_bytes = resolution.accumulated_bytes.checked_add(record_bytes);
+    let next_files = resolution.accumulated_files.checked_add(record.files.len());
+    let within_budget = next_bytes.is_some_and(|bytes| bytes <= MAX_IMAGE_TOTAL_BYTES)
+        && next_files.is_some_and(|files| files <= MAX_IMAGE_FILES);
+    if within_budget {
+        resolution.accumulated_bytes = next_bytes.unwrap_or(u64::MAX);
+        resolution.accumulated_files = next_files.unwrap_or(usize::MAX);
+    } else {
+        resolution.unresolved.push(format!(
+            "image {} exceeds the aggregate image resource cap ({} bytes, {} files); it was not retained",
+            record.reference, MAX_IMAGE_TOTAL_BYTES, MAX_IMAGE_FILES
+        ));
+    }
+    let remaining_notes = MAX_IMAGE_NOTES.saturating_sub(resolution.note_count);
+    let keep = remaining_notes.min(record.notes.len());
+    resolution
+        .notes
+        .extend(record.notes.iter().take(keep).cloned());
+    resolution.note_count = resolution.note_count.saturating_add(record.notes.len());
+    if keep < record.notes.len() {
+        resolution.unresolved.push(
+            "image resolution exceeded the coverage-note cap; later notes were not retained"
+                .to_string(),
+        );
+    }
     resolution
         .unresolved
         .extend(record.unresolved.iter().cloned());
-    resolution.images.push(record);
+    if within_budget {
+        resolution.images.push(record);
+    }
 }
 
 fn resolve_image(
@@ -390,11 +457,28 @@ fn resolve_image(
         }
         for member in &contents.members {
             if member.kind != MemberKind::Regular {
+                let skip_reason = member.skip_reason.as_deref().unwrap_or("not extracted");
                 record.notes.push(format!(
                     "layer {} member {} was not applied: {}",
-                    layer.label,
-                    member.path,
-                    member.skip_reason.as_deref().unwrap_or("not extracted")
+                    layer.label, member.path, skip_reason
+                ));
+                if skip_reason == "directory entry" {
+                    if let Some(existing) = state.get(&member.path) {
+                        if existing.layer != layer.label {
+                            if let Some(removed) = state.remove(&member.path) {
+                                total_bytes = total_bytes.saturating_sub(removed.data.len() as u64);
+                            }
+                            record.unresolved.push(format!(
+                                "layer {} replaces lower-layer file {} with a directory; filesystem type resolution is incomplete",
+                                layer.label, member.path
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                record.unresolved.push(format!(
+                    "layer {} member {} is a {} and is not modeled by image resolution",
+                    layer.label, member.path, skip_reason
                 ));
                 continue;
             }
@@ -405,6 +489,13 @@ fn resolve_image(
                 ));
                 continue;
             };
+            if let Some(conflict) = same_layer_descendant(&state, &path, &layer.label) {
+                record.unresolved.push(format!(
+                    "layer {} carries conflicting file and directory entries below {path}; {conflict} is not a valid final-filesystem path",
+                    layer.label
+                ));
+                continue;
+            }
             let Some(name) = path.rsplit('/').next() else {
                 continue;
             };
@@ -452,6 +543,18 @@ fn resolve_image(
                 continue;
             }
             let incoming = u64::try_from(member.data.len()).unwrap_or(u64::MAX);
+            let removed_descendants = remove_descendants(&mut state, &path, &layer.label);
+            if removed_descendants.entries > 0 {
+                total_bytes = total_bytes.saturating_sub(removed_descendants.bytes);
+                record.notes.push(format!(
+                    "layer {} replaces a lower-layer directory at {path}; {} lower-layer member(s) were removed",
+                    layer.label, removed_descendants.entries
+                ));
+                record.unresolved.push(format!(
+                    "layer {} replaces a lower-layer directory at {path}; filesystem type resolution is incomplete",
+                    layer.label
+                ));
+            }
             let replaced = state.get(&path).map_or(0, |file| file.data.len() as u64);
             if total_bytes
                 .saturating_sub(replaced)
@@ -520,14 +623,44 @@ fn remove_tree(
     removed
 }
 
-fn load_layer_tar(label: &str, bytes: &[u8]) -> Result<archive::ArchiveContents> {
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        archive::extract(bytes, InputFormat::TarGz, label)
-    } else if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        archive::extract(bytes, InputFormat::TarZst, label)
-    } else {
-        archive::tar_members(bytes)
+fn same_layer_descendant(
+    state: &BTreeMap<String, ImageFile>,
+    path: &str,
+    current_layer: &str,
+) -> Option<String> {
+    let prefix = format!("{path}/");
+    state
+        .iter()
+        .find(|(candidate, file)| file.layer == current_layer && candidate.starts_with(&prefix))
+        .map(|(candidate, _)| candidate.clone())
+}
+
+fn remove_descendants(
+    state: &mut BTreeMap<String, ImageFile>,
+    directory: &str,
+    current_layer: &str,
+) -> RemovedTree {
+    let prefix = format!("{directory}/");
+    let victims: Vec<String> = state
+        .iter()
+        .filter(|(path, file)| file.layer != current_layer && path.starts_with(&prefix))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let mut removed = RemovedTree {
+        entries: 0,
+        bytes: 0,
+    };
+    for path in victims {
+        if let Some(file) = state.remove(&path) {
+            removed.entries += 1;
+            removed.bytes = removed.bytes.saturating_add(file.data.len() as u64);
+        }
     }
+    removed
+}
+
+fn load_layer_tar(label: &str, bytes: &[u8]) -> Result<archive::ArchiveContents> {
+    archive::load_layer_tar(label, bytes)
 }
 
 #[cfg(test)]
@@ -781,6 +914,44 @@ mod tests {
     }
 
     #[test]
+    fn upper_regular_file_hides_lower_layer_directory_contents() {
+        let layer_one = tar_bytes(&[("app/a/b", b"hidden")]);
+        let layer_two = tar_bytes(&[("app/a", b"visible")]);
+        let members = docker_members(
+            &[("l1/layer.tar", &layer_one), ("l2/layer.tar", &layer_two)],
+            &["l1/layer.tar", "l2/layer.tar"],
+        );
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let paths: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["app/a"]);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("directory")));
+    }
+
+    #[test]
+    fn compressed_bare_elf_layer_is_not_a_valid_layer_changeset() {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder
+            .write_all(b"\x7fELFnot-a-real-tar-layer")
+            .expect("compress bare ELF");
+        let layer = encoder.finish().expect("finish gzip stream");
+        let members = docker_members(&[("l1/layer.tar", &layer)], &["l1/layer.tar"]);
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        assert_eq!(resolution.images[0].files, [] as [ImageFile; 0]);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("bare ELF object")));
+    }
+
+    #[test]
     fn later_layers_override_with_topmost_provenance() {
         let layer_one = tar_bytes(&[("app/server", b"first")]);
         let layer_two = tar_bytes(&[("app/server", b"second")]);
@@ -863,7 +1034,10 @@ mod tests {
             .notes
             .iter()
             .any(|note| note.contains("unsafe")));
-        assert_eq!(resolution.unresolved, [] as [String; 0]);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("unsafe member path")));
     }
 
     #[test]

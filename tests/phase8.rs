@@ -105,13 +105,14 @@ fn opaque_directory_marker_drops_every_lower_layer_member_below_it() {
         "--target",
         "rhel8,x86-64-v2",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert!(
-        finding_classes(&report).is_empty(),
+        !finding_classes(&report).contains(&"MISSING_SYMBOL_VERSION"),
         "the future-version library below the opaque directory must be gone: {:?}",
         finding_classes(&report)
     );
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
     assert!(!has_member(&report, "libone"));
     assert!(!has_member(&report, "libtwo"));
     assert!(has_member(&report, "usr/lib/libthree.so.1"));
@@ -179,8 +180,9 @@ fn multi_image_archive_analyzes_every_image_with_its_own_provenance() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|finding| finding["object_path"] == "app/db"),
-        "the clean second image must not contribute a finding"
+            .any(|finding| finding["object_path"] == "app/db"
+                && finding["class"] != "ANALYSIS_LIMIT"),
+        "the clean second image must not contribute a compatibility violation"
     );
 }
 
@@ -247,15 +249,15 @@ fn oci_layout_resolves_amd64_with_blob_digest_provenance() {
 }
 
 #[test]
-fn oci_clean_layout_passes() {
+fn oci_clean_layout_is_incomplete_for_symbol_modeling() {
     let (code, report, _stderr) = check_json(&[
         "check",
         &fixture("oci_clean"),
         "--target",
         "rhel8,x86-64-v2",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert_eq!(
         artifact_format(&report, &fixture("oci_clean")),
         Some("oci-image")
@@ -324,13 +326,14 @@ fn whiteout_of_a_directory_removes_the_whole_subtree() {
         "--target",
         "rhel8,x86-64-v2",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert!(
-        finding_classes(&report).is_empty(),
+        !finding_classes(&report).contains(&"MISSING_SYMBOL_VERSION"),
         "the future-version library in the whited-out directory must be gone: {:?}",
         finding_classes(&report)
     );
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
     assert!(!has_member(&report, "usr/lib/widget/libcore.so.1"));
     assert!(!has_member(&report, "usr/lib/widget/libaux.so.1"));
     assert!(has_member(&report, "usr/lib/libkeep.so.1"));
@@ -360,9 +363,10 @@ fn escaping_layer_member_paths_are_not_applied() {
         "--target",
         "rhel8,x86-64-v2",
     ]);
-    assert_eq!(code, Some(0));
-    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
     assert!(!has_member(&report, "escape.so.1"));
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
     assert!(has_member(&report, "usr/lib/libkeep.so.1"));
     assert!(report["coverage"]["notes"]
         .as_array()

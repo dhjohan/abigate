@@ -1,5 +1,5 @@
 use object::elf;
-use object::read::elf::{ElfFile64, ProgramHeader};
+use object::read::elf::{ElfFile64, ProgramHeader, SectionHeader};
 use object::read::{ImportFlags, NameOrOrdinal, Object, ObjectSymbol};
 use object::{Architecture, Endianness};
 
@@ -109,6 +109,11 @@ fn declared_level_from_bits(bits: u32) -> Option<&'static str> {
     }
 }
 
+pub const SUPPORTED_GNU_ISA_1_MASK: u32 = elf::GNU_PROPERTY_X86_ISA_1_BASELINE
+    | elf::GNU_PROPERTY_X86_ISA_1_V2
+    | elf::GNU_PROPERTY_X86_ISA_1_V3
+    | elf::GNU_PROPERTY_X86_ISA_1_V4;
+
 pub fn parse(bytes: &[u8]) -> Result<ElfFile64<'_, Endianness>> {
     ElfFile64::<Endianness>::parse(bytes).map_err(|error| input_error("header", error))
 }
@@ -128,6 +133,9 @@ pub fn inspect(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
         kind: format!("{:?}", file.kind()).to_lowercase(),
         ..ElfFacts::default()
     };
+
+    let mut isa_bits: u32 = 0;
+    let mut saw_property = false;
 
     for segment in file.elf_program_headers() {
         let p_type = segment.p_type(endian);
@@ -153,15 +161,50 @@ pub fn inspect(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
                                 let bits = property
                                     .data_u32(endian)
                                     .map_err(|error| input_error("property data", error))?;
-                                facts.gnu_property_isa_needed_bits = Some(bits);
-                                facts.declared_isa_level =
-                                    declared_level_from_bits(bits).map(str::to_string);
+                                isa_bits |= bits;
+                                saw_property = true;
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    for section in file.sections() {
+        let raw_section = section.elf_section_header();
+        if raw_section.sh_type(endian) != elf::SHT_NOTE {
+            continue;
+        }
+        if let Some(mut notes) = raw_section
+            .notes(endian, data)
+            .map_err(|error| input_error("section note", error))?
+        {
+            while let Some(note) = notes
+                .next()
+                .map_err(|error| input_error("section note", error))?
+            {
+                if let Some(mut properties) = note.gnu_properties(endian) {
+                    while let Some(property) = properties
+                        .next()
+                        .map_err(|error| input_error("section property", error))?
+                    {
+                        if property.pr_type() == elf::GNU_PROPERTY_X86_ISA_1_NEEDED {
+                            let bits = property
+                                .data_u32(endian)
+                                .map_err(|error| input_error("section property data", error))?;
+                            isa_bits |= bits;
+                            saw_property = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if saw_property {
+        facts.gnu_property_isa_needed_bits = Some(isa_bits);
+        facts.declared_isa_level = declared_level_from_bits(isa_bits).map(str::to_string);
     }
 
     let dynamic = file

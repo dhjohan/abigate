@@ -46,6 +46,8 @@ pub struct AnalyzedArtifact {
     pub node: Option<NodeDeclarations>,
     pub image: Option<ImageSummary>,
     pub notes: Vec<String>,
+    pub unresolved: Vec<String>,
+    pub resource_limits: Vec<String>,
 }
 
 pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<AnalyzedArtifact> {
@@ -69,6 +71,8 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                 node: None,
                 image: None,
                 notes,
+                unresolved: Vec::new(),
+                resource_limits: Vec::new(),
             })
         }
         InputFormat::Tar | InputFormat::TarGz | InputFormat::TarZst | InputFormat::Zip => {
@@ -86,6 +90,8 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                 "input is not a raw ELF or a supported package; Phase 8 supports raw ELF, tar, tar.gz, tar.zst, zip, wheels, Node packages, and docker/OCI image archives"
                     .to_string(),
             ],
+            unresolved: Vec::new(),
+            resource_limits: Vec::new(),
         }),
     }
 }
@@ -159,12 +165,34 @@ fn package_members(members: &[ArchiveMember]) -> Vec<PackageMember<'_>> {
         .collect()
 }
 
-fn metadata_bytes<'a>(members: &'a [PackageMember<'a>], name: &str) -> Option<&'a [u8]> {
-    let member = package::find_package_member(members, name)?;
-    if member.data.len() > package::MAX_PACKAGE_METADATA_BYTES {
-        return None;
+#[derive(Clone, Copy, Debug)]
+enum MetadataRead<'data> {
+    Missing,
+    TooLarge,
+    Found(&'data [u8]),
+}
+
+fn metadata_read<'data>(members: &'data [PackageMember<'data>], name: &str) -> MetadataRead<'data> {
+    match package::find_package_member(members, name) {
+        Some(member) if member.data.len() > package::MAX_PACKAGE_METADATA_BYTES => {
+            MetadataRead::TooLarge
+        }
+        Some(member) => MetadataRead::Found(member.data),
+        None => MetadataRead::Missing,
     }
-    Some(member.data)
+}
+
+fn metadata_read_exact<'data>(
+    members: &'data [PackageMember<'data>],
+    name: &str,
+) -> MetadataRead<'data> {
+    match package::find_exact_member(members, name) {
+        Some(member) if member.data.len() > package::MAX_PACKAGE_METADATA_BYTES => {
+            MetadataRead::TooLarge
+        }
+        Some(member) => MetadataRead::Found(member.data),
+        None => MetadataRead::Missing,
+    }
 }
 
 fn looks_like_platform_tag(component: &str) -> bool {
@@ -186,13 +214,27 @@ fn filename_variant_label(path: &Path) -> Option<String> {
     Some(label.to_string())
 }
 
-fn wheel_declarations(path: &Path, members: &[PackageMember<'_>]) -> Result<WheelDeclarations> {
+fn wheel_declarations(
+    path: &Path,
+    members: &[PackageMember<'_>],
+    unresolved: &mut Vec<String>,
+) -> Result<WheelDeclarations> {
     let mut declarations = WheelDeclarations::default();
     let mut notes = Vec::new();
     let dist_info = package::dist_info_prefix(members);
     if let Some(prefix) = &dist_info {
-        if let Some(data) = metadata_bytes(members, &format!("{prefix}/WHEEL")) {
-            declarations.tags = package::parse_wheel_tags_file(data);
+        match metadata_read(members, &format!("{prefix}/WHEEL")) {
+            MetadataRead::Found(data) => {
+                declarations.tags = package::parse_wheel_tags_file(data);
+            }
+            MetadataRead::TooLarge => {
+                declarations.metadata_limit = Some(format!("{prefix}/WHEEL"));
+                unresolved.push(format!(
+                    "wheel metadata {prefix}/WHEEL exceeds the {} byte metadata cap; its declarations were not evaluated",
+                    package::MAX_PACKAGE_METADATA_BYTES
+                ));
+            }
+            MetadataRead::Missing => {}
         }
     }
     if declarations.tags.is_empty() {
@@ -206,15 +248,23 @@ fn wheel_declarations(path: &Path, members: &[PackageMember<'_>]) -> Result<Whee
         let variant_path = dist_info
             .as_ref()
             .map(|prefix| format!("{prefix}/variant.json"));
-        let variant_data = variant_path
+        match variant_path
             .as_deref()
-            .and_then(|path| metadata_bytes(members, path));
-        match variant_data {
-            Some(data) => {
+            .map(|path| metadata_read(members, path))
+        {
+            Some(MetadataRead::Found(data)) => {
                 let variant = package::parse_variant_json(data)?;
                 declarations.variant = Some(variant);
             }
-            None => {
+            Some(MetadataRead::TooLarge) => {
+                let path = variant_path.unwrap_or_default();
+                declarations.metadata_limit = Some(path.clone());
+                unresolved.push(format!(
+                    "wheel metadata {path} exceeds the {} byte metadata cap; variant consistency was not evaluated",
+                    package::MAX_PACKAGE_METADATA_BYTES
+                ));
+            }
+            None | Some(MetadataRead::Missing) => {
                 notes.push(format!(
                     "wheel filename declares variant label {label} but no variant metadata was found"
                 ));
@@ -225,21 +275,44 @@ fn wheel_declarations(path: &Path, members: &[PackageMember<'_>]) -> Result<Whee
     Ok(declarations)
 }
 
-fn node_declarations(members: &[PackageMember<'_>]) -> Result<NodeDeclarations> {
-    let Some(data) = metadata_bytes(members, "package.json") else {
-        return Ok(NodeDeclarations::default());
-    };
-    let mut declarations = package::parse_node_package_json(data)?;
-    if declarations.declared_cpu.is_empty()
-        && declarations.declared_os.is_empty()
-        && declarations.declared_libc.is_empty()
-    {
-        declarations.notes.push(
-            "package.json declares no cpu/os/libc fields; platform declarations were not checked"
-                .to_string(),
-        );
+fn node_declarations(
+    members: &[PackageMember<'_>],
+    metadata_path: &str,
+    unresolved: &mut Vec<String>,
+) -> Result<NodeDeclarations> {
+    match metadata_read_exact(members, metadata_path) {
+        MetadataRead::Found(data) => {
+            let mut declarations = package::parse_node_package_json(data)?;
+            if declarations.declared_cpu.is_empty()
+                && declarations.declared_os.is_empty()
+                && declarations.declared_libc.is_empty()
+            {
+                declarations.notes.push(
+                    "package.json declares no cpu/os/libc fields; platform declarations were not checked"
+                        .to_string(),
+                );
+            }
+            Ok(declarations)
+        }
+        MetadataRead::TooLarge => {
+            unresolved.push(format!(
+                "Node metadata {metadata_path} exceeds the {} byte metadata cap; its declarations were not evaluated",
+                package::MAX_PACKAGE_METADATA_BYTES
+            ));
+            Ok(NodeDeclarations::default())
+        }
+        MetadataRead::Missing => Ok(NodeDeclarations::default()),
     }
-    Ok(declarations)
+}
+
+fn node_metadata_path(members: &[PackageMember<'_>]) -> Option<String> {
+    if package::find_exact_member(members, "package.json").is_some() {
+        Some("package.json".to_string())
+    } else if package::find_exact_member(members, "package/package.json").is_some() {
+        Some("package/package.json".to_string())
+    } else {
+        None
+    }
 }
 
 fn detect_kind(format: InputFormat, members: &[PackageMember<'_>]) -> Option<PackageKind> {
@@ -252,7 +325,7 @@ fn detect_kind(format: InputFormat, members: &[PackageMember<'_>]) -> Option<Pac
             }
         }
         InputFormat::TarGz | InputFormat::TarZst | InputFormat::Tar => {
-            if members.iter().any(|member| member.path == "package.json") {
+            if node_metadata_path(members).is_some() {
                 Some(PackageKind::NodePackage)
             } else {
                 None
@@ -270,7 +343,6 @@ struct ElfMemberInput<'a> {
 
 fn analyze_elf_members(
     members: &[ElfMemberInput<'_>],
-    index_paths: Vec<String>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<AnalyzedObject>> {
     let mut elf_members: Vec<(&ElfMemberInput<'_>, ElfFacts)> = Vec::new();
@@ -290,6 +362,10 @@ fn analyze_elf_members(
         );
     }
 
+    let index_paths: Vec<String> = elf_members
+        .iter()
+        .map(|(member, _)| member.object_path.to_string())
+        .collect();
     let index = PackageIndex::from_members(index_paths);
 
     let mut objects = Vec::with_capacity(elf_members.len());
@@ -339,10 +415,18 @@ fn analyze_image(
 ) -> Result<AnalyzedArtifact> {
     let path_string = path.display().to_string();
     let mut notes: Vec<String> = contents.notes.clone();
-    let resolution = image::resolve(image_format, &contents.members)?;
-    notes.extend(resolution.notes);
+    let mut resource_limits: Vec<String> = Vec::new();
+    if contents.incomplete {
+        resource_limits.push(format!(
+            "{} image archive outer reader omitted content under an explicit read budget; analysis is incomplete",
+            image_format.format()
+        ));
+    }
+    let mut resolution = image::resolve(image_format, &contents.members)?;
+    notes.extend(resolution.notes.clone());
     let multiple = resolution.images.len() > 1;
     let mut objects: Vec<AnalyzedObject> = Vec::new();
+    let mut images_without_elf: Vec<String> = Vec::new();
     for record in &resolution.images {
         let mut inputs: Vec<ElfMemberInput<'_>> = Vec::new();
         let mut index_paths: Vec<String> = Vec::new();
@@ -361,7 +445,16 @@ fn analyze_image(
                 layer: Some(layer),
             });
         }
-        objects.extend(analyze_elf_members(&inputs, index_paths, &mut notes)?);
+        let image_objects = analyze_elf_members(&inputs, &mut notes)?;
+        if image_objects.is_empty() {
+            images_without_elf.push(record.reference.clone());
+        }
+        objects.extend(image_objects);
+    }
+    for reference in &images_without_elf {
+        resolution.unresolved.push(format!(
+            "image {reference} resolves no analyzable ELF object"
+        ));
     }
     let files = resolution
         .images
@@ -392,6 +485,8 @@ fn analyze_image(
         node: None,
         image: Some(summary),
         notes,
+        unresolved: Vec::new(),
+        resource_limits,
     })
 }
 
@@ -402,6 +497,14 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
         return analyze_image(path, image_format, &contents);
     }
     let mut notes: Vec<String> = contents.notes.clone();
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut resource_limits: Vec<String> = Vec::new();
+    if contents.incomplete {
+        resource_limits.push(format!(
+            "{} archive reader omitted content under an explicit read budget; analysis is incomplete",
+            format.as_str()
+        ));
+    }
     let package_members = package_members(&contents.members);
     notes.push(format!(
         "{} archive enumerates {} member(s)",
@@ -425,22 +528,14 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
             layer: None,
         });
     }
-    let objects = analyze_elf_members(
-        &elf_inputs,
-        contents
-            .members
-            .iter()
-            .map(|member| member.path.clone())
-            .collect(),
-        &mut notes,
-    )?;
+    let objects = analyze_elf_members(&elf_inputs, &mut notes)?;
 
     let mut artifact_format = format.as_str();
     let mut wheel = None;
     let mut node = None;
     match detect_kind(format, &package_members) {
         Some(PackageKind::Wheel) => {
-            let declarations = wheel_declarations(path, &package_members)?;
+            let declarations = wheel_declarations(path, &package_members, &mut unresolved)?;
             notes.extend(declarations.notes.clone());
             notes.push(
                 "input recognized as a wheel by its .dist-info layout; platform tag and variant metadata were read"
@@ -450,12 +545,14 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
             wheel = Some(declarations);
         }
         Some(PackageKind::NodePackage) => {
-            let declarations = node_declarations(&package_members)?;
+            let metadata_path =
+                node_metadata_path(&package_members).unwrap_or_else(|| "package.json".to_string());
+            let declarations =
+                node_declarations(&package_members, &metadata_path, &mut unresolved)?;
             notes.extend(declarations.notes.clone());
-            notes.push(
-                "input recognized as a Node package by its root package.json; declared cpu/os/libc were read"
-                    .to_string(),
-            );
+            notes.push(format!(
+                "input recognized as a Node package by {metadata_path}; declared cpu/os/libc were read"
+            ));
             artifact_format = PackageKind::NodePackage.format();
             node = Some(declarations);
         }
@@ -475,6 +572,8 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
         node,
         image: None,
         notes,
+        unresolved,
+        resource_limits,
     })
 }
 
