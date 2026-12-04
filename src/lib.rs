@@ -13,6 +13,7 @@ pub mod image;
 pub mod input;
 pub mod model;
 pub mod package;
+pub mod policy;
 pub mod report;
 pub mod scan;
 pub mod targets;

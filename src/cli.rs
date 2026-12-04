@@ -7,7 +7,7 @@ use crate::analyze;
 use crate::error::{AppError, Result};
 use crate::evaluate;
 use crate::input;
-use crate::model::{ArtifactSummary, PolicyEcho, Report};
+use crate::model::{AcknowledgmentEcho, ArtifactSummary, PolicyEcho, Report, WaiverEcho};
 use crate::report;
 use crate::targets::Dataset;
 
@@ -40,8 +40,9 @@ struct CheckArgs {
     #[arg(required = true)]
     artifacts: Vec<PathBuf>,
 
-    /// Target IDs or aliases, comma-separated or repeated.
-    #[arg(long = "target", value_delimiter = ',', required = true)]
+    /// Target IDs or aliases, comma-separated or repeated. Optional only when
+    /// `.abigate.toml` (or `--policy`) supplies defaults.
+    #[arg(long = "target", value_delimiter = ',')]
     targets: Vec<String>,
 
     /// Override the CPU baseline for OS targets only, e.g. x86-64-v3.
@@ -49,9 +50,9 @@ struct CheckArgs {
     #[arg(long = "cpu")]
     cpu: Option<String>,
 
-    /// Output format for stdout.
-    #[arg(long = "format", value_enum, default_value = "human")]
-    format: OutputFormat,
+    /// Output format for stdout. Defaults to human, or the policy default.
+    #[arg(long = "format", value_enum)]
+    format: Option<OutputFormat>,
 
     /// Also write the JSON report to this path.
     #[arg(long = "json")]
@@ -64,6 +65,18 @@ struct CheckArgs {
     /// Fail artifacts that are dynamically linked (`PT_INTERP` or `DT_NEEDED`).
     #[arg(long = "require-static")]
     require_static: bool,
+
+    /// Load this policy file instead of auto-discovering `.abigate.toml`.
+    #[arg(long = "policy")]
+    policy: Option<PathBuf>,
+
+    /// Ignore any `.abigate.toml`; never combined with `--policy`.
+    #[arg(long = "no-policy")]
+    no_policy: bool,
+
+    /// Exit 2 when a policy waiver or acknowledgment matches no finding.
+    #[arg(long = "strict-waivers")]
+    strict_waivers: bool,
 }
 
 #[must_use]
@@ -101,7 +114,22 @@ fn run_command(cli: Cli) -> Result<i32> {
 
 fn run_check(args: &CheckArgs) -> Result<i32> {
     let dataset = Dataset::embedded()?;
-    let profiles = dataset.resolve_targets(&args.targets, args.cpu.as_deref())?;
+    let policy = load_policy(args)?;
+    let requested_targets = if args.targets.is_empty() {
+        policy
+            .as_ref()
+            .map(|policy| policy.defaults.targets.clone())
+            .unwrap_or_default()
+    } else {
+        args.targets.clone()
+    };
+    if requested_targets.is_empty() {
+        return Err(AppError::Config(
+            "--target is required unless a policy file supplies defaults; neither was provided"
+                .to_string(),
+        ));
+    }
+    let profiles = dataset.resolve_targets(&requested_targets, args.cpu.as_deref())?;
 
     for artifact in &args.artifacts {
         if !artifact.exists() {
@@ -143,20 +171,72 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
         analyzed.push(artifact);
     }
 
+    // CLI flags replace policy defaults for targets and format, and add to
+    // policy opt-ins (allow_incomplete, require_static).
+    let allow_incomplete = args.allow_incomplete
+        || policy
+            .as_ref()
+            .is_some_and(|policy| policy.defaults.allow_incomplete);
+    let require_static = args.require_static
+        || policy
+            .as_ref()
+            .is_some_and(|policy| policy.defaults.require_static);
+    let format = args
+        .format
+        .or_else(|| {
+            policy
+                .as_ref()
+                .and_then(|policy| policy.defaults.format.as_deref())
+                .map(|format| match format {
+                    "json" => OutputFormat::Json,
+                    _ => OutputFormat::Human,
+                })
+        })
+        .unwrap_or(OutputFormat::Human);
+
     let evaluation = evaluate::evaluate(
         dataset,
         &profiles,
         &analyzed,
-        evaluate::Policy {
-            require_static: args.require_static,
+        &evaluate::Policy {
+            require_static,
+            waivers: policy
+                .as_ref()
+                .map(|policy| policy.waivers.clone())
+                .unwrap_or_default(),
+            acknowledgments: policy
+                .as_ref()
+                .map(|policy| policy.acknowledgments.clone())
+                .unwrap_or_default(),
         },
     )?;
+    if args.strict_waivers {
+        let mut unused = evaluation.policy_usage.unused_waivers.clone();
+        unused.extend(evaluation.policy_usage.unused_acknowledgments.clone());
+        if !unused.is_empty() {
+            return Err(AppError::Config(format!(
+                "policy entries matched no finding (strict waivers): {}",
+                unused.join(", ")
+            )));
+        }
+    }
     let report = Report::new(
         dataset.dataset_version.clone(),
         PolicyEcho {
-            path: None,
-            allow_incomplete: args.allow_incomplete,
-            require_static: args.require_static,
+            path: policy.as_ref().map(|policy| policy.path.clone()),
+            sha256: policy.as_ref().map(|policy| policy.sha256.clone()),
+            allow_incomplete,
+            require_static,
+            waivers: WaiverEcho {
+                total: evaluation.policy_usage.waivers_total,
+                applied: evaluation.policy_usage.waivers_applied,
+                unused: evaluation.policy_usage.unused_waivers.clone(),
+            },
+            acknowledgments: AcknowledgmentEcho {
+                total: evaluation.policy_usage.acknowledgments_total,
+                applied: evaluation.policy_usage.acknowledgments_applied,
+                unused: evaluation.policy_usage.unused_acknowledgments.clone(),
+            },
         },
         evaluation.targets,
         artifacts,
@@ -164,8 +244,26 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
         evaluation.coverage,
     );
 
-    emit(&report, args.format, args.json.as_deref())?;
-    Ok(report.exit_code(args.allow_incomplete))
+    emit(&report, format, args.json.as_deref())?;
+    Ok(report.exit_code(allow_incomplete))
+}
+
+/// Load the policy for this invocation, or none. `--policy` replaces
+/// auto-discovery; `--no-policy` disables it; combining the two is an error.
+/// Auto-discovery looks only in the current working directory, and a
+/// discovered but malformed file is a controlled error rather than being
+/// silently ignored.
+fn load_policy(args: &CheckArgs) -> Result<Option<crate::policy::PolicyFile>> {
+    match (args.no_policy, args.policy.as_deref()) {
+        (true, Some(_)) => Err(AppError::Config(
+            "--no-policy cannot be combined with --policy".to_string(),
+        )),
+        (true, None) => Ok(None),
+        (false, Some(path)) => crate::policy::PolicyFile::load(path).map(Some),
+        (false, None) => {
+            crate::policy::PolicyFile::load_if_present(Path::new(crate::policy::POLICY_FILE_NAME))
+        }
+    }
 }
 
 fn emit_diagnostic(message: &str) {

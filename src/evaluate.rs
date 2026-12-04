@@ -17,13 +17,29 @@ pub struct Evaluation {
     pub findings: Vec<Finding>,
     pub targets: Vec<TargetVerdict>,
     pub coverage: AnalysisCoverage,
+    pub policy_usage: PolicyUsage,
 }
 
-/// CLI-invoked policy switches that affect evaluation. File-based policy
-/// (`.abigate.toml`) is a later phase; this keeps the shape stable.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Phase 9 accounting for policy entries. Unmatched entries stay visible in
+/// the report (and `--strict-waivers` fails on them) instead of being silently
+/// dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PolicyUsage {
+    pub waivers_total: usize,
+    pub waivers_applied: usize,
+    pub acknowledgments_total: usize,
+    pub acknowledgments_applied: usize,
+    pub unused_waivers: Vec<String>,
+    pub unused_acknowledgments: Vec<String>,
+}
+
+/// Evaluation policy: CLI switches plus the loaded `.abigate.toml` waivers and
+/// acknowledgments. `require_static` is the effective value (CLI or policy).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     pub require_static: bool,
+    pub waivers: Vec<crate::policy::Waiver>,
+    pub acknowledgments: Vec<crate::policy::Acknowledgment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +113,7 @@ fn push_finding_at(findings: &mut Vec<Finding>, paths: &ObjectPaths, draft: Find
         requirement: draft.requirement,
         targets: draft.targets,
         waiver: None,
+        acknowledged: None,
     });
 }
 
@@ -196,7 +213,7 @@ pub fn evaluate(
     dataset: &Dataset,
     profiles: &[TargetProfile],
     artifacts: &[AnalyzedArtifact],
-    policy: Policy,
+    policy: &Policy,
 ) -> Result<Evaluation> {
     let mut findings: Vec<Finding> = Vec::new();
     let mut coverage = AnalysisCoverage::default();
@@ -337,11 +354,95 @@ pub fn evaluate(
         );
     }
 
+    let policy_usage = apply_policy(profiles, &mut findings, policy)?;
     let targets = build_target_verdicts(profiles, &findings)?;
     Ok(Evaluation {
         findings,
         targets,
         coverage,
+        policy_usage,
+    })
+}
+
+/// Apply waivers and acknowledgments to already-produced findings, in a
+/// deterministic order (waiver entries sorted by id). Waived findings stay in
+/// the report with their waiver id; acknowledged findings keep the
+/// `INCOMPLETE` verdict and only stop blocking the exit code. Any policy entry
+/// that matched nothing is reported, never dropped silently.
+fn apply_policy(
+    profiles: &[TargetProfile],
+    findings: &mut [Finding],
+    policy: &Policy,
+) -> Result<PolicyUsage> {
+    for waiver in &policy.waivers {
+        if let Some(targets) = waiver.targets.as_ref() {
+            for target in targets {
+                if !profiles.iter().any(|profile| &profile.id == target) {
+                    return Err(AppError::Config(format!(
+                        "policy waiver {:?} names unknown target {:?}",
+                        waiver.id, target
+                    )));
+                }
+            }
+        }
+    }
+    let mut waivers = policy.waivers.clone();
+    waivers.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut acknowledgments = policy.acknowledgments.clone();
+    acknowledgments.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let mut applied: BTreeSet<String> = BTreeSet::new();
+    for finding in findings.iter_mut() {
+        if let Some(waiver) = waivers
+            .iter()
+            .find(|waiver| crate::policy::waiver_applies(waiver, finding))
+        {
+            finding.waiver = Some(waiver.id.clone());
+            applied.insert(waiver.id.clone());
+        }
+        if finding.waiver.is_none() {
+            if let Some(ack) = acknowledgments
+                .iter()
+                .find(|ack| crate::policy::acknowledgment_applies(ack, finding))
+            {
+                finding.acknowledged = Some(ack.id.clone());
+                applied.insert(ack.id.clone());
+            }
+        }
+    }
+    let mut unused_waivers = Vec::new();
+    for waiver in &policy.waivers {
+        if !applied.contains(&waiver.id) {
+            unused_waivers.push(waiver.id.clone());
+        }
+    }
+    let mut unused_acknowledgments = Vec::new();
+    for acknowledgment in &policy.acknowledgments {
+        if !applied.contains(&acknowledgment.id) {
+            unused_acknowledgments.push(acknowledgment.id.clone());
+        }
+    }
+    unused_waivers.sort();
+    unused_waivers.dedup();
+    unused_acknowledgments.sort();
+    unused_acknowledgments.dedup();
+    let waivers_applied = policy
+        .waivers
+        .iter()
+        .filter(|waiver| applied.contains(&waiver.id))
+        .count();
+    let acknowledgments_applied = policy
+        .acknowledgments
+        .iter()
+        .filter(|ack| applied.contains(&ack.id))
+        .count();
+    Ok(PolicyUsage {
+        waivers_total: policy.waivers.len(),
+        waivers_applied,
+        acknowledgments_total: policy.acknowledgments.len(),
+        acknowledgments_applied,
+        unused_waivers,
+        unused_acknowledgments,
     })
 }
 
@@ -352,7 +453,7 @@ fn evaluate_object(
     findings: &mut Vec<Finding>,
     coverage: &mut AnalysisCoverage,
     totals: &mut CoverageTotals,
-    policy: Policy,
+    policy: &Policy,
 ) {
     let elf = &object.elf;
 
@@ -1314,6 +1415,7 @@ fn build_target_verdicts(
                 abi_kind: format!("{:?}", profile.abi.kind).to_lowercase(),
                 verdict,
                 root_causes,
+                provisional: profile.provisional,
             }
         })
         .collect())
@@ -2121,6 +2223,7 @@ mod tests {
             requirement: None,
             targets: vec!["absent".to_string()],
             waiver: None,
+            acknowledged: None,
         }];
 
         let error = build_target_verdicts(&profiles, &findings)
@@ -2142,6 +2245,7 @@ mod tests {
             requirement: None,
             targets: vec![target.to_string()],
             waiver: waiver.map(str::to_string),
+            acknowledged: None,
         }
     }
 
@@ -2214,7 +2318,7 @@ mod tests {
             &mut findings,
             &mut coverage,
             &mut totals,
-            Policy::default(),
+            &Policy::default(),
         );
         assert!(findings
             .iter()
@@ -2255,5 +2359,127 @@ mod tests {
                 "unknown_instructions".to_string()
             ]
         );
+    }
+
+    fn policy_waiver(id: &str) -> crate::policy::Waiver {
+        crate::policy::Waiver {
+            id: id.to_string(),
+            rule: FindingClass::MissingSymbolVersion.rule_id().to_string(),
+            reason: "verified backport".to_string(),
+            artifact: None,
+            object: Some("app/_native.so".to_string()),
+            symbol: Some("memcpy@GLIBC_2.38".to_string()),
+            feature: None,
+            targets: None,
+        }
+    }
+
+    fn symbol_finding(target: &str) -> Finding {
+        Finding {
+            id: FindingClass::MissingSymbolVersion.rule_id().to_string(),
+            class: FindingClass::MissingSymbolVersion,
+            severity: Severity::Violation,
+            artifact_path: "app.tar".to_string(),
+            object_path: "app/_native.so".to_string(),
+            layer: None,
+            location: None,
+            evidence: "memcpy@GLIBC_2.38 is not in the target symbol dataset".to_string(),
+            requirement: Some(Requirement::Symbol(SymbolRequirement {
+                soname: "libc.so.6".to_string(),
+                namespace: "GLIBC".to_string(),
+                symbol: "memcpy".to_string(),
+                version: "2.38".to_string(),
+                raw_version: Some("GLIBC_2.38".to_string()),
+            })),
+            targets: vec![target.to_string()],
+            waiver: None,
+            acknowledged: None,
+        }
+    }
+
+    #[test]
+    fn applied_waiver_marks_the_finding_and_keeps_it_visible() {
+        let profiles = vec![os_profile()];
+        let mut findings = vec![symbol_finding(&profiles[0].id)];
+        let policy = Policy {
+            waivers: vec![policy_waiver("w-1")],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings[0].waiver.as_deref(), Some("w-1"));
+        assert_eq!(findings[0].acknowledged, None);
+        assert_eq!(usage.waivers_applied, 1);
+        assert_eq!(usage.unused_waivers, [] as [String; 0]);
+        assert_eq!(usage.unused_acknowledgments, [] as [String; 0]);
+        let verdicts = build_target_verdicts(&profiles, &findings).expect("verdicts build");
+        assert_eq!(verdicts[0].verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn unmatched_waiver_is_reported_not_dropped() {
+        let profiles = vec![os_profile()];
+        let mut findings = vec![symbol_finding(&profiles[0].id)];
+        let mut waiver = policy_waiver("w-1");
+        waiver.symbol = Some("memcpy@GLIBC_2.28".to_string());
+        let policy = Policy {
+            waivers: vec![waiver],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings[0].waiver, None);
+        assert_eq!(usage.waivers_applied, 0);
+        assert_eq!(usage.unused_waivers, ["w-1".to_string()]);
+        assert_eq!(usage.unused_acknowledgments, [] as [String; 0]);
+        let verdicts = build_target_verdicts(&profiles, &findings).expect("verdicts build");
+        assert_eq!(verdicts[0].verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn acknowledgment_marks_dispatch_without_waiving_it() {
+        let profiles = vec![os_profile()];
+        let mut dispatch = symbol_finding(&profiles[0].id);
+        dispatch.id = FindingClass::UnknownDispatch.rule_id().to_string();
+        dispatch.class = FindingClass::UnknownDispatch;
+        dispatch.severity = Severity::Warning;
+        dispatch.requirement = None;
+        dispatch.location = Some(Location {
+            file_offset: None,
+            virtual_address: None,
+            section: None,
+            symbol_or_function: Some("memchr_avx2".to_string()),
+        });
+        let mut findings = vec![dispatch];
+        let policy = Policy {
+            acknowledgments: vec![crate::policy::Acknowledgment {
+                id: "ack-1".to_string(),
+                object: "app/*".to_string(),
+                reason: "runtime CPU check".to_string(),
+                artifact: None,
+                function: Some("memchr_avx2".to_string()),
+            }],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings[0].acknowledged.as_deref(), Some("ack-1"));
+        assert_eq!(findings[0].waiver, None);
+        assert_eq!(usage.acknowledgments_applied, 1);
+        assert_eq!(usage.unused_waivers, [] as [String; 0]);
+        assert_eq!(usage.unused_acknowledgments, [] as [String; 0]);
+    }
+
+    #[test]
+    fn waiver_for_unknown_target_is_a_controlled_error() {
+        let profiles = vec![os_profile()];
+        let mut findings = vec![symbol_finding(&profiles[0].id)];
+        let mut waiver = policy_waiver("w-1");
+        waiver.targets = Some(vec!["debian12-x86_64".to_string()]);
+        let policy = Policy {
+            waivers: vec![waiver],
+            ..Policy::default()
+        };
+        let error = apply_policy(&profiles, &mut findings, &policy)
+            .expect_err("unknown waiver targets must not silently pass");
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("unknown target"));
     }
 }
