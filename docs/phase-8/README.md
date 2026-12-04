@@ -98,10 +98,18 @@ unresolved content: exceeding a bound is an `ANALYSIS_LIMIT` finding.
 |---|---|
 | `manifest.json` / `index.json` present but unparseable as its expected shape | Not detected as an image (analyzed as a plain archive) |
 | Layer path in `manifest.json` not present in the archive | `ANALYSIS_LIMIT`, INCOMPLETE, layer named in the evidence |
+| Layer entry that is not a string (docker) or has a missing/unsupported digest (OCI) | `ANALYSIS_LIMIT`, INCOMPLETE, entry index named — never silently dropped from the layer list |
+| Layer tar unreadable, or its read hit a budget (including a compressed layer that inflates past the cap) | `ANALYSIS_LIMIT`, INCOMPLETE; the layer's notes are forwarded to coverage |
 | Manifest blob digest not present, or not valid JSON | `ANALYSIS_LIMIT`, INCOMPLETE, digest named |
 | No `linux/amd64` manifest in an OCI index | `ANALYSIS_LIMIT`, INCOMPLETE |
 | Nested image index (multi-arch inside a manifest) | `ANALYSIS_LIMIT`, INCOMPLETE |
+| Bare `.wh.` marker (no basename; invalid per the OCI layer spec) | `ANALYSIS_LIMIT`, INCOMPLETE, not applied |
 | Image with no surviving ELF object | Existing Phase 6/7 `UNSUPPORTED_INPUT` warning, INCOMPLETE |
+
+Dependency resolution (`$ORIGIN`/`DT_RUNPATH` against bundled members) is scoped
+**per image**: an object's `DT_NEEDED` is resolved only against files in the
+same image's final filesystem, so a library shipped by a sibling image in a
+multi-image archive never resolves another image's dependency.
 
 ## Provenance
 
@@ -148,12 +156,18 @@ requires:
     layer 3) with digest provenance `[3/3]`,
   - `oci_multiplatform.tar`: arm64 + amd64 index, only amd64 analyzed,
   - `oci_no_amd64.tar`: arm64-only index,
-  - `oci_missing_blob.tar`: index references an absent manifest blob.
-- `tests/phase8.rs`: 19 compiled-CLI integration tests covering detection,
+  - `oci_missing_blob.tar`: index references an absent manifest blob,
+  - `oci_nested_index.tar`: a manifest blob that is itself an image index,
+  - `docker_gz_bomb_layer.tar`: a gzip layer that inflates past the per-layer
+    read budget while staying small on disk,
+  - `docker_multi_image_dep.tar`: two images where a `DT_NEEDED` library exists
+    only in the sibling image (per-image dependency isolation).
+- `tests/phase8.rs`: 22 compiled-CLI integration tests covering detection,
   whiteout removal, opaque directories, directory whiteouts, override
-  provenance, multi-image analysis, missing layer/blob, platform selection,
-  non-image manifests, empty manifests, compressed layers, escaping member
-  paths, determinism, and human-output provenance.
+  provenance, multi-image analysis and per-image dependency isolation,
+  missing layer/blob, platform selection, nested indexes, over-budget
+  compressed layers, non-image manifests, empty manifests, compressed layers,
+  escaping member paths, determinism, and human-output provenance.
 - `src/image.rs` unit tests additionally pin the overlay rules for directory
   whiteouts, the layer-count cap, and unsafe member paths.
 - `src/image.rs` unit tests pin the overlay rules (whiteout file, opaque
@@ -184,9 +198,9 @@ abigate check fixtures/phase8/oci_layout.tar --target rhel8,x86-64-v2
 
 Verified locally on 2026-12-03:
 
-- `python scripts/check.py` exits 0: 92 library tests, 13 generic CLI,
+- `python scripts/check.py` exits 0: 102 library tests, 13 generic CLI,
   15 Phase 2, 9 Phase 3, 19 Phase 4, 7 Phase 5, 16 Phase 6, 16 Phase 7,
-  19 Phase 8, 3 property tests, plus the dependency spike.
+  22 Phase 8, 3 property tests, plus the dependency spike.
 - Runtime smoke: `cargo run -- check fixtures/phase2/static_no_interp.elf
   --target rhel8` → `PASS`, exit 0.
 - No new production dependencies; the Linux-target dependency audit is clean.

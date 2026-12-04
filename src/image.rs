@@ -142,8 +142,9 @@ fn docker_resolution(members: &[ArchiveMember]) -> Result<ImageResolution> {
             ));
             continue;
         };
-        let refs: Vec<LayerRef> = layer_refs(layers);
-        let record = resolve_image(members, &reference, &refs);
+        let (refs, skipped) = layer_refs(layers, &reference);
+        resolution.unresolved.extend(skipped);
+        let record = resolve_image(members, &reference, &refs, MAX_IMAGE_TOTAL_BYTES);
         merge_record(&mut resolution, record);
     }
     Ok(resolution)
@@ -247,40 +248,57 @@ fn oci_resolution(members: &[ArchiveMember]) -> Result<ImageResolution> {
             ));
             continue;
         };
-        let refs = oci_layer_refs(layers);
-        let record = resolve_image(members, &reference, &refs);
+        let (refs, skipped) = oci_layer_refs(layers, &reference);
+        resolution.unresolved.extend(skipped);
+        let record = resolve_image(members, &reference, &refs, MAX_IMAGE_TOTAL_BYTES);
         merge_record(&mut resolution, record);
     }
     Ok(resolution)
 }
 
-fn oci_layer_refs(layers: &[Value]) -> Vec<LayerRef> {
-    layers
-        .iter()
-        .enumerate()
-        .filter_map(|(index, layer)| {
-            let digest = layer.get("digest").and_then(Value::as_str)?;
-            let lookup = oci_blob_path(digest)?;
-            Some(LayerRef {
-                lookup,
-                label: format!("{digest} [{}/{}]", index + 1, layers.len()),
-            })
-        })
-        .collect()
+fn oci_layer_refs(layers: &[Value], reference: &str) -> (Vec<LayerRef>, Vec<String>) {
+    let mut refs = Vec::new();
+    let mut skipped = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
+        let Some(digest) = layer.get("digest").and_then(Value::as_str) else {
+            skipped.push(format!(
+                "image {reference} layer entry {} declares no digest; it was not applied",
+                index + 1
+            ));
+            continue;
+        };
+        let Some(lookup) = oci_blob_path(digest) else {
+            skipped.push(format!(
+                "image {reference} layer entry {} declares digest {digest}, which is not a supported sha256 digest; it was not applied",
+                index + 1
+            ));
+            continue;
+        };
+        refs.push(LayerRef {
+            lookup,
+            label: format!("{digest} [{}/{}]", index + 1, layers.len()),
+        });
+    }
+    (refs, skipped)
 }
 
-fn layer_refs(layers: &[Value]) -> Vec<LayerRef> {
-    layers
-        .iter()
-        .enumerate()
-        .filter_map(|(index, layer)| {
-            let path = layer.as_str()?;
-            Some(LayerRef {
-                lookup: path.to_string(),
-                label: format!("{path} [{}/{}]", index + 1, layers.len()),
-            })
-        })
-        .collect()
+fn layer_refs(layers: &[Value], reference: &str) -> (Vec<LayerRef>, Vec<String>) {
+    let mut refs = Vec::new();
+    let mut skipped = Vec::new();
+    for (index, layer) in layers.iter().enumerate() {
+        let Some(path) = layer.as_str() else {
+            skipped.push(format!(
+                "image {reference} layer entry {} is not a string path; it was not applied",
+                index + 1
+            ));
+            continue;
+        };
+        refs.push(LayerRef {
+            lookup: path.to_string(),
+            label: format!("{path} [{}/{}]", index + 1, layers.len()),
+        });
+    }
+    (refs, skipped)
 }
 
 #[must_use]
@@ -319,14 +337,19 @@ fn merge_record(resolution: &mut ImageResolution, record: ImageRecord) {
     resolution.images.push(record);
 }
 
-fn resolve_image(members: &[ArchiveMember], reference: &str, refs: &[LayerRef]) -> ImageRecord {
+fn resolve_image(
+    members: &[ArchiveMember],
+    reference: &str,
+    refs: &[LayerRef],
+    byte_cap: u64,
+) -> ImageRecord {
     let mut state: BTreeMap<String, ImageFile> = BTreeMap::new();
     let mut record = ImageRecord {
         reference: reference.to_string(),
         files: Vec::new(),
         notes: Vec::new(),
         unresolved: Vec::new(),
-        layers: refs.len(),
+        layers: 0,
         whiteouts: 0,
     };
     let mut total_bytes: u64 = 0;
@@ -355,6 +378,16 @@ fn resolve_image(members: &[ArchiveMember], reference: &str, refs: &[LayerRef]) 
                 continue;
             }
         };
+        record.layers += 1;
+        for note in &contents.notes {
+            record.notes.push(format!("layer {}: {note}", layer.label));
+        }
+        if contents.incomplete {
+            record.unresolved.push(format!(
+                "image {reference} layer {} is incomplete: its tar stream hit a read budget and some of its members were not applied",
+                layer.label
+            ));
+        }
         for member in &contents.members {
             if member.kind != MemberKind::Regular {
                 record.notes.push(format!(
@@ -397,6 +430,13 @@ fn resolve_image(members: &[ArchiveMember], reference: &str, refs: &[LayerRef]) 
                 continue;
             }
             if let Some(target_name) = name.strip_prefix(WHITEOUT_PREFIX) {
+                if target_name.is_empty() {
+                    record.unresolved.push(format!(
+                        "layer {} carries an invalid bare .wh. marker; it was not applied",
+                        layer.label
+                    ));
+                    continue;
+                }
                 let target = if directory.is_empty() {
                     target_name.to_string()
                 } else {
@@ -416,10 +456,10 @@ fn resolve_image(members: &[ArchiveMember], reference: &str, refs: &[LayerRef]) 
             if total_bytes
                 .saturating_sub(replaced)
                 .saturating_add(incoming)
-                > MAX_IMAGE_TOTAL_BYTES
+                > byte_cap
             {
                 record.unresolved.push(format!(
-                    "image {reference} final filesystem exceeds the {MAX_IMAGE_TOTAL_BYTES}-byte cap at {path}; later layers were not applied"
+                    "image {reference} final filesystem exceeds the {byte_cap}-byte cap at {path}; later layers were not applied"
                 ));
                 break;
             }
@@ -824,6 +864,107 @@ mod tests {
             .iter()
             .any(|note| note.contains("unsafe")));
         assert_eq!(resolution.unresolved, [] as [String; 0]);
+    }
+
+    #[test]
+    fn bare_whiteout_marker_is_rejected_instead_of_clearing_the_image() {
+        let layer_one = tar_bytes(&[("usr/lib/libkeep.so.1", b"keep")]);
+        let layer_two = tar_bytes(&[(".wh.", b"")]);
+        let members = docker_members(
+            &[("l1/layer.tar", &layer_one), ("l2/layer.tar", &layer_two)],
+            &["l1/layer.tar", "l2/layer.tar"],
+        );
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let files: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(files, ["usr/lib/libkeep.so.1"]);
+        assert_eq!(resolution.whiteouts, 0);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("bare .wh. marker")));
+    }
+
+    #[test]
+    fn non_string_docker_layer_entry_is_unresolved_not_dropped() {
+        let members = vec![member(
+            "manifest.json",
+            br#"[{"Config": "cfg.json", "RepoTags": ["demo:1.0"], "Layers": ["l1/layer.tar", 42]}]"#,
+        )];
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("not a string path")));
+    }
+
+    #[test]
+    fn unsupported_oci_layer_digest_is_unresolved_not_dropped() {
+        let index = format!(
+            r#"{{"schemaVersion": 2, "manifests": [{{"digest": "sha256:{}", "platform": {{"architecture": "amd64", "os": "linux"}}}}]}}"#,
+            "c".repeat(64)
+        );
+        let manifest = r#"{"schemaVersion": 2, "layers": [{"digest": "sha512:abcd", "size": 1}]}"#;
+        let members = vec![
+            member("oci-layout", br#"{"imageLayoutVersion": "1.0.0"}"#),
+            member("index.json", index.as_bytes()),
+            member(
+                &format!("blobs/sha256/{}", "c".repeat(64)),
+                manifest.as_bytes(),
+            ),
+        ];
+        let resolution = resolve(ImageFormat::Oci, &members).expect("oci resolves");
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("not a supported sha256 digest")));
+    }
+
+    #[test]
+    fn a_layer_that_is_not_a_tar_stream_is_unresolved() {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder
+            .write_all(b"plain text, not a tar")
+            .expect("compress text");
+        let gz = encoder.finish().expect("finish gzip stream");
+        let members = docker_members(&[("l1/layer.tar", &gz)], &["l1/layer.tar"]);
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("incomplete")));
+        assert_eq!(resolution.images[0].files, [] as [ImageFile; 0]);
+    }
+
+    #[test]
+    fn byte_cap_marks_the_image_unresolved() {
+        let layer = tar_bytes(&[("big.bin", &[7u8; 16])]);
+        let members = vec![member("l1/layer.tar", &layer)];
+        let refs = vec![LayerRef {
+            lookup: "l1/layer.tar".to_string(),
+            label: "l1/layer.tar [1/1]".to_string(),
+        }];
+        let record = resolve_image(&members, "demo:1.0", &refs, 8);
+        assert!(record
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("byte cap")));
+        assert_eq!(record.files, [] as [ImageFile; 0]);
+    }
+
+    #[test]
+    fn applied_layer_count_reflects_only_layers_that_were_applied() {
+        let members = docker_members(
+            &[("l1/layer.tar", &tar_bytes(&[("app/x", b"x")]))],
+            &["l1/layer.tar", "absent/layer.tar"],
+        );
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        assert_eq!(resolution.layers, 1);
+        assert_eq!(resolution.unresolved.len(), 1);
     }
 
     #[test]

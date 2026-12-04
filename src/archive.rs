@@ -50,6 +50,10 @@ pub struct ArchiveMember {
 pub struct ArchiveContents {
     pub members: Vec<ArchiveMember>,
     pub notes: Vec<String>,
+    /// True when the reader knowingly left content out (budget caps, unreadable
+    /// payload, zip64 sentinels). Callers that analyze only `members` must
+    /// surface this as uncertainty rather than treat the archive as complete.
+    pub incomplete: bool,
 }
 
 pub(crate) fn tar_members(data: &[u8]) -> Result<ArchiveContents> {
@@ -76,6 +80,7 @@ fn over_budget(format: &str) -> ArchiveContents {
         notes: vec![format!(
             "{format} payload expands past the {MAX_ARCHIVE_TOTAL_BYTES}-byte decompression budget; no member was analyzed"
         )],
+        incomplete: true,
     }
 }
 
@@ -95,6 +100,7 @@ fn finish_compressed(
             return Ok(ArchiveContents {
                 members: Vec::new(),
                 notes: vec!["compressed ELF member has an unusable name".to_string()],
+                incomplete: true,
             });
         };
         Ok(ArchiveContents {
@@ -107,6 +113,7 @@ fn finish_compressed(
             notes: vec![format!(
                 "compressed payload holds a single bare ELF object ({bare_name}), not a tar stream"
             )],
+            incomplete: false,
         })
     } else {
         Ok(ArchiveContents {
@@ -114,6 +121,7 @@ fn finish_compressed(
             notes: vec![
                 "decompressed payload is neither a tar stream nor an ELF object".to_string(),
             ],
+            incomplete: true,
         })
     }
 }
@@ -393,6 +401,7 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                             "archive entry cap ({}) reached; remaining members were not enumerated",
                             budget.entries
                         ));
+                        contents.incomplete = true;
                         break;
                     }
                 } else if let Some(path) = normalize_member_path(&effective) {
@@ -433,6 +442,7 @@ fn budget_exceeded(
             "member {path} declares {size} bytes, above the per-entry budget ({}); it was not analyzed",
             budget.entry_bytes
         ));
+        contents.incomplete = true;
         return Some(BudgetExceeded { is_terminal: false });
     }
     if total.saturating_add(size) > budget.total_bytes {
@@ -440,6 +450,7 @@ fn budget_exceeded(
             "archive decompressed payload exceeds the total budget ({}); analysis stopped at member {path}",
             budget.total_bytes
         ));
+        contents.incomplete = true;
         return Some(BudgetExceeded { is_terminal: true });
     }
     None
@@ -485,7 +496,7 @@ fn find_eocd(data: &[u8]) -> Option<usize> {
     found
 }
 
-fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>)> {
+fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>, bool)> {
     let mut notes: Vec<String> = Vec::new();
     let eocd = find_eocd(data)
         .ok_or_else(|| input_error("zip end-of-central-directory", "record not found"))?;
@@ -500,8 +511,9 @@ fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>)> {
             "zip64 markers present in the end-of-central-directory record; zip64 entries are not analyzed in Phase 6"
                 .to_string(),
         );
-        return Ok((Vec::new(), notes));
+        return Ok((Vec::new(), notes, true));
     }
+
     let central_start = usize::try_from(central_offset)
         .map_err(|_| input_error("zip central directory", "offset is out of bounds"))?;
     let central_end = central_start
@@ -560,14 +572,15 @@ fn read_zip_entries(data: &[u8]) -> Result<(Vec<ZipEntry>, Vec<String>)> {
             "zip central directory has trailing bytes after the last complete record".to_string(),
         );
     }
-    Ok((entries, notes))
+    Ok((entries, notes, false))
 }
 
 fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
-    let (entries, notes) = read_zip_entries(data)?;
+    let (entries, notes, incomplete) = read_zip_entries(data)?;
     let mut contents = ArchiveContents {
         members: Vec::new(),
         notes,
+        incomplete,
     };
     let mut total: u64 = 0;
     for entry in entries {
@@ -673,6 +686,7 @@ fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                 "member {} expands above the archive budget ({} byte entry cap, {} byte total cap); it was not analyzed",
                 path, budget.entry_bytes, budget.total_bytes
             ));
+            contents.incomplete = true;
             continue;
         }
         total = total.saturating_add(decoded_len);
@@ -801,6 +815,14 @@ mod tests {
             .notes
             .iter()
             .any(|note| note.contains("per-entry budget")));
+        assert!(contents.incomplete, "dropped content must be signaled");
+    }
+
+    #[test]
+    fn fully_read_archive_is_not_marked_incomplete() {
+        let data = tar_bytes(&[("app.elf", 8, b'0', b"APPBIN01")]);
+        let contents = read_tar(&data, budget()).expect("tar parses");
+        assert!(!contents.incomplete);
     }
 
     #[test]
