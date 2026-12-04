@@ -415,6 +415,67 @@ fn multi_layer_oci_image_resolves_whiteouts_and_overrides() {
 }
 
 #[test]
+fn over_budget_compressed_layer_is_incomplete_not_silent() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("docker_gz_bomb_layer"),
+        "--target",
+        "rhel8,x86-64-v2",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("budget warning");
+    let evidence = finding["evidence"].as_str().unwrap();
+    assert!(evidence.contains("l2/layer.tar"), "evidence: {evidence}");
+    assert!(evidence.contains("incomplete"), "evidence: {evidence}");
+    assert!(
+        has_member(&report, "app/tool"),
+        "the first layer is still analyzed"
+    );
+}
+
+#[test]
+fn dependency_index_is_per_image_not_shared_across_images() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("docker_multi_image_dep"),
+        "--target",
+        "rhel8,x86-64-v2",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "UNRESOLVED_DEPENDENCY").expect("unresolved edge");
+    assert_eq!(finding["object_path"], "app/web");
+    assert!(finding["evidence"]
+        .as_str()
+        .is_some_and(|evidence| evidence.contains("libhelper.so.1")));
+    assert!(
+        !report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["class"] == "BUNDLED_DEPENDENCY"),
+        "a library from the db image must not resolve web's DT_NEEDED"
+    );
+}
+
+#[test]
+fn nested_oci_image_index_is_incomplete() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("oci_nested_index"),
+        "--target",
+        "rhel8,x86-64-v2",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("nested index warning");
+    assert!(finding["evidence"]
+        .as_str()
+        .is_some_and(|evidence| evidence.contains("nested image index")));
+}
+
+#[test]
 fn phase8_output_is_deterministic() {
     let (_, first, _stderr) = check_json(&[
         "check",

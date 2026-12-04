@@ -342,14 +342,13 @@ fn analyze_image(
     let resolution = image::resolve(image_format, &contents.members)?;
     notes.extend(resolution.notes);
     let multiple = resolution.images.len() > 1;
-    let mut inputs: Vec<ElfMemberInput<'_>> = Vec::new();
-    let mut index_paths: Vec<String> = Vec::new();
+    let mut objects: Vec<AnalyzedObject> = Vec::new();
     for record in &resolution.images {
+        let mut inputs: Vec<ElfMemberInput<'_>> = Vec::new();
+        let mut index_paths: Vec<String> = Vec::new();
         for file in &record.files {
             index_paths.push(file.path.clone());
         }
-    }
-    for record in &resolution.images {
         for file in &record.files {
             let layer = if multiple {
                 format!("{} :: {}", record.reference, file.layer)
@@ -362,8 +361,8 @@ fn analyze_image(
                 layer: Some(layer),
             });
         }
+        objects.extend(analyze_elf_members(&inputs, index_paths, &mut notes)?);
     }
-    let objects = analyze_elf_members(&inputs, index_paths, &mut notes)?;
     let files = resolution
         .images
         .iter()

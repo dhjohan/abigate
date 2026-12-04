@@ -387,6 +387,64 @@ def main() -> None:
         tar_bytes({"app/server": app_future}),
     ]))
 
+    # 18. A gzip layer that inflates past the 256 MiB per-archive budget;
+    # the compressed member itself stays a few hundred KB.
+    bomb_path = out / "docker_gz_bomb_layer.tar"
+    write_docker(bomb_path, [{
+        "Config": "cfg.json",
+        "RepoTags": ["bomb:1"],
+        "Layers": ["l1/layer.tar", "l2/layer.tar"],
+    }], {
+        "cfg.json": json_bytes({}),
+        "l1/layer.tar": tar_bytes({"app/tool": app_baseline}),
+        "l2/layer.tar": gz_bytes(b"\x00" * (256 * 1024 * 1024 + 1024)),
+    })
+    bomb_size = bomb_path.stat().st_size
+    assert bomb_size < 1024 * 1024, bomb_size
+    print("gz bomb archive size (well under 1 MB):", bomb_size)
+
+    # 19. Two images where the first image's DT_NEEDED is satisfied only by a
+    # library that lives in the second image: a per-image dependency index
+    # must leave libhelper.so.1 unresolved.
+    write_docker(out / "docker_multi_image_dep.tar", [
+        {"Config": "cfg1.json", "RepoTags": ["web:1.0"], "Layers": ["w1/layer.tar"]},
+        {"Config": "cfg2.json", "RepoTags": ["db:2.0"], "Layers": ["d1/layer.tar"]},
+    ], {
+        "cfg1.json": json_bytes({}),
+        "cfg2.json": json_bytes({}),
+        "w1/layer.tar": tar_bytes({"app/web": build_elf(
+            text=BASELINE,
+            interp=GLIBC_LOADER,
+            needed=["libhelper.so.1"],
+            runpath="$ORIGIN",
+            imports=[BASE_IMPORT],
+        )}),
+        "d1/layer.tar": tar_bytes({"app/libhelper.so.1": lib_baseline}),
+    })
+
+    # 20. An OCI layout whose index points at a nested (child) image index
+    # with an empty manifest list.
+    nested = compact_json({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [],
+    })
+    nested_index = json_bytes({
+        "schemaVersion": 2,
+        "manifests": [{
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "digest": "sha256:" + sha256_hex(nested),
+            "size": len(nested),
+            "platform": dict(AMD64),
+            "annotations": {"org.opencontainers.image.ref.name": "nested:1.0"},
+        }],
+    })
+    write(out / "oci_nested_index.tar", tar_bytes({
+        "oci-layout": OCI_LAYOUT_HEADER,
+        "index.json": nested_index,
+        f"blobs/sha256/{sha256_hex(nested)}": nested,
+    }))
+
 
 if __name__ == "__main__":
     main()
