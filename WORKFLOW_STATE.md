@@ -36,10 +36,12 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 8++ | `phase8-review-fixes` | [#54](https://github.com/dhjohan/abigate/pull/54) | merged | closed the review's silent-unknown gaps across archives, images, ELF, dependency resolution, and packages |
 | docs | `docs-phase8-review-counts` | [#55](https://github.com/dhjohan/abigate/pull/55) | merged | Phase 8 review-fix test counts |
 | hardening | `cs-high-severity-fixes` | [#56](https://github.com/dhjohan/abigate/pull/56) | merged | sixteen high-severity no-silent-unknown review findings fixed with unit and compiled-CLI regressions |
+| hardening | `cs-medium-low-fixes` | [#57](https://github.com/dhjohan/abigate/pull/57) | merged | hardened medium/low findings across archive parsing, dependency resolution, Node/wheel evaluation, coverage accounting, human output, CI/MSRV/reproducibility, and licensing |
+| docs / low fixes | `cs-residual-low-fixes` | [#58](https://github.com/dhjohan/abigate/pull/58) | merged | strict OCI digest syntax, ambiguous multi-`dist-info` wheels reported instead of first-wins, deterministic-output documentation corrected |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
-In progress on `cs-medium-low-fixes`: verification/CI/documentation hardening with no Rust source changes — RustSec `advisories` in CI and nightly supply-chain checks, a pinned MSRV job (1.88.0, the verified locked-graph MSRV; see release gates), a release-build smoke job, job timeouts with least-privilege permissions, the dataset/fixture reproducibility gate, the exact-package-name dependency purity audit, generator host determinism (UTF-8 LF dataset, pinned zip `create_system`), `LICENSE-MIT`/`LICENSE-APACHE`, living-doc sync, and the documented analysis-deadline release gate (`docs/ci.md`).
+Merged: `cs-medium-low-fixes` (#57) closed the review's medium/low findings and integrated the CI improvements above: RustSec advisories, pinned MSRV 1.88.0, release smoke, job timeouts, least-privilege permissions, the dataset/fixture reproducibility gate, exact-package-name dependency purity audit, host-independent generator output, `LICENSE-MIT`/`LICENSE-APACHE`, and the documented internal-analysis-deadline release gate. `cs-residual-low-fixes` (#58) closed the remaining low-severity correctness and documentation items.
 
 ## Current capability snapshot
 
@@ -78,7 +80,7 @@ Not implemented yet:
 
 ## Latest verification
 
-On branch `cs-medium-low-fixes`, locally with Rust `1.100.1` on 2026-12-04,
+On `main` at `c85461d`, locally with Rust `1.100.1` on 2026-12-04,
 `cargo test --workspace --all-targets --locked` passes with:
 
 ```text
@@ -99,7 +101,7 @@ On branch `cs-medium-low-fixes`, locally with Rust `1.100.1` on 2026-12-04,
 
 The counts were verified against the suite output after the Phase 8 review fixes and the high-severity no-silent-unknown fixes merged; the 106-library/15-Phase-2 figures recorded before those merges are obsolete.
 
-Runtime smokes re-verified on this branch (exit codes and verdicts recorded):
+Runtime smokes re-verified on `main` after #57/#58 (exit codes and verdicts recorded):
 
 ```text
 cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8
@@ -142,9 +144,7 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 
 ## Next action
 
-`cs-medium-low-fixes` (verification/CI/documentation hardening, no Rust
-source changes) is ready for review and merge. After it merges, the next
-phase branch is Phase 9 (policy files, waivers, SARIF):
+The medium/low hardening work is merged. The next phase branch is Phase 9 (policy files, waivers, SARIF):
 
 ```sh
 git switch main
