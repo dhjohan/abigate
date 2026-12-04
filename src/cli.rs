@@ -26,6 +26,18 @@ struct Cli {
 enum Commands {
     /// Check one or more release artifacts against explicit targets.
     Check(CheckArgs),
+
+    /// Internal: print the parsed policy structure as canonical JSON.
+    /// Used by the TOML parity gate; not part of the public contract.
+    #[command(hide = true, name = "__policy-dump")]
+    InternalPolicyDump(InternalPolicyDumpArgs),
+}
+
+#[derive(Debug, Args)]
+struct InternalPolicyDumpArgs {
+    /// Policy file to parse and dump.
+    #[arg(required = true)]
+    path: std::path::PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -109,6 +121,12 @@ where
 fn run_command(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Check(args) => run_check(&args),
+        Commands::InternalPolicyDump(args) => {
+            let policy = crate::policy::PolicyFile::load(&args.path)?;
+            let text = serde_json::to_string_pretty(&policy.to_json_value())?;
+            write_stdout(&format!("{text}\n"))?;
+            Ok(0)
+        }
     }
 }
 

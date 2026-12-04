@@ -211,6 +211,19 @@ def reproducibility_gate():
     return 0
 
 
+def policy_parity_gate():
+    """Differentially check the policy parser against Python's tomllib.
+
+    Every accepted ``fixtures/phase9/*.toml`` policy must parse to the same
+    structure under the Rust parser and under ``tomllib`` plus the policy
+    schema mapping in ``scripts/check_policy_parity.py``; every rejected
+    policy fixture must be rejected by the Rust parser. This keeps the
+    hand-rolled TOML subset a true TOML 1.0 subset instead of a divergent
+    dialect. Requires Python 3.11+ for ``tomllib``.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "check_policy_parity.py")])
+
+
 def main():
     for command in COMMANDS:
         if run(command) != 0:
@@ -222,6 +235,8 @@ def main():
         if run([CARGO, "machete", *MACHETE_FLAGS], workdir=workdir) != 0:
             return 1
     if dependency_audit() != 0:
+        return 1
+    if policy_parity_gate() != 0:
         return 1
     return reproducibility_gate()
 

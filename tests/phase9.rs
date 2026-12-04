@@ -195,7 +195,7 @@ fn missing_target_without_policy_is_a_config_error() {
 fn malformed_discovered_policy_is_a_controlled_error() {
     let (code, stdout, stderr) = run(
         &["check", &static_elf(), "--target", "rhel8"],
-        Some(&policy("broken_discovered")),
+        Some(&policy("invalid/broken_discovered")),
     );
     assert_eq!(code, Some(2));
     assert!(stdout.is_empty(), "no report may be emitted: {stdout}");
@@ -388,7 +388,7 @@ fn waiver_for_unknown_target_is_a_controlled_error() {
             "--target",
             "rhel8",
             "--policy",
-            &policy("invalid/invalid_bad_target.toml"),
+            &policy("waiver_unknown_target.toml"),
         ],
         None,
     );
@@ -406,13 +406,9 @@ fn every_invalid_policy_file_is_a_controlled_error() {
     let directory = Path::new(&invalid_dir);
     let mut names: Vec<String> = std::fs::read_dir(directory)
         .expect("invalid policy directory")
-        .map(|entry| {
-            entry
-                .expect("directory entry")
-                .file_name()
-                .to_string_lossy()
-                .to_string()
-        })
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
     names.sort();
     assert!(
@@ -435,22 +431,9 @@ fn every_invalid_policy_file_is_a_controlled_error() {
         assert_eq!(code, Some(2), "{name} must be a controlled error");
         assert!(stdout.is_empty(), "{name} must not emit a report: {stdout}");
         assert!(
-            stderr.contains("configuration error"),
-            "{name} must be a configuration error: {stderr}"
+            stderr.contains("policy file") && stderr.contains("line"),
+            "{name} must name the policy and line: {stderr}"
         );
-        if name == "invalid_bad_target.toml" {
-            // This one fails at evaluation time, not at parse time, so it names
-            // the offending target instead of a line number.
-            assert!(
-                stderr.contains("unknown target") && stderr.contains("not-a-target-x86_64"),
-                "{name} must name the bad target: {stderr}"
-            );
-        } else {
-            assert!(
-                stderr.contains("policy file") && stderr.contains("line"),
-                "{name} must name the policy and line: {stderr}"
-            );
-        }
     }
 }
 

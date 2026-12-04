@@ -155,6 +155,55 @@ pub fn waiver_applies(waiver: &Waiver, finding: &Finding) -> bool {
     true
 }
 
+impl PolicyFile {
+    /// Canonical JSON view of the parsed policy. The TOML parity gate
+    /// (`scripts/check_policy_parity.py`) compares this against the structure
+    /// Python's `tomllib` derives from the same file, so an accepted policy
+    /// must be structurally identical under both parsers.
+    #[must_use]
+    pub fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "path": self.path,
+            "sha256": self.sha256,
+            "defaults": {
+                "targets": self.defaults.targets,
+                "allow_incomplete": self.defaults.allow_incomplete,
+                "require_static": self.defaults.require_static,
+                "format": self.defaults.format,
+            },
+            "waivers": self
+                .waivers
+                .iter()
+                .map(|waiver| {
+                    serde_json::json!({
+                        "id": waiver.id,
+                        "rule": waiver.rule,
+                        "reason": waiver.reason,
+                        "artifact": waiver.artifact,
+                        "object": waiver.object,
+                        "symbol": waiver.symbol,
+                        "feature": waiver.feature,
+                        "targets": waiver.targets,
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "acknowledgments": self
+                .acknowledgments
+                .iter()
+                .map(|ack| {
+                    serde_json::json!({
+                        "id": ack.id,
+                        "object": ack.object,
+                        "reason": ack.reason,
+                        "artifact": ack.artifact,
+                        "function": ack.function,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        })
+    }
+}
+
 /// Whether an acknowledgment covers exactly this finding.
 #[must_use]
 pub fn acknowledgment_applies(ack: &Acknowledgment, finding: &Finding) -> bool {
