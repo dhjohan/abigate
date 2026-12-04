@@ -405,16 +405,16 @@ pub struct PackageMember<'a> {
 }
 
 #[must_use]
-pub fn dist_info_prefix<'a>(
+pub fn dist_info_prefixes<'a>(
     members: impl IntoIterator<Item = &'a PackageMember<'a>>,
-) -> Option<String> {
+) -> Vec<String> {
     let mut prefixes: BTreeSet<String> = BTreeSet::new();
     for member in members {
         if let Some(prefix) = member.path.strip_suffix(".dist-info/WHEEL") {
             prefixes.insert(format!("{prefix}.dist-info"));
         }
     }
-    prefixes.iter().next().cloned()
+    prefixes.into_iter().collect()
 }
 
 #[must_use]
@@ -634,6 +634,18 @@ mod tests {
     }
 
     #[test]
+    fn multiple_dist_info_directories_are_reported_not_first_wins() {
+        let members = [
+            member("one.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
+            member("two.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
+        ];
+        assert_eq!(
+            dist_info_prefixes(members.iter()),
+            ["one.dist-info".to_string(), "two.dist-info".to_string()]
+        );
+    }
+
+    #[test]
     fn finds_dist_info_and_metadata_members() {
         let members = vec![
             member("mypkg/__init__.py", b""),
@@ -641,8 +653,8 @@ mod tests {
             member("mypkg-1.2.3.dist-info/variant.json", b"{}"),
         ];
         assert_eq!(
-            dist_info_prefix(members.iter()).as_deref(),
-            Some("mypkg-1.2.3.dist-info")
+            dist_info_prefixes(members.iter()),
+            ["mypkg-1.2.3.dist-info".to_string()]
         );
         assert!(find_package_member(&members, "mypkg-1.2.3.dist-info/variant.json").is_some());
         assert!(find_package_member(&members, "package.json").is_none());

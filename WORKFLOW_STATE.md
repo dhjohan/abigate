@@ -82,7 +82,7 @@ On branch `cs-medium-low-fixes`, locally with Rust `1.100.1` on 2026-12-04,
 `cargo test --workspace --all-targets --locked` passes with:
 
 ```text
-159 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, and src/scan.rs units)
+160 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, and src/scan.rs units)
 0 binary unittests
 20 generic CLI tests
 20 Phase 2 integration tests
