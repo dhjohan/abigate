@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-03**
+Last updated: **2026-12-04**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -30,9 +30,16 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 6+ | `phase6-review-fixes` | [#48](https://github.com/dhjohan/abigate/pull/48) | merged | PAX long member paths, `$LIB`/`${PLATFORM}` expansion, DT_RPATH/DT_RUNPATH precedence per `ld.so(8)`, zip64 notes; fixtures/phase6 regenerated, tests/phase6 grown to 16 |
 | 7 | `phase-7-wheels-node` | [#49](https://github.com/dhjohan/abigate/pull/49) | merged | wheel platform-tag consistency (PEP 600 subset), bounded PEP 825 variant metadata, Node `package.json` declarations; fixtures/phase7, tests/phase7.rs, src/package.rs |
 | 7+ | `phase7-pep825-fixes` | [#50](https://github.com/dhjohan/abigate/pull/50) | merged | variant label correspondence, missing-`$schema` gating, PEP 825 multi-value level semantics, uninterpretable values reported |
-| 8 | `phase-8-docker-oci` | pending | in review | docker `save` + OCI image-layout resolution with whiteout/opaque overlay semantics, `docker-image`/`oci-image` formats, layer provenance and image coverage; src/image.rs, fixtures/phase8, tests/phase8.rs |
+| 8 | `phase-8-docker-oci` | [#51](https://github.com/dhjohan/abigate/pull/51) | merged | docker `save` + OCI image-layout resolution with whiteout/opaque overlay semantics, `docker-image`/`oci-image` formats, layer provenance and image coverage; src/image.rs, fixtures/phase8, tests/phase8.rs |
+| 8+ | `phase8-overlay-spec-fixes` | [#52](https://github.com/dhjohan/abigate/pull/52) | merged | whiteouts hide strictly lower layers only, per the OCI layer spec |
+| docs | `docs-phase8-test-counts` | [#53](https://github.com/dhjohan/abigate/pull/53) | merged | post-merge Phase 8 test counts |
+| 8++ | `phase8-review-fixes` | [#54](https://github.com/dhjohan/abigate/pull/54) | merged | closed the review's silent-unknown gaps across archives, images, ELF, dependency resolution, and packages |
+| docs | `docs-phase8-review-counts` | [#55](https://github.com/dhjohan/abigate/pull/55) | merged | Phase 8 review-fix test counts |
+| hardening | `cs-high-severity-fixes` | [#56](https://github.com/dhjohan/abigate/pull/56) | merged | sixteen high-severity no-silent-unknown review findings fixed with unit and compiled-CLI regressions |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
+
+In progress on `cs-medium-low-fixes`: verification/CI/documentation hardening with no Rust source changes — RustSec `advisories` in CI and nightly supply-chain checks, a pinned MSRV job (1.88.0, the verified locked-graph MSRV; see release gates), a release-build smoke job, job timeouts with least-privilege permissions, the dataset/fixture reproducibility gate, the exact-package-name dependency purity audit, generator host determinism (UTF-8 LF dataset, pinned zip `create_system`), `LICENSE-MIT`/`LICENSE-APACHE`, living-doc sync, and the documented analysis-deadline release gate (`docs/ci.md`).
 
 ## Current capability snapshot
 
@@ -71,87 +78,49 @@ Not implemented yet:
 
 ## Latest verification
 
-On branch `phase-8-docker-oci`, locally with Rust `1.100.1` on 2026-12-03, via
-`python scripts/check.py` (exit 0):
+On branch `cs-medium-low-fixes`, locally with Rust `1.100.1` on 2026-12-04,
+`cargo test --workspace --all-targets --locked` passes with:
 
 ```text
-cargo fmt -- --check: passed
-cargo check --workspace --all-targets --all-features --locked: passed
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings: passed
-cargo test --workspace --all-targets --locked: passed
-
-106 library tests (including src/archive.rs, src/deps.rs, src/package.rs, and src/image.rs units)
+159 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, and src/scan.rs units)
 0 binary unittests
-13 generic CLI tests
-15 Phase 2 integration tests
+20 generic CLI tests
+20 Phase 2 integration tests
 9 Phase 3 integration tests
 19 Phase 4 integration tests
 7 Phase 5 integration tests
 18 Phase 6 integration tests
-20 Phase 7 integration tests
+27 Phase 7 integration tests
 22 Phase 8 integration tests
 3 property tests
-1 dependency spike test
+1 dependency spike test (run by scripts/check.py)
 0 failures
 ```
 
-Runtime smoke on `main` (7889d0d):
+The counts were verified against the suite output after the Phase 8 review fixes and the high-severity no-silent-unknown fixes merged; the 106-library/15-Phase-2 figures recorded before those merges are obsolete.
+
+Runtime smokes re-verified on this branch (exit codes and verdicts recorded):
 
 ```text
 cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8
 verdict PASS, exit 0
 
 cargo run -- check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
-verdict PASS, exit 0, BUNDLED_DEPENDENCY names app/lib/libhelper.so.1 via $ORIGIN
+verdict INCOMPLETE, exit 2: BUNDLED_DEPENDENCY still resolves app/lib/libhelper.so.1
+via $ORIGIN, and the merged symbol-presence ANALYSIS_LIMIT findings (memcpy@GLIBC_2.28
+is not in the symbol-availability dataset) make the strict verdict incomplete;
+behavior confirmed identical on a clean HEAD worktree
 
-cargo run -- check fixtures/phase7/wheelpkg-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl \
-  --target rhel8
-verdict PASS, exit 0, consistent manylinux tag with a bundled library
+cargo run -- check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl --target rhel8
+verdict FAIL, exit 1
 
-cargo run -- check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl \
-  --target rhel8
-verdict FAIL, exit 1, PACKAGE_TAG_MISMATCH: tag claims glibc 2.17 but an ELF needs 2.38
-```
-
-Runtime smoke on `phase-8-docker-oci`:
-
-```text
 cargo run -- check fixtures/phase8/docker_whiteout.tar --target rhel8,x86-64-v2
-verdict FAIL, exit 1, MISSING_SYMBOL_VERSION app/server layer=l3/layer.tar [3/3];
-the whited-out libstage member is absent from the report;
-coverage image_layers=3 image_files=5 image_whiteouts=1
-
-cargo run -- check fixtures/phase8/docker_opaque.tar --target rhel8,x86-64-v2
-verdict PASS, exit 0, the opaque directory removed the future-version library
-
-cargo run -- check fixtures/phase8/oci_layout.tar --target rhel8,x86-64-v2
-verdict FAIL, exit 1, format=oci-image layer=sha256:… [1/1]
-
-cargo run -- check fixtures/phase8/oci_layers.tar --target rhel8,x86-64-v2
-verdict FAIL, exit 1, layer=sha256:… [3/3]; the layer-2 whiteout removed the
-layer-1 library and the layer-3 override is the analyzed object
+verdict FAIL, exit 1
 ```
 
-CI: `.github/workflows/ci.yml` runs the unified gate and `cargo deny check bans licenses sources` on push and PR to `main`; `.github/workflows/nightly.yml` reports scheduled regressions. Branch protection requires the `build` check, requires up-to-date branches, enforces admins, and blocks force pushes/deletions.
+CI: `.github/workflows/ci.yml` runs the unified gate (which now includes the dataset/fixture reproducibility gate and the exact-package-name dependency purity audit) plus `cargo deny check advisories bans licenses sources` on push and PR to `main`; a pinned `msrv` job checks and tests the workspace on Rust 1.88.0 (the locked-graph MSRV; see release gates) with `--locked`; a `release-smoke` job builds `--release --locked` and runs `abigate --version` without publishing. `.github/workflows/nightly.yml` reports scheduled regressions. Jobs have `timeout-minutes` budgets and least-privilege permissions (`contents: read`; only the nightly issue job has `issues: write`). Details and rationale: `docs/ci.md`.
 
-Current working tree (uncommitted scan-robustness fix plus cleanups) on the same toolchain, 2026-12-01:
-
-```text
-cargo fmt -- --check: passed
-cargo test: passed
-
-29 library tests
-10 generic CLI tests
-15 Phase 2 integration tests
-9 Phase 3 integration tests
-19 Phase 4 integration tests
-7 Phase 5 integration tests
-0 failures
-```
-
-CI: `.github/workflows/ci.yml` runs fmt/test/Linux-target dependency audit on push and PR to `main`.
-
-Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` pattern. Production deps: `clap`, `serde`, `serde_json`, `object 0.41.0` (compression disabled), `iced-x86 1.22.0` (+`lazy_static`), `gimli 0.34.0` (+`stable_deref_trait`, `fallible-iterator`).
+Linux-target dependency purity audit: `cargo tree --locked --all-features --target x86_64-unknown-linux-gnu -e normal,build` matched against exact package names — no `cc`, `cmake`, `pkg-config`, `bindgen`, `nasm-rs`, `vcpkg`, `capstone`, `zstd-sys`, or `libc`. Production deps: `clap`, `serde`, `serde_json`, `object 0.41` (compression disabled), `iced-x86 1.22` (+`lazy_static`), `gimli 0.34` (+`stable_deref_trait`), `flate2` (pure-Rust `miniz_oxide` backend), `ruzstd` (+`twox-hash`).
 
 ## Phase plan status
 
@@ -165,7 +134,7 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 | 5 — dispatch-aware CFG | done | scan.rs call edges + startup closure, evaluate.rs UNKNOWN_DISPATCH, fixtures/phase5, tests/phase5.rs, docs/phase-5 |
 | 6 — archives + local deps | done | src/archive.rs, src/deps.rs, fixtures/phase6, tests/phase6.rs |
 | 7 — wheels + Node addons | done | src/package.rs, fixtures/phase7, tests/phase7.rs, docs/phase-7 |
-| 8 — Docker/OCI images | in review | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
+| 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | not started | `.abigate.toml`, waivers, SARIF 2.1.0, HTML |
 | 10 — hardening + performance | not started | fuzz/malformed inputs, benchmarks, release qualification |
 | 11 — distribution | not started | cargo-dist, uvx, npx, GitHub Action, checksums |
@@ -173,8 +142,9 @@ Linux-target dependency audit: no `cc`, `zstd-sys`, `libc`, or `capstone` patter
 
 ## Next action
 
-Phase 8 is implemented on branch `phase-8-docker-oci`; open its PR after the
-gate passes. The next phase branch is Phase 9 (policy files, waivers, SARIF):
+`cs-medium-low-fixes` (verification/CI/documentation hardening, no Rust
+source changes) is ready for review and merge. After it merges, the next
+phase branch is Phase 9 (policy files, waivers, SARIF):
 
 ```sh
 git switch main
@@ -185,15 +155,15 @@ git switch -c phase-9-policy-reports
 Run before every PR:
 
 ```sh
-cargo fmt -- --check
-cargo test
-cargo tree --target x86_64-unknown-linux-gnu -e normal,build
+python scripts/check.py
 ```
 
 ## Open risks / release gates
 
 - Dataset values for newer distros are provisional and need provenance verification before v0.1.
 - `ruzstd` is pure Rust but slower than C zstd; benchmark before performance claims.
-- Add `LICENSE-MIT` and `LICENSE-APACHE` files before the first public release.
+- Add a tool-internal wall-clock analysis deadline before v0.1: analysis is bounded deterministically by byte/entry/instruction/function/call-edge/overlay-operation caps, with CI job timeouts still needed as the backstop for pathological inputs inside those caps. Release-blocking follow-up; see `docs/ci.md`.
+- The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
+- Pin third-party GitHub Actions to commit SHAs (or adopt automated pinning) before the first public release; rationale in `docs/ci.md`.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
 - Wrapper downloads must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.

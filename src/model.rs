@@ -44,6 +44,29 @@ pub enum FindingClass {
     UnsupportedRunpathToken,
 }
 
+impl FindingClass {
+    #[must_use]
+    pub fn rule_id(self) -> &'static str {
+        match self {
+            FindingClass::DeclaredIsaUnsupported => "abigate.declared-isa-unsupported",
+            FindingClass::GlibcPrivateSymbol => "abigate.glibc-private-symbol",
+            FindingClass::MissingSymbolVersion => "abigate.missing-symbol-version",
+            FindingClass::StartupIsaUnsupported => "abigate.startup-isa-unsupported",
+            FindingClass::UnguardedIsa => "abigate.unguarded-isa",
+            FindingClass::SafeDispatched => "abigate.safe-dispatched",
+            FindingClass::UnknownDispatch => "abigate.unknown-dispatch",
+            FindingClass::LinkagePolicyViolation => "abigate.linkage-policy-violation",
+            FindingClass::PackageTagMismatch => "abigate.package-tag-mismatch",
+            FindingClass::UnsupportedInput => "abigate.unsupported-input",
+            FindingClass::AnalysisLimit => "abigate.analysis-limit",
+            FindingClass::ResourceLimit => "abigate.resource-limit",
+            FindingClass::BundledDependency => "abigate.bundled-dependency",
+            FindingClass::UnresolvedDependency => "abigate.unresolved-dependency",
+            FindingClass::UnsupportedRunpathToken => "abigate.unsupported-runpath-token",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -308,6 +331,22 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finding_rule_ids_are_stable_and_class_scoped() {
+        assert_eq!(
+            FindingClass::UnguardedIsa.rule_id(),
+            "abigate.unguarded-isa"
+        );
+        assert_eq!(
+            FindingClass::UnguardedIsa.rule_id(),
+            FindingClass::UnguardedIsa.rule_id()
+        );
+        assert_ne!(
+            FindingClass::UnguardedIsa.rule_id(),
+            FindingClass::StartupIsaUnsupported.rule_id()
+        );
+    }
 
     #[test]
     fn report_json_is_stable_after_sort() {

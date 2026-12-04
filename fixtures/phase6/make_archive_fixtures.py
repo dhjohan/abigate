@@ -11,6 +11,12 @@ fixture uses PAX format so long member names are carried by length-prefixed
 ``path=`` extended-header records; bundle_zip64.zip is a hand-built negative
 fixture whose end-of-central-directory record carries zip64 sentinels.
 
+Regeneration is host-independent: zip members pin ``create_system = 0`` and a
+1980 timestamp, tar members pin mtime 0 with zero ids and empty owner names,
+and gzip members use ``mtime = 0``. The deflate payload comes from the host
+zlib and is stable for a given zlib build; a zlib upgrade that changes
+compressed bytes must be committed together with the regenerated fixtures.
+
 Regenerate with:
 
     python fixtures/phase6/make_archive_fixtures.py
@@ -280,6 +286,7 @@ def write_zip(path: Path, members: dict[str, bytes]) -> None:
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, data in members.items():
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 0
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             archive.writestr(info, data)

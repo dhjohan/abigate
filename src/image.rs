@@ -5,7 +5,8 @@ use serde_json::Value;
 use crate::archive::{self, ArchiveMember, MemberKind};
 use crate::error::{AppError, Result};
 use crate::input::{
-    MAX_IMAGE_COUNT, MAX_IMAGE_FILES, MAX_IMAGE_LAYERS, MAX_IMAGE_NOTES, MAX_IMAGE_TOTAL_BYTES,
+    MAX_IMAGE_COUNT, MAX_IMAGE_FILES, MAX_IMAGE_LAYERS, MAX_IMAGE_NOTES, MAX_IMAGE_OVERLAY_WORK,
+    MAX_IMAGE_TOTAL_BYTES,
 };
 
 pub const DOCKER_MANIFEST_MEMBER: &str = "manifest.json";
@@ -420,7 +421,8 @@ fn resolve_image(
         whiteouts: 0,
     };
     let mut total_bytes: u64 = 0;
-    for (index, layer) in refs.iter().enumerate() {
+    let mut overlay_work: u64 = 0;
+    'image_layers: for (index, layer) in refs.iter().enumerate() {
         if index >= MAX_IMAGE_LAYERS {
             record.unresolved.push(format!(
                 "image {reference} exceeds the {MAX_IMAGE_LAYERS}-layer cap at layer {}; remaining layers were not applied",
@@ -489,6 +491,21 @@ fn resolve_image(
                 ));
                 continue;
             };
+            if let Some(existing) = state.get(&path) {
+                if existing.layer == layer.label {
+                    record.unresolved.push(format!(
+                        "layer {} carries duplicate path {path}; OCI layer changesets must not repeat a filesystem path",
+                        layer.label
+                    ));
+                    continue;
+                }
+            }
+            if !charge_overlay_work(&mut overlay_work, state.len()) {
+                record.unresolved.push(format!(
+                    "image {reference} overlay resolution exceeds the {MAX_IMAGE_OVERLAY_WORK}-operation cap; later layers were not applied"
+                ));
+                break 'image_layers;
+            }
             if let Some(conflict) = same_layer_descendant(&state, &path, &layer.label) {
                 record.unresolved.push(format!(
                     "layer {} carries conflicting file and directory entries below {path}; {conflict} is not a valid final-filesystem path",
@@ -504,18 +521,24 @@ fn resolve_image(
                 None => "",
             };
             if name == OPAQUE_MARKER {
+                if !charge_overlay_work(&mut overlay_work, state.len()) {
+                    record.unresolved.push(format!(
+                        "image {reference} overlay resolution exceeds the {MAX_IMAGE_OVERLAY_WORK}-operation cap; later layers were not applied"
+                    ));
+                    break 'image_layers;
+                }
                 let removed = remove_tree(&mut state, directory, &layer.label);
                 record.whiteouts += 1;
                 total_bytes = total_bytes.saturating_sub(removed.bytes);
                 record.notes.push(format!(
-                    "layer {} marks {directory:?} opaque; {} lower-layer member(s) were removed",
+                    "layer {} applies an opaque directory marker; {} lower-layer member(s) were removed",
                     layer.label, removed.entries
                 ));
                 continue;
             }
             if name.starts_with(WHITEOUT_META_PREFIX) {
                 record.notes.push(format!(
-                    "layer {} carries whiteout bookkeeping member {name}; it was ignored",
+                    "layer {} carries whiteout bookkeeping member; it was ignored",
                     layer.label
                 ));
                 continue;
@@ -533,16 +556,28 @@ fn resolve_image(
                 } else {
                     format!("{directory}/{target_name}")
                 };
+                if !charge_overlay_work(&mut overlay_work, state.len()) {
+                    record.unresolved.push(format!(
+                        "image {reference} overlay resolution exceeds the {MAX_IMAGE_OVERLAY_WORK}-operation cap; later layers were not applied"
+                    ));
+                    break 'image_layers;
+                }
                 let removed = remove_tree(&mut state, &target, &layer.label);
                 record.whiteouts += 1;
                 total_bytes = total_bytes.saturating_sub(removed.bytes);
                 record.notes.push(format!(
-                    "layer {} whites out {target}; {} lower-layer member(s) were removed",
+                    "layer {} applies a whiteout marker; {} lower-layer member(s) were removed",
                     layer.label, removed.entries
                 ));
                 continue;
             }
             let incoming = u64::try_from(member.data.len()).unwrap_or(u64::MAX);
+            if !charge_overlay_work(&mut overlay_work, state.len()) {
+                record.unresolved.push(format!(
+                    "image {reference} overlay resolution exceeds the {MAX_IMAGE_OVERLAY_WORK}-operation cap; later layers were not applied"
+                ));
+                break 'image_layers;
+            }
             let removed_descendants = remove_descendants(&mut state, &path, &layer.label);
             if removed_descendants.entries > 0 {
                 total_bytes = total_bytes.saturating_sub(removed_descendants.bytes);
@@ -564,7 +599,7 @@ fn resolve_image(
                 record.unresolved.push(format!(
                     "image {reference} final filesystem exceeds the {byte_cap}-byte cap at {path}; later layers were not applied"
                 ));
-                break;
+                break 'image_layers;
             }
             total_bytes = total_bytes
                 .saturating_sub(replaced)
@@ -586,6 +621,11 @@ fn resolve_image(
 struct RemovedTree {
     entries: usize,
     bytes: u64,
+}
+
+fn charge_overlay_work(work: &mut u64, scanned: usize) -> bool {
+    *work = work.saturating_add(u64::try_from(scanned).unwrap_or(u64::MAX));
+    *work <= MAX_IMAGE_OVERLAY_WORK
 }
 
 fn remove_tree(
@@ -935,6 +975,18 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_same_layer_path_is_rejected() {
+        let layer = tar_bytes(&[("app/dup", b"first"), ("app/dup", b"second")]);
+        let members = docker_members(&[("l1/layer.tar", &layer)], &["l1/layer.tar"]);
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        assert_eq!(resolution.images[0].files.len(), 1);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("duplicate path")));
+    }
+
+    #[test]
     fn compressed_bare_elf_layer_is_not_a_valid_layer_changeset() {
         use std::io::Write as _;
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -1112,6 +1164,40 @@ mod tests {
             .iter()
             .any(|reason| reason.contains("incomplete")));
         assert_eq!(resolution.images[0].files, [] as [ImageFile; 0]);
+    }
+
+    #[test]
+    fn byte_cap_stops_after_the_layer_that_exceeds_it() {
+        let first = tar_bytes(&[("app/one", b"one")]);
+        let second = tar_bytes(&[("app/two", &[b't'; 32])]);
+        let third = tar_bytes(&[("app/three", b"three")]);
+        let members = vec![
+            member("l1/layer.tar", &first),
+            member("l2/layer.tar", &second),
+            member("l3/layer.tar", &third),
+        ];
+        let refs = vec![
+            LayerRef {
+                lookup: "l1/layer.tar".to_string(),
+                label: "l1/layer.tar [1/3]".to_string(),
+            },
+            LayerRef {
+                lookup: "l2/layer.tar".to_string(),
+                label: "l2/layer.tar [2/3]".to_string(),
+            },
+            LayerRef {
+                lookup: "l3/layer.tar".to_string(),
+                label: "l3/layer.tar [3/3]".to_string(),
+            },
+        ];
+        let record = resolve_image(&members, "demo:1.0", &refs, 32);
+        let paths: Vec<&str> = record.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["app/one"]);
+        assert!(record
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("byte cap")));
+        assert!(!paths.contains(&"app/three"));
     }
 
     #[test]

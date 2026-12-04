@@ -3633,7 +3633,8 @@
         "captured_at": "2026-11-29",
         "notes": "LTS release baseline; verify final package set during dataset review.",
         "source": "Ubuntu 26.04 LTS base package set"
-      }
+      },
+      "provisional": true
     },
     {
       "abi": {

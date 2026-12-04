@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::analyze::{AnalyzedArtifact, AnalyzedObject};
+use crate::cpu;
 use crate::deps::{self, DependencyState};
 use crate::elf::{ElfFacts, VersionKind};
 use crate::error::{AppError, Result};
@@ -83,7 +84,7 @@ fn push_finding_at(findings: &mut Vec<Finding>, paths: &ObjectPaths, draft: Find
     if draft.targets.is_empty() {
         return;
     }
-    let id = format!("F-{:03}", findings.len() + 1);
+    let id = draft.class.rule_id().to_string();
     findings.push(Finding {
         id,
         class: draft.class,
@@ -120,6 +121,43 @@ impl ObjectPaths {
             artifact_path: artifact_path.to_string(),
             object_path: object_path.to_string(),
             layer: layer.map(str::to_string),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct CoverageTotals {
+    saturated: BTreeSet<String>,
+}
+
+impl CoverageTotals {
+    fn add_u32(&mut self, current: &mut u32, addend: u32, name: &str) {
+        let (sum, overflowed) = current.overflowing_add(addend);
+        if overflowed {
+            *current = u32::MAX;
+            self.saturated.insert(name.to_string());
+        } else {
+            *current = sum;
+        }
+    }
+
+    fn add_optional_u32(&mut self, current: &mut Option<u32>, addend: u32, name: &str) {
+        let (sum, overflowed) = current.unwrap_or(0).overflowing_add(addend);
+        if overflowed {
+            *current = Some(u32::MAX);
+            self.saturated.insert(name.to_string());
+        } else {
+            *current = Some(sum);
+        }
+    }
+
+    fn add_u64(&mut self, current: &mut u64, addend: u64, name: &str) {
+        let (sum, overflowed) = current.overflowing_add(addend);
+        if overflowed {
+            *current = u64::MAX;
+            self.saturated.insert(name.to_string());
+        } else {
+            *current = sum;
         }
     }
 }
@@ -162,21 +200,28 @@ pub fn evaluate(
 ) -> Result<Evaluation> {
     let mut findings: Vec<Finding> = Vec::new();
     let mut coverage = AnalysisCoverage::default();
+    let mut totals = CoverageTotals::default();
+    let all_targets = target_ids(profiles, |_| true);
     for artifact in artifacts {
         for note in &artifact.notes {
             coverage.notes.push(format!("{}: {note}", artifact.path));
         }
         if let Some(package) = artifact.package.as_ref() {
-            coverage.archive_entries =
-                Some(coverage.archive_entries.unwrap_or(0) + package.members);
-            coverage.archive_elf_objects =
-                Some(coverage.archive_elf_objects.unwrap_or(0) + package.elf_objects);
+            totals.add_optional_u32(
+                &mut coverage.archive_entries,
+                package.members,
+                "archive_entries",
+            );
+            totals.add_optional_u32(
+                &mut coverage.archive_elf_objects,
+                package.elf_objects,
+                "archive_elf_objects",
+            );
         }
     }
 
     for artifact in artifacts {
         let path = artifact.path.clone();
-        let all_targets = target_ids(profiles, |_| true);
         for reason in &artifact.resource_limits {
             push_finding(
                 &mut findings,
@@ -200,10 +245,13 @@ pub fn evaluate(
             );
         }
         if let Some(summary) = artifact.image.as_ref() {
-            coverage.image_layers = Some(coverage.image_layers.unwrap_or(0) + summary.layers);
-            coverage.image_files = Some(coverage.image_files.unwrap_or(0) + summary.files);
-            coverage.image_whiteouts =
-                Some(coverage.image_whiteouts.unwrap_or(0) + summary.whiteouts);
+            totals.add_optional_u32(&mut coverage.image_layers, summary.layers, "image_layers");
+            totals.add_optional_u32(&mut coverage.image_files, summary.files, "image_files");
+            totals.add_optional_u32(
+                &mut coverage.image_whiteouts,
+                summary.whiteouts,
+                "image_whiteouts",
+            );
             for reason in &summary.unresolved {
                 push_finding(
                     &mut findings,
@@ -232,7 +280,7 @@ pub fn evaluate(
                 Severity::Warning,
                 evidence,
                 None,
-                all_targets,
+                all_targets.clone(),
             );
             continue;
         }
@@ -250,16 +298,43 @@ pub fn evaluate(
             evaluate_node_declarations(profiles, artifact, node, &mut findings, &mut coverage);
         }
         for object in &artifact.objects {
+            let paths =
+                ObjectPaths::with_layer(&path, &object.object_path, object.layer.as_deref());
+            evaluate_declared_isa(profiles, &paths, &object.elf, &mut findings, dataset);
             evaluate_object(
-                dataset,
                 profiles,
-                artifact,
+                &paths,
                 object,
                 &mut findings,
                 &mut coverage,
+                &mut totals,
                 policy,
             );
         }
+    }
+
+    if !totals.saturated.is_empty() {
+        let counters = totals
+            .saturated
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let path = artifacts
+            .first()
+            .map(|artifact| artifact.path.clone())
+            .unwrap_or_default();
+        push_finding(
+            &mut findings,
+            &ObjectPaths::new(&path, &path),
+            FindingClass::ResourceLimit,
+            Severity::Warning,
+            format!(
+                "coverage counter(s) {counters} saturated at the maximum counter width; the reported totals are lower bounds"
+            ),
+            None,
+            all_targets,
+        );
     }
 
     let targets = build_target_verdicts(profiles, &findings)?;
@@ -271,16 +346,14 @@ pub fn evaluate(
 }
 
 fn evaluate_object(
-    dataset: &Dataset,
     profiles: &[TargetProfile],
-    artifact: &AnalyzedArtifact,
+    paths: &ObjectPaths,
     object: &AnalyzedObject,
     findings: &mut Vec<Finding>,
     coverage: &mut AnalysisCoverage,
+    totals: &mut CoverageTotals,
     policy: Policy,
 ) {
-    let path = artifact.path.clone();
-    let paths = ObjectPaths::with_layer(&path, &object.object_path, object.layer.as_deref());
     let elf = &object.elf;
 
     if !elf.architecture_supported {
@@ -290,7 +363,7 @@ fn evaluate_object(
         });
         push_finding(
             findings,
-            &paths,
+            paths,
             FindingClass::UnsupportedInput,
             Severity::Warning,
             format!(
@@ -306,7 +379,7 @@ fn evaluate_object(
     if !mismatched_arch.is_empty() {
         push_finding(
             findings,
-            &paths,
+            paths,
             FindingClass::UnsupportedInput,
             Severity::Warning,
             format!(
@@ -319,16 +392,93 @@ fn evaluate_object(
     }
 
     if let Some(scan) = elf.instruction_scan.as_ref() {
-        coverage.executable_bytes += scan.executable_bytes;
-        coverage.decoded_bytes += scan.decoded_bytes;
-        coverage.unknown_instructions += scan.unknown_instructions;
-        coverage.functions_recovered = coverage
-            .functions_recovered
-            .saturating_add(u32::try_from(scan.functions.len()).unwrap_or(u32::MAX));
-        coverage.unresolved_indirect_edges += scan.unresolved_indirect_edges;
+        let capped_targets = target_ids(profiles, |p| p.architecture == elf.architecture);
+        if scan.functions_capped {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::ResourceLimit,
+                Severity::Warning,
+                "function recovery stopped at an explicit function cap; startup classification is incomplete".to_string(),
+                None,
+                capped_targets.clone(),
+            );
+        }
+        if scan.call_edges_capped {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::ResourceLimit,
+                Severity::Warning,
+                "direct call-edge collection stopped at MAX_CALL_EDGES; startup reachability is incomplete".to_string(),
+                None,
+                capped_targets.clone(),
+            );
+        }
+        match scan.function_recovery {
+            crate::scan::FunctionRecovery::SymtabFallback => push_finding(
+                findings,
+                paths,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                "function ranges came from the symbol table because .eh_frame yielded no usable executable range; unwind boundaries are unknown".to_string(),
+                None,
+                capped_targets.clone(),
+            ),
+            crate::scan::FunctionRecovery::EhFrameUnusable => push_finding(
+                findings,
+                paths,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                ".eh_frame yielded no usable executable range and no symbol table was available; startup classification is incomplete".to_string(),
+                None,
+                capped_targets,
+            ),
+            _ => {}
+        }
+        totals.add_u64(
+            &mut coverage.executable_bytes,
+            scan.executable_bytes,
+            "executable_bytes",
+        );
+        totals.add_u64(
+            &mut coverage.decoded_bytes,
+            scan.decoded_bytes,
+            "decoded_bytes",
+        );
+        totals.add_u32(
+            &mut coverage.unknown_instructions,
+            scan.unknown_instructions,
+            "unknown_instructions",
+        );
+        totals.add_u32(
+            &mut coverage.functions_recovered,
+            u32::try_from(scan.functions.len()).unwrap_or(u32::MAX),
+            "functions_recovered",
+        );
+        totals.add_u32(
+            &mut coverage.unresolved_indirect_edges,
+            scan.unresolved_indirect_edges,
+            "unresolved_indirect_edges",
+        );
+        let mut saw_total_estimate = false;
+        let mut missing_total_estimate = false;
         if let Some(estimate) = scan.functions_total_estimate {
-            coverage.functions_total_estimate =
-                Some(coverage.functions_total_estimate.unwrap_or(0) + estimate);
+            saw_total_estimate = true;
+            totals.add_optional_u32(
+                &mut coverage.functions_total_estimate,
+                estimate,
+                "functions_total_estimate",
+            );
+        } else {
+            missing_total_estimate = true;
+        }
+        if saw_total_estimate && missing_total_estimate {
+            coverage.functions_total_estimate = None;
+            coverage.notes.push(format!(
+                "{}: no symbol table; the aggregate function total estimate is incomplete",
+                object.object_path
+            ));
         }
         if scan.duplicate_functions > 0 {
             coverage.notes.push(format!(
@@ -350,13 +500,12 @@ fn evaluate_object(
         }
     }
 
-    evaluate_declared_isa(profiles, &paths, elf, findings, dataset);
-    evaluate_needed(profiles, &paths, object, findings);
-    evaluate_imports(profiles, &paths, elf, findings);
-    evaluate_linkage(profiles, &paths, elf, findings);
-    evaluate_static_policy(profiles, &paths, elf, findings, policy.require_static);
-    evaluate_observed_isa(profiles, &paths, elf, findings, coverage);
-    evaluate_dispatch(profiles, &paths, elf, findings);
+    evaluate_needed(profiles, paths, object, findings);
+    evaluate_imports(profiles, paths, elf, findings);
+    evaluate_linkage(profiles, paths, elf, findings);
+    evaluate_static_policy(profiles, paths, elf, findings, policy.require_static);
+    evaluate_observed_isa(profiles, paths, elf, findings, coverage);
+    evaluate_dispatch(profiles, paths, elf, findings);
 }
 
 fn evaluate_declared_isa(
@@ -518,6 +667,21 @@ fn evaluate_needed(
                 Severity::Warning,
                 format!(
                     "runpath token {token} is not supported by Phase 6 resolution; the search path may be wider than modeled"
+                ),
+                None,
+                target_ids(profiles, |p| {
+                    p.kind == TargetKind::Os && p.architecture == elf.architecture
+                }),
+            );
+        }
+        for path in &object.dependencies.unsupported_paths {
+            push_finding(
+                findings,
+                paths,
+                FindingClass::UnsupportedRunpathToken,
+                Severity::Warning,
+                format!(
+                    "runpath search path {path} is not supported by Phase 6 resolution; the search path may be wider than modeled"
                 ),
                 None,
                 target_ids(profiles, |p| {
@@ -983,6 +1147,12 @@ fn evaluate_observed_isa(
         Some(startup_features),
     );
     let missing: Vec<String> = missing_set.iter().cloned().collect();
+    let effective_features: BTreeSet<String> = scan
+        .observed_features
+        .difference(startup_features)
+        .cloned()
+        .collect();
+    let effective_level = cpu::observed_level_for(&effective_features).map(str::to_string);
     // Evidence must point at an instruction that is actually unsupported on an
     // affected target, not merely the first feature-carrying instruction.
     let sample = scan
@@ -1019,10 +1189,10 @@ fn evaluate_observed_isa(
                 features_used
             ),
             requirement: Some(Requirement::Cpu(CpuRequirement {
-                features: scan.observed_features.clone(),
+                features: effective_features,
                 declared_level: elf.declared_isa_level.clone(),
                 observed_level: scan.observed_level.clone(),
-                effective_unguarded_level: scan.observed_level.clone(),
+                effective_unguarded_level: effective_level,
             })),
             location,
             targets: affected_unguarded,
@@ -1094,6 +1264,9 @@ fn build_target_verdicts(
         .map(|_| (Verdict::Pass, Vec::new()))
         .collect();
     for finding in findings {
+        if finding.waiver.is_some() {
+            continue;
+        }
         for target_id in &finding.targets {
             let Some(index) = profiles.iter().position(|p| &p.id == target_id) else {
                 return Err(AppError::Input(format!(
@@ -1124,6 +1297,14 @@ fn build_target_verdicts(
         .iter()
         .zip(states)
         .map(|(profile, (verdict, mut root_causes))| {
+            let mut verdict = verdict;
+            if profile.provisional && verdict != Verdict::Fail {
+                verdict = Verdict::Incomplete;
+                root_causes.push(
+                    "target dataset is provisional; compatibility could not be established"
+                        .to_string(),
+                );
+            }
             root_causes.sort();
             root_causes.dedup();
             TargetVerdict {
@@ -1159,8 +1340,15 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(left.cmp(&right))
 }
 
-fn max_glibc_requirement(artifact: &AnalyzedArtifact) -> Option<(String, String)> {
-    let mut best: Option<(Vec<u64>, String, String)> = None;
+struct GlibcRequirement {
+    version: String,
+    symbol: String,
+    object_path: String,
+    layer: Option<String>,
+}
+
+fn max_glibc_requirement(artifact: &AnalyzedArtifact) -> Option<GlibcRequirement> {
+    let mut best: Option<(Vec<u64>, GlibcRequirement)> = None;
     for object in &artifact.objects {
         for import in &object.elf.imports {
             if import.version.namespace.as_deref() != Some("GLIBC") {
@@ -1174,13 +1362,87 @@ fn max_glibc_requirement(artifact: &AnalyzedArtifact) -> Option<(String, String)
             };
             let replace = best
                 .as_ref()
-                .is_none_or(|(current, _, _)| numbers.as_slice() > current.as_slice());
+                .is_none_or(|(current, _)| numbers.as_slice() > current.as_slice());
             if replace {
-                best = Some((numbers, version, import.symbol.clone()));
+                best = Some((
+                    numbers,
+                    GlibcRequirement {
+                        version,
+                        symbol: import.symbol.clone(),
+                        object_path: object.object_path.clone(),
+                        layer: object.layer.clone(),
+                    },
+                ));
             }
         }
     }
-    best.map(|(_, version, symbol)| (version, symbol))
+    best.map(|(_, requirement)| requirement)
+}
+
+const KNOWN_NON_LINUX_PLATFORM_PREFIXES: &[&str] = &[
+    "macosx_",
+    "freebsd_",
+    "openbsd_",
+    "netbsd_",
+    "aix_",
+    "sunos_",
+    "cygwin_",
+    "emscripten_",
+    "wasi_",
+    "android_",
+    "ios_",
+    "win_",
+];
+
+fn is_known_non_linux_platform(platform: &str) -> bool {
+    let lowered = platform.to_ascii_lowercase();
+    if lowered == "win32" {
+        return true;
+    }
+    KNOWN_NON_LINUX_PLATFORM_PREFIXES
+        .iter()
+        .any(|prefix| lowered.starts_with(prefix))
+}
+
+fn wheel_tag_architecture_findings(
+    findings: &mut Vec<Finding>,
+    paths: &ObjectPaths,
+    platform_tag: &str,
+    tag_arch: &str,
+    elf_architectures: &[String],
+    all_targets: &[String],
+) {
+    let tag_is_x86 = tag_arch == "x86_64";
+    let contains_x86 = elf_architectures.iter().any(|a| a == "x86_64");
+    let foreign_arch = elf_architectures
+        .iter()
+        .any(|architecture| architecture != "x86_64");
+    if tag_is_x86 && foreign_arch {
+        push_finding(
+            findings,
+            paths,
+            FindingClass::PackageTagMismatch,
+            Severity::Violation,
+            format!(
+                "wheel platform tag {platform_tag} targets {tag_arch} but contains objects for other architectures"
+            ),
+            None,
+            all_targets.to_vec(),
+        );
+    }
+    if !tag_is_x86 && contains_x86 {
+        push_finding(
+            findings,
+            paths,
+            FindingClass::PackageTagMismatch,
+            Severity::Violation,
+            format!(
+                "wheel platform tag {platform_tag} targets {tag_arch} but contains x86_64 ELF objects"
+            ),
+            None,
+            all_targets.to_vec(),
+        );
+    }
 }
 
 fn evaluate_wheel_declarations(
@@ -1228,50 +1490,9 @@ fn evaluate_wheel_declarations(
         .iter()
         .map(|object| object.elf.architecture.clone())
         .collect();
-    let foreign_arch = elf_architectures
-        .iter()
-        .any(|architecture| architecture != "x86_64");
 
     for tag in &wheel.tags {
         let platform = package::classify_platform(&tag.platform);
-        let tag_arch = match &platform {
-            package::PlatformClass::Manylinux { arch, .. }
-            | package::PlatformClass::Musllinux { arch, .. }
-            | package::PlatformClass::Linux { arch } => arch.clone(),
-            _ => String::new(),
-        };
-        if !tag_arch.is_empty() {
-            let tag_is_x86 = tag_arch == "x86_64";
-            let contains_x86 = elf_architectures.iter().any(|a| a == "x86_64");
-            if tag_is_x86 && foreign_arch {
-                push_finding(
-                    findings,
-                    &paths,
-                    FindingClass::PackageTagMismatch,
-                    Severity::Violation,
-                    format!(
-                        "wheel platform tag {} targets {} but contains objects for other architectures",
-                        tag.platform, tag_arch
-                    ),
-                    None,
-                    all_targets.clone(),
-                );
-            }
-            if !tag_is_x86 && contains_x86 {
-                push_finding(
-                    findings,
-                    &paths,
-                    FindingClass::PackageTagMismatch,
-                    Severity::Violation,
-                    format!(
-                        "wheel platform tag {} targets {} but contains x86_64 ELF objects",
-                        tag.platform, tag_arch
-                    ),
-                    None,
-                    all_targets.clone(),
-                );
-            }
-        }
         match platform {
             package::PlatformClass::Any => {
                 push_finding(
@@ -1287,20 +1508,47 @@ fn evaluate_wheel_declarations(
                     all_targets.clone(),
                 );
             }
-            package::PlatformClass::Manylinux { major, minor, .. } => {
+            package::PlatformClass::Manylinux { major, minor, arch } => {
+                if arch.is_empty() {
+                    push_finding(
+                        findings,
+                        &paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "wheel platform tag {} names no architecture; tag consistency was not evaluated",
+                            tag.platform
+                        ),
+                        None,
+                        all_targets.clone(),
+                    );
+                    continue;
+                }
+                wheel_tag_architecture_findings(
+                    findings,
+                    &paths,
+                    &tag.platform,
+                    &arch,
+                    &elf_architectures,
+                    &all_targets,
+                );
                 let ceiling = format!("{major}.{minor}");
-                if let Some((required, symbol)) = max_glibc_requirement(artifact) {
-                    let exceeds = compare_versions(&required, &ceiling)
+                if let Some(requirement) = max_glibc_requirement(artifact) {
+                    let exceeds = compare_versions(&requirement.version, &ceiling)
                         .is_some_and(|ordering| ordering == std::cmp::Ordering::Greater);
                     if exceeds {
                         push_finding(
                             findings,
-                            &paths,
+                            &ObjectPaths::with_layer(
+                                &path,
+                                &requirement.object_path,
+                                requirement.layer.as_deref(),
+                            ),
                             FindingClass::PackageTagMismatch,
                             Severity::Violation,
                             format!(
-                                "wheel platform tag {} declares a glibc {ceiling} ceiling, but a contained ELF requires {symbol}@GLIBC_{required}",
-                                tag.platform
+                                "wheel platform tag {} declares a glibc {ceiling} ceiling, but a contained ELF ({}) requires {}@GLIBC_{}",
+                                tag.platform, requirement.object_path, requirement.symbol, requirement.version
                             ),
                             None,
                             all_targets.clone(),
@@ -1308,22 +1556,47 @@ fn evaluate_wheel_declarations(
                     }
                 }
             }
-            package::PlatformClass::Musllinux { .. } => {
-                let loaders: Vec<String> = artifact
-                    .objects
-                    .iter()
-                    .filter_map(|object| object.elf.interpreter.clone())
-                    .collect();
-                for interpreter in loaders {
-                    if classify_loader(&interpreter) == LoaderKind::Glibc {
+            package::PlatformClass::Musllinux { arch, .. } => {
+                if arch.is_empty() {
+                    push_finding(
+                        findings,
+                        &paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "wheel platform tag {} names no architecture; tag consistency was not evaluated",
+                            tag.platform
+                        ),
+                        None,
+                        all_targets.clone(),
+                    );
+                    continue;
+                }
+                wheel_tag_architecture_findings(
+                    findings,
+                    &paths,
+                    &tag.platform,
+                    &arch,
+                    &elf_architectures,
+                    &all_targets,
+                );
+                for object in &artifact.objects {
+                    let Some(interpreter) = object.elf.interpreter.as_ref() else {
+                        continue;
+                    };
+                    if classify_loader(interpreter) == LoaderKind::Glibc {
                         push_finding(
                             findings,
-                            &paths,
+                            &ObjectPaths::with_layer(
+                                &path,
+                                &object.object_path,
+                                object.layer.as_deref(),
+                            ),
                             FindingClass::PackageTagMismatch,
                             Severity::Violation,
                             format!(
-                                "wheel platform tag {} targets musl but a contained ELF uses the glibc loader {interpreter}",
-                                tag.platform
+                                "wheel platform tag {} targets musl but a contained ELF ({}) uses the glibc loader {interpreter}",
+                                tag.platform, object.object_path
                             ),
                             None,
                             all_targets.clone(),
@@ -1331,17 +1604,71 @@ fn evaluate_wheel_declarations(
                     }
                 }
             }
-            package::PlatformClass::Linux { .. } => {
+            package::PlatformClass::Linux { arch } => {
+                if arch.is_empty() {
+                    push_finding(
+                        findings,
+                        &paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "wheel platform tag {} names no architecture; tag consistency was not evaluated",
+                            tag.platform
+                        ),
+                        None,
+                        all_targets.clone(),
+                    );
+                    continue;
+                }
+                wheel_tag_architecture_findings(
+                    findings,
+                    &paths,
+                    &tag.platform,
+                    &arch,
+                    &elf_architectures,
+                    &all_targets,
+                );
                 coverage.notes.push(format!(
                     "{}: platform tag {} declares no glibc baseline; PEP 600 tag consistency was not evaluated",
                     path, tag.platform
                 ));
             }
             package::PlatformClass::Other => {
-                coverage.notes.push(format!(
-                    "{}: platform tag {} is outside the Linux tags evaluated in Phase 7",
-                    path, tag.platform
-                ));
+                if is_known_non_linux_platform(&tag.platform) {
+                    if artifact.objects.is_empty() {
+                        coverage.notes.push(format!(
+                            "{}: platform tag {} declares a non-Linux platform; the wheel contains no ELF objects",
+                            path, tag.platform
+                        ));
+                    } else {
+                        push_finding(
+                            findings,
+                            &paths,
+                            FindingClass::PackageTagMismatch,
+                            Severity::Violation,
+                            format!(
+                                "wheel platform tag {} declares a non-Linux platform, but the wheel contains {} Linux ELF object(s)",
+                                tag.platform,
+                                artifact.objects.len()
+                            ),
+                            None,
+                            all_targets.clone(),
+                        );
+                    }
+                } else {
+                    push_finding(
+                        findings,
+                        &paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "wheel platform tag {} is not a recognized platform tag; tag consistency was not evaluated",
+                            tag.platform
+                        ),
+                        None,
+                        all_targets.clone(),
+                    );
+                }
             }
         }
     }
@@ -1512,6 +1839,98 @@ fn highest_level(levels: &[String]) -> Option<String> {
         .filter(|level| package::level_rank(level) > 0)
 }
 
+const NPM_OS_VALUES: &[&str] = &[
+    "aix", "android", "cygwin", "darwin", "freebsd", "haiku", "linux", "netbsd", "openbsd",
+    "sunos", "win32",
+];
+
+const NPM_CPU_VALUES: &[&str] = &[
+    "arm", "arm64", "ia32", "loong64", "mips", "mipsel", "ppc", "ppc64", "riscv64", "s390",
+    "s390x", "x64", "x86_64",
+];
+
+const NPM_LIBC_VALUES: &[&str] = &["glibc", "glibc-dynamic", "musl", "musl-dynamic"];
+
+fn canonical_os(value: &str) -> &str {
+    value
+}
+
+fn canonical_cpu(value: &str) -> &str {
+    if value == "x86_64" {
+        "x64"
+    } else {
+        value
+    }
+}
+
+fn canonical_libc(value: &str) -> &str {
+    match value {
+        "glibc-dynamic" => "glibc",
+        "musl-dynamic" => "musl",
+        other => other,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct DeclarationValues {
+    positives: Vec<String>,
+    negations: Vec<String>,
+    unknown: Vec<String>,
+}
+
+impl DeclarationValues {
+    fn parse(values: &[String], known: &[&str], canonicalize: fn(&str) -> &str) -> Self {
+        let mut declaration = DeclarationValues::default();
+        for value in values {
+            let (negated, name) = match value.strip_prefix('!') {
+                Some(name) => (true, name),
+                None => (false, value.as_str()),
+            };
+            if name.is_empty() || !known.contains(&name) {
+                if !declaration.unknown.contains(value) {
+                    declaration.unknown.push(value.clone());
+                }
+                continue;
+            }
+            let canonical = canonicalize(name).to_string();
+            if negated {
+                if !declaration.negations.contains(&canonical) {
+                    declaration.negations.push(canonical);
+                }
+            } else if !declaration.positives.contains(&canonical) {
+                declaration.positives.push(canonical);
+            }
+        }
+        declaration
+    }
+
+    fn is_empty(&self) -> bool {
+        self.positives.is_empty() && self.negations.is_empty() && self.unknown.is_empty()
+    }
+
+    fn excludes(&self, value: &str) -> bool {
+        if self.negations.iter().any(|negated| negated == value) {
+            return true;
+        }
+        !self.positives.is_empty() && !self.positives.iter().any(|positive| positive == value)
+    }
+}
+
+fn npm_cpu_for_architecture(architecture: &str) -> Option<&'static str> {
+    match architecture {
+        "x86_64" => Some("x64"),
+        "aarch64" => Some("arm64"),
+        "i386" | "x86" => Some("ia32"),
+        "arm" => Some("arm"),
+        "powerpc" => Some("ppc"),
+        "powerpc64" => Some("ppc64"),
+        "s390x" => Some("s390x"),
+        "mips" => Some("mips"),
+        "loongarch64" => Some("loong64"),
+        _ => None,
+    }
+}
+
 fn evaluate_node_declarations(
     profiles: &[TargetProfile],
     artifact: &AnalyzedArtifact,
@@ -1522,69 +1941,164 @@ fn evaluate_node_declarations(
     let path = artifact.path.clone();
     let paths = ObjectPaths::new(&path, &path);
     let all_targets = target_ids(profiles, |_| true);
-    let arch_targets = target_ids(profiles, |profile| profile.architecture == "x86_64");
 
-    for object in &artifact.objects {
-        let architecture = &object.elf.architecture;
-        if !node.declared_cpu.is_empty() {
-            let declared = node
-                .declared_cpu
-                .iter()
-                .any(|cpu| (cpu == "x64" || cpu == "x86_64") && architecture == "x86_64");
-            if architecture == "x86_64" && !declared {
-                push_finding(
-                    findings,
-                    &paths,
-                    FindingClass::PackageTagMismatch,
-                    Severity::Violation,
-                    format!(
-                        "package.json declares cpu {:?} but {} contains an x86_64 ELF",
-                        node.declared_cpu, object.object_path
-                    ),
-                    None,
-                    arch_targets.clone(),
-                );
-            }
+    for note in &node.notes {
+        if note.contains("declares no cpu/os/libc fields") {
+            continue;
         }
-        if !node.declared_libc.is_empty() {
-            let Some(interpreter) = object.elf.interpreter.as_ref() else {
-                continue;
-            };
-            let loader = classify_loader(interpreter);
-            let declared_musl = node
-                .declared_libc
-                .iter()
-                .any(|libc| libc == "musl" || libc == "musl-dynamic");
-            let declared_glibc = node
-                .declared_libc
-                .iter()
-                .any(|libc| libc == "glibc" || libc == "glibc-dynamic");
-            let mismatch = (declared_musl && loader == LoaderKind::Glibc)
-                || (declared_glibc && loader == LoaderKind::Musl);
-            if mismatch {
-                push_finding(
-                    findings,
-                    &paths,
-                    FindingClass::PackageTagMismatch,
-                    Severity::Violation,
-                    format!(
-                        "package.json declares libc {:?} but {} uses loader {interpreter}",
-                        node.declared_libc, object.object_path
-                    ),
-                    None,
-                    all_targets.clone(),
-                );
-            }
+        push_finding(
+            findings,
+            &paths,
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+            note.clone(),
+            None,
+            all_targets.clone(),
+        );
+    }
+
+    let os_declaration = DeclarationValues::parse(&node.declared_os, NPM_OS_VALUES, canonical_os);
+    let cpu_declaration =
+        DeclarationValues::parse(&node.declared_cpu, NPM_CPU_VALUES, canonical_cpu);
+    let libc_declaration =
+        DeclarationValues::parse(&node.declared_libc, NPM_LIBC_VALUES, canonical_libc);
+
+    for (field, declaration) in [
+        ("os", &os_declaration),
+        ("cpu", &cpu_declaration),
+        ("libc", &libc_declaration),
+    ] {
+        if !declaration.unknown.is_empty() {
+            push_finding(
+                findings,
+                &paths,
+                FindingClass::AnalysisLimit,
+                Severity::Warning,
+                format!(
+                    "package.json declares unknown {field} value(s) {}; declaration consistency was not evaluated for them",
+                    declaration.unknown.join(", ")
+                ),
+                None,
+                all_targets.clone(),
+            );
         }
     }
 
-    if node.declared_os.iter().any(|os| {
-        os != "linux" && os != "aix" && os != "sunos" && os != "freebsd" && os != "openbsd"
-    }) {
-        coverage.notes.push(format!(
-            "{}: package.json declares non-Linux os {:?}; only Linux ELF objects are analyzed",
-            path, node.declared_os
-        ));
+    for object in &artifact.objects {
+        let object_paths =
+            ObjectPaths::with_layer(&path, &object.object_path, object.layer.as_deref());
+
+        if !os_declaration.is_empty()
+            && os_declaration.unknown.is_empty()
+            && os_declaration.excludes("linux")
+        {
+            push_finding(
+                findings,
+                &object_paths,
+                FindingClass::PackageTagMismatch,
+                Severity::Violation,
+                format!(
+                    "package.json declares os {:?}, which excludes linux, but {} contains a Linux ELF object",
+                    node.declared_os, object.object_path
+                ),
+                None,
+                all_targets.clone(),
+            );
+        }
+
+        if !cpu_declaration.is_empty() && cpu_declaration.unknown.is_empty() {
+            match npm_cpu_for_architecture(&object.elf.architecture) {
+                Some(cpu) => {
+                    if cpu_declaration.excludes(cpu) {
+                        push_finding(
+                            findings,
+                            &object_paths,
+                            FindingClass::PackageTagMismatch,
+                            Severity::Violation,
+                            format!(
+                                "package.json declares cpu {:?}, which excludes {cpu}, but {} contains a {} ELF object",
+                                node.declared_cpu, object.object_path, object.elf.architecture
+                            ),
+                            None,
+                            all_targets.clone(),
+                        );
+                    }
+                }
+                None => {
+                    push_finding(
+                        findings,
+                        &object_paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "package.json declares cpu {:?}, but {} has architecture {}, which has no npm cpu name; declaration consistency was not evaluated",
+                            node.declared_cpu, object.object_path, object.elf.architecture
+                        ),
+                        None,
+                        all_targets.clone(),
+                    );
+                }
+            }
+        }
+
+        if !libc_declaration.is_empty() && libc_declaration.unknown.is_empty() {
+            match object.elf.interpreter.as_ref() {
+                Some(interpreter) => match classify_loader(interpreter) {
+                    LoaderKind::Glibc => {
+                        if libc_declaration.excludes("glibc") {
+                            push_finding(
+                                findings,
+                                &object_paths,
+                                FindingClass::PackageTagMismatch,
+                                Severity::Violation,
+                                format!(
+                                    "package.json declares libc {:?}, which excludes glibc, but {} uses the glibc loader {interpreter}",
+                                    node.declared_libc, object.object_path
+                                ),
+                                None,
+                                all_targets.clone(),
+                            );
+                        }
+                    }
+                    LoaderKind::Musl => {
+                        if libc_declaration.excludes("musl") {
+                            push_finding(
+                                findings,
+                                &object_paths,
+                                FindingClass::PackageTagMismatch,
+                                Severity::Violation,
+                                format!(
+                                    "package.json declares libc {:?}, which excludes musl, but {} uses the musl loader {interpreter}",
+                                    node.declared_libc, object.object_path
+                                ),
+                                None,
+                                all_targets.clone(),
+                            );
+                        }
+                    }
+                    LoaderKind::Unknown => {
+                        push_finding(
+                            findings,
+                            &object_paths,
+                            FindingClass::AnalysisLimit,
+                            Severity::Warning,
+                            format!(
+                                "package.json declares libc {:?}, but the loader {interpreter} of {} is not recognized; declaration consistency was not evaluated",
+                                node.declared_libc, object.object_path
+                            ),
+                            None,
+                            all_targets.clone(),
+                        );
+                    }
+                },
+                None => {
+                    coverage.notes.push(format!(
+                        "{}: package.json declares libc {:?}, but {} has no PT_INTERP; no loader claim was compared",
+                        path, node.declared_libc, object.object_path
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -1613,5 +2127,133 @@ mod tests {
             .expect_err("unknown evaluation targets must not silently pass");
         assert_eq!(error.exit_code(), 2);
         assert!(error.to_string().contains("unknown target"));
+    }
+
+    fn finding(severity: Severity, waiver: Option<&str>, target: &str) -> Finding {
+        Finding {
+            id: "F-001".to_string(),
+            class: FindingClass::AnalysisLimit,
+            severity,
+            artifact_path: "artifact".to_string(),
+            object_path: "artifact".to_string(),
+            layer: None,
+            location: None,
+            evidence: "evidence".to_string(),
+            requirement: None,
+            targets: vec![target.to_string()],
+            waiver: waiver.map(str::to_string),
+        }
+    }
+
+    fn os_profile() -> TargetProfile {
+        let dataset = Dataset::embedded().expect("embedded dataset");
+        dataset
+            .profiles
+            .iter()
+            .find(|profile| profile.kind == TargetKind::Os)
+            .cloned()
+            .expect("os target profile")
+    }
+
+    #[test]
+    fn waived_findings_do_not_change_target_states() {
+        let profile = os_profile();
+        let profiles = vec![profile.clone()];
+        let waived = vec![finding(Severity::Warning, Some("waiver-1"), &profile.id)];
+        let verdicts = build_target_verdicts(&profiles, &waived).expect("verdicts build");
+        assert_eq!(verdicts.len(), 1);
+        assert_eq!(verdicts[0].verdict, Verdict::Pass);
+        assert_eq!(verdicts[0].root_causes, [] as [String; 0]);
+
+        let unwaived = vec![finding(Severity::Warning, None, &profile.id)];
+        let verdicts = build_target_verdicts(&profiles, &unwaived).expect("verdicts build");
+        assert_eq!(verdicts[0].verdict, Verdict::Incomplete);
+        assert_eq!(verdicts[0].root_causes, ["evidence".to_string()]);
+    }
+
+    #[test]
+    fn waived_violations_do_not_fail_targets() {
+        let profile = os_profile();
+        let profiles = vec![profile.clone()];
+        let waived = vec![finding(Severity::Violation, Some("waiver-1"), &profile.id)];
+        let verdicts = build_target_verdicts(&profiles, &waived).expect("verdicts build");
+        assert_eq!(verdicts[0].verdict, Verdict::Pass);
+        assert_eq!(verdicts[0].root_causes, [] as [String; 0]);
+    }
+
+    #[test]
+    fn explicit_elf_resource_caps_become_findings() {
+        let dataset = Dataset::embedded().expect("embedded dataset");
+        let profiles = dataset.profiles.clone();
+        let object = AnalyzedObject {
+            object_path: "app/test.elf".to_string(),
+            size_bytes: 0,
+            elf: ElfFacts {
+                architecture_supported: true,
+                architecture: "x86_64".to_string(),
+                instruction_scan: Some(crate::scan::InstructionScan {
+                    functions_capped: true,
+                    call_edges_capped: true,
+                    function_recovery: crate::scan::FunctionRecovery::EhFrameUnusable,
+                    ..crate::scan::InstructionScan::default()
+                }),
+                ..ElfFacts::default()
+            },
+            dependencies: crate::deps::DependencyReport::default(),
+            layer: None,
+        };
+        let artifact_path = "artifact.elf".to_string();
+        let paths = ObjectPaths::new(&artifact_path, &object.object_path);
+        let mut findings = Vec::new();
+        let mut coverage = AnalysisCoverage::default();
+        let mut totals = CoverageTotals::default();
+        evaluate_object(
+            &profiles,
+            &paths,
+            &object,
+            &mut findings,
+            &mut coverage,
+            &mut totals,
+            Policy::default(),
+        );
+        assert!(findings
+            .iter()
+            .any(|finding| finding.class == FindingClass::ResourceLimit
+                && finding.evidence.contains("function recovery")));
+        assert!(findings
+            .iter()
+            .any(|finding| finding.class == FindingClass::ResourceLimit
+                && finding.evidence.contains("MAX_CALL_EDGES")));
+        assert!(findings
+            .iter()
+            .any(|finding| finding.class == FindingClass::AnalysisLimit
+                && finding
+                    .evidence
+                    .contains(".eh_frame yielded no usable executable range")));
+    }
+
+    #[test]
+    fn coverage_counters_saturate_and_name_the_counter_once() {
+        let mut totals = CoverageTotals::default();
+        let mut value = u32::MAX;
+        totals.add_u32(&mut value, 1, "unknown_instructions");
+        assert_eq!(value, u32::MAX);
+        totals.add_u32(&mut value, 1, "unknown_instructions");
+        assert_eq!(value, u32::MAX);
+        assert_eq!(
+            totals.saturated.iter().cloned().collect::<Vec<_>>(),
+            ["unknown_instructions".to_string()]
+        );
+
+        let mut optional: Option<u32> = Some(u32::MAX);
+        totals.add_optional_u32(&mut optional, 2, "archive_entries");
+        assert_eq!(optional, Some(u32::MAX));
+        assert_eq!(
+            totals.saturated.iter().cloned().collect::<Vec<_>>(),
+            [
+                "archive_entries".to_string(),
+                "unknown_instructions".to_string()
+            ]
+        );
     }
 }

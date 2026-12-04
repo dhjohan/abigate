@@ -153,15 +153,21 @@ fn malformed_eh_frame_degrades_to_analysis_limit() {
     ]);
     assert_eq!(code, Some(2));
     assert_eq!(report["verdict"], "INCOMPLETE");
-    let finding = find_finding(&report, "ANALYSIS_LIMIT").unwrap();
-    assert!(
-        finding["evidence"]
-            .as_str()
-            .unwrap()
-            .contains("malformed .eh_frame"),
-        "evidence: {}",
-        finding["evidence"]
-    );
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| {
+            finding["class"] == "ANALYSIS_LIMIT"
+                && finding["evidence"]
+                    .as_str()
+                    .is_some_and(|evidence| evidence.contains("malformed .eh_frame"))
+        })
+        .expect("malformed .eh_frame warning");
+    assert!(finding["evidence"]
+        .as_str()
+        .unwrap()
+        .contains("malformed .eh_frame"));
 
     let (code, report, _stderr) = check_json(&[
         "check",

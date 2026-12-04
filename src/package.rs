@@ -199,7 +199,7 @@ pub fn parse_wheel_tags_file(data: &[u8]) -> Vec<PlatformTag> {
 
 pub fn parse_variant_json(data: &[u8]) -> Result<VariantDeclaration> {
     let parsed: Value = serde_json::from_slice(data)
-        .map_err(|error| crate::error::AppError::Config(format!("variant.json error: {error}")))?;
+        .map_err(|error| crate::error::AppError::Input(format!("variant.json error: {error}")))?;
     let schema_version = parsed
         .get("$schema")
         .and_then(Value::as_str)
@@ -292,7 +292,7 @@ pub struct VariantLevel {
 }
 
 fn interpret_level(value: &str) -> Option<&'static str> {
-    match value.trim_start_matches('v') {
+    match value.strip_prefix('v').unwrap_or(value) {
         "1" => Some("x86-64-v1"),
         "2" => Some("x86-64-v2"),
         "3" => Some("x86-64-v3"),
@@ -343,7 +343,7 @@ pub fn level_rank(level: &str) -> u32 {
 
 pub fn parse_node_package_json(data: &[u8]) -> Result<NodeDeclarations> {
     let parsed: Value = serde_json::from_slice(data)
-        .map_err(|error| crate::error::AppError::Config(format!("package.json error: {error}")))?;
+        .map_err(|error| crate::error::AppError::Input(format!("package.json error: {error}")))?;
     let name = parsed
         .get("name")
         .and_then(Value::as_str)
@@ -351,13 +351,33 @@ pub fn parse_node_package_json(data: &[u8]) -> Result<NodeDeclarations> {
     let declared_cpu = string_list(parsed.get("cpu"));
     let declared_os = string_list(parsed.get("os"));
     let declared_libc = string_list(parsed.get("libc"));
+    let mut notes: Vec<String> = Vec::new();
+    for (field, value) in [
+        ("cpu", parsed.get("cpu")),
+        ("os", parsed.get("os")),
+        ("libc", parsed.get("libc")),
+    ] {
+        if declaration_field_is_invalid(value) {
+            notes.push(format!(
+                "package.json field {field} is not a string or list of strings; its declarations were not evaluated"
+            ));
+        }
+    }
     Ok(NodeDeclarations {
         name,
         declared_cpu,
         declared_os,
         declared_libc,
-        notes: Vec::new(),
+        notes,
     })
+}
+
+fn declaration_field_is_invalid(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null | Value::String(_)) => false,
+        Some(Value::Array(items)) => !items.iter().all(Value::is_string),
+        Some(_) => true,
+    }
 }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
@@ -560,13 +580,13 @@ mod tests {
         let data = br#"{
             "$schema": "https://variants-schema.wheelnext.dev/peps/825/v0.1.1.json",
             "variants": {
-                "x86_64_v5": {"x86_64": {"level": ["v5", "avx2"]}}
+                "x86_64_v5": {"x86_64": {"level": ["v5", "avx2", "vv3"]}}
             }
         }"#;
         let declaration = parse_variant_json(data).expect("variant.json parses");
         let level = variant_level(&declaration).expect("level property");
         assert_eq!(level.levels, [] as [&'static str; 0]);
-        assert_eq!(level.uninterpreted, ["avx2", "v5"]);
+        assert_eq!(level.uninterpreted, ["avx2", "v5", "vv3"]);
     }
 
     #[test]
@@ -584,6 +604,25 @@ mod tests {
         assert_eq!(declarations.declared_cpu, ["x64"]);
         assert_eq!(declarations.declared_os, ["linux"]);
         assert_eq!(declarations.declared_libc, ["glibc"]);
+    }
+
+    #[test]
+    fn invalid_node_declaration_field_types_are_reported() {
+        let declarations =
+            parse_node_package_json(br#"{"cpu": 42, "os": ["linux"], "libc": "glibc"}"#)
+                .expect("package.json parses");
+        assert!(
+            declarations
+                .notes
+                .iter()
+                .any(|note| note.contains("cpu") && note.contains("not a string")),
+            "notes were {:?}",
+            declarations.notes
+        );
+        assert!(declarations
+            .notes
+            .iter()
+            .all(|note| !note.contains("field os")));
     }
 
     #[test]

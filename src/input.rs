@@ -28,6 +28,7 @@ pub const MAX_IMAGE_TOTAL_BYTES: u64 = 512 << 20;
 pub const MAX_IMAGE_COUNT: usize = 64;
 pub const MAX_IMAGE_FILES: usize = 65_536;
 pub const MAX_IMAGE_NOTES: usize = 4_096;
+pub const MAX_IMAGE_OVERLAY_WORK: u64 = 16_000_000;
 
 /// Phase 3 instruction-scan caps. Executable sections are decoded linearly
 /// under these explicit bounds; exceeding them is a reported `RESOURCE_LIMIT`,

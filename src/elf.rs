@@ -21,6 +21,17 @@ pub struct NormalizedVersion {
     pub version: Option<String>,
 }
 
+const KNOWN_VERSION_PREFIXES: [&str; 3] = ["GLIBC_", "GLIBCXX_", "CXXABI_"];
+
+fn is_numeric_dotted_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.split('.').all(|component| {
+            !component.is_empty()
+                && component.bytes().all(|byte| byte.is_ascii_digit())
+                && component.parse::<u64>().is_ok()
+        })
+}
+
 #[must_use]
 pub fn normalize_version(raw: &str) -> NormalizedVersion {
     let raw = raw.to_string();
@@ -32,17 +43,17 @@ pub fn normalize_version(raw: &str) -> NormalizedVersion {
             version: None,
         };
     }
-    for prefix in ["GLIBC_", "GLIBCXX_", "CXXABI_"] {
+    for prefix in KNOWN_VERSION_PREFIXES {
         if let Some(rest) = raw.strip_prefix(prefix) {
-            if rest.is_empty() {
+            let namespace = prefix.trim_end_matches('_').to_string();
+            if !is_numeric_dotted_version(rest) {
                 return NormalizedVersion {
                     raw: raw.clone(),
                     kind: VersionKind::Unsupported,
-                    namespace: Some(raw.trim_end_matches('_').to_string()),
+                    namespace: Some(namespace),
                     version: None,
                 };
             }
-            let namespace = prefix.trim_end_matches('_').to_string();
             let version = rest.to_string();
             return NormalizedVersion {
                 raw,
@@ -304,6 +315,65 @@ mod tests {
         assert_eq!(empty.kind, VersionKind::Unsupported);
         assert_eq!(empty.version, None);
         assert_eq!(empty.raw, "GLIBC_");
+    }
+
+    #[test]
+    fn known_namespaces_accept_numeric_dotted_versions() {
+        for (raw, namespace, version) in [
+            ("GLIBC_2.38", "GLIBC", "2.38"),
+            ("GLIBC_2.2.5", "GLIBC", "2.2.5"),
+            ("GLIBCXX_3.4", "GLIBCXX", "3.4"),
+            ("GLIBCXX_3.4.32", "GLIBCXX", "3.4.32"),
+            ("CXXABI_1.3", "CXXABI", "1.3"),
+            ("CXXABI_1.3.15", "CXXABI", "1.3.15"),
+        ] {
+            let normalized = normalize_version(raw);
+            assert_eq!(normalized.kind, VersionKind::Supported, "{raw}");
+            assert_eq!(normalized.namespace.as_deref(), Some(namespace), "{raw}");
+            assert_eq!(normalized.version.as_deref(), Some(version), "{raw}");
+            assert_eq!(normalized.raw, raw);
+        }
+    }
+
+    #[test]
+    fn known_namespaces_reject_malformed_versions() {
+        for raw in [
+            "GLIBC_2.x",
+            "GLIBC_foo",
+            "GLIBC_2..38",
+            "GLIBC_.38",
+            "GLIBC_2.38.",
+            "GLIBC_-1",
+            "GLIBC_2 38",
+            "GLIBC_18446744073709551616",
+            "GLIBCXX_3.4.x",
+            "GLIBCXX_",
+            "CXXABI_1.3.x",
+            "CXXABI_",
+        ] {
+            let normalized = normalize_version(raw);
+            assert_eq!(normalized.kind, VersionKind::Unsupported, "{raw}");
+            assert_eq!(normalized.version, None, "{raw}");
+            assert_eq!(normalized.raw, raw);
+        }
+    }
+
+    #[test]
+    fn malformed_known_namespace_keeps_its_namespace() {
+        let malformed = normalize_version("GLIBC_foo");
+        assert_eq!(malformed.namespace.as_deref(), Some("GLIBC"));
+        let malformed = normalize_version("GLIBCXX_foo");
+        assert_eq!(malformed.namespace.as_deref(), Some("GLIBCXX"));
+        let malformed = normalize_version("CXXABI_foo");
+        assert_eq!(malformed.namespace.as_deref(), Some("CXXABI"));
+    }
+
+    #[test]
+    fn glibc_private_is_still_private() {
+        let private = normalize_version("GLIBC_PRIVATE");
+        assert_eq!(private.kind, VersionKind::Private);
+        assert_eq!(private.namespace.as_deref(), Some("GLIBC_PRIVATE"));
+        assert_eq!(private.version, None);
     }
 
     #[test]

@@ -322,6 +322,27 @@ fn rpath_note_only_when_rpath_or_runpath_present() {
 }
 
 #[test]
+fn provisional_targets_are_incomplete_for_static_objects() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("static_no_interp.elf"),
+        "--target",
+        "ubuntu26.04",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert_eq!(
+        target_verdict(&report, "ubuntu26.04-x86_64")["verdict"],
+        "INCOMPLETE"
+    );
+    assert!(target_verdict(&report, "ubuntu26.04-x86_64")["root_causes"]
+        .as_array()
+        .is_some_and(|causes| causes.iter().any(|cause| cause
+            .as_str()
+            .is_some_and(|cause| cause.contains("provisional")))));
+}
+
+#[test]
 fn executable_program_segment_is_scanned_without_section_headers() {
     let (code, report, _stderr) = check_json(&[
         "check",

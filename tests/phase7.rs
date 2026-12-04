@@ -1,4 +1,12 @@
+use std::fs;
+use std::io::Write as _;
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const TAR_BLOCK: usize = 512;
+
+static NEXT_CASE: AtomicUsize = AtomicUsize::new(0);
 
 fn abigate() -> Command {
     Command::new(env!("CARGO_BIN_EXE_abigate"))
@@ -14,6 +22,154 @@ fn wheel(name: &str) -> String {
 
 fn node(name: &str) -> String {
     fixture(&format!("{name}.tar.gz"))
+}
+
+fn case_path(label: &str) -> PathBuf {
+    let index = NEXT_CASE.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "abigate-phase7-{}-{index}-{label}",
+        std::process::id()
+    ))
+}
+
+fn tar_header(name: &str, size: usize) -> Vec<u8> {
+    let mut header = vec![0u8; TAR_BLOCK];
+    let name_bytes = name.as_bytes();
+    let end = name_bytes.len().min(100);
+    header[0..end].copy_from_slice(&name_bytes[0..end]);
+    let size_text = format!("{size:o}");
+    header[124..124 + size_text.len()].copy_from_slice(size_text.as_bytes());
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[148..156].copy_from_slice(b"        ");
+    let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
+    let digits = format!("{checksum:o}");
+    let keep = digits.len().min(6);
+    let start = 6 - keep;
+    let source = digits.as_bytes();
+    header[148 + start..154].copy_from_slice(&source[digits.len() - keep..]);
+    header[154] = 0;
+    header[155] = b' ';
+    header
+}
+
+fn tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in entries {
+        out.extend(tar_header(name, data.len()));
+        out.extend_from_slice(data);
+        let remainder = data.len() % TAR_BLOCK;
+        if remainder != 0 {
+            out.extend(std::iter::repeat_n(0u8, TAR_BLOCK - remainder));
+        }
+    }
+    out.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
+    out
+}
+
+fn gzip_bytes(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(data).expect("compress tar");
+    encoder.finish().expect("finish gzip stream")
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
+}
+
+fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = u32::try_from(out.len()).expect("zip offset fits u32");
+        let size = u32::try_from(data.len()).expect("zip size fits u32");
+        let name_len = u16::try_from(name.len()).expect("zip name length fits u16");
+        let crc = crc32(data);
+        out.extend(b"PK\x03\x04");
+        out.extend(20u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend(crc.to_le_bytes());
+        out.extend(size.to_le_bytes());
+        out.extend(size.to_le_bytes());
+        out.extend(name_len.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+
+        central.extend(b"PK\x01\x02");
+        central.extend(20u16.to_le_bytes());
+        central.extend(20u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(crc.to_le_bytes());
+        central.extend(size.to_le_bytes());
+        central.extend(size.to_le_bytes());
+        central.extend(name_len.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u16.to_le_bytes());
+        central.extend(0u32.to_le_bytes());
+        central.extend(offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let central_offset = u32::try_from(out.len()).expect("zip central offset fits u32");
+    let central_size = u32::try_from(central.len()).expect("zip central size fits u32");
+    let entry_count = u16::try_from(entries.len()).expect("zip entry count fits u16");
+    out.extend(central);
+    out.extend(b"PK\x05\x06");
+    out.extend(0u16.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out.extend(entry_count.to_le_bytes());
+    out.extend(entry_count.to_le_bytes());
+    out.extend(central_size.to_le_bytes());
+    out.extend(central_offset.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
+fn elf_fixture(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(format!(
+        "{}/fixtures/phase7/elf/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    abigate::input::read_bounded(&path, 1 << 20).expect("read fixture ELF")
+}
+
+fn node_package(label: &str, declarations: &str) -> String {
+    let path = case_path(label);
+    let package_json =
+        format!("{{\"name\": \"abigate-addon\", \"version\": \"1.0.0\", {declarations}}}");
+    let addon = elf_fixture("app_baseline.elf");
+    let tar = tar_bytes(&[
+        ("package.json", package_json.as_bytes()),
+        ("prebuilds/linux-x64/addon.node", &addon),
+    ]);
+    fs::write(&path, gzip_bytes(&tar)).expect("write node package");
+    path.display().to_string()
+}
+
+fn wheel_package(label: &str, platform_tag: &str) -> String {
+    let path = case_path(label);
+    let wheel_file = format!(
+        "Wheel-Version: 1.0\nGenerator: abigate-tests\nRoot-Is-Purelib: false\nTag: cp311-cp311-{platform_tag}\n"
+    );
+    let metadata = "Metadata-Version: 2.1\nName: wheelpkg\nVersion: 1.2.3\n";
+    let native = elf_fixture("app_baseline.elf");
+    let zip = zip_bytes(&[
+        ("wheelpkg/_native.so", &native),
+        ("wheelpkg-1.2.3.dist-info/METADATA", metadata.as_bytes()),
+        ("wheelpkg-1.2.3.dist-info/WHEEL", wheel_file.as_bytes()),
+    ]);
+    fs::write(&path, zip).expect("write wheel");
+    path.display().to_string()
 }
 
 fn check(args: &[&str]) -> (Option<i32>, String, String) {
@@ -32,6 +188,12 @@ fn check_json(args: &[&str]) -> (Option<i32>, serde_json::Value, String) {
     let (code, stdout, stderr) = check(&args);
     let report = serde_json::from_str(&stdout).expect("stdout is JSON");
     (code, report, stderr)
+}
+
+fn check_generated_artifact(path: &str) -> (Option<i32>, serde_json::Value, String) {
+    let result = check_json(&["check", path, "--target", "rhel8"]);
+    let _ = fs::remove_file(path);
+    result
 }
 
 fn finding_classes(report: &serde_json::Value) -> Vec<&str> {
@@ -105,6 +267,11 @@ fn manylinux_tag_ceiling_violation_is_a_package_tag_mismatch() {
         "evidence: {evidence}"
     );
     assert!(evidence.contains("GLIBC_2.38"), "evidence: {evidence}");
+    assert_eq!(
+        finding["object_path"].as_str().unwrap(),
+        "wheelpkg/_native.so",
+        "finding: {finding}"
+    );
 }
 
 #[test]
@@ -137,7 +304,45 @@ fn musllinux_tag_rejects_glibc_loader_objects() {
     assert!(finding["evidence"]
         .as_str()
         .unwrap()
-        .contains("targets musl but a contained ELF uses the glibc loader"));
+        .contains("targets musl but a contained ELF"));
+    assert_eq!(
+        finding["object_path"].as_str().unwrap(),
+        "wheelpkg/_native.so",
+        "finding: {finding}"
+    );
+}
+
+#[test]
+fn wheel_non_linux_platform_tag_with_linux_elf_is_a_mismatch() {
+    let package = wheel_package("wheel_macosx", "macosx_11_0_x86_64");
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(1));
+    assert_eq!(report["verdict"], "FAIL");
+    let finding = find_finding(&report, "PACKAGE_TAG_MISMATCH").expect("non-Linux tag mismatch");
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("declares a non-Linux platform"),
+        "finding: {finding}"
+    );
+}
+
+#[test]
+fn wheel_unrecognized_platform_tag_is_incomplete_not_a_pass() {
+    let package = wheel_package("wheel_unknown", "plan9_x86_64");
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("analysis limit finding");
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("is not a recognized platform tag"),
+        "finding: {finding}"
+    );
+    assert!(!finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"));
 }
 
 #[test]
@@ -259,11 +464,114 @@ fn node_declaration_mismatch_is_reported_per_object() {
         .as_str()
         .unwrap()
         .contains("prebuilds/linux-x64/addon.node"));
+    assert_eq!(
+        cpu_finding["object_path"].as_str().unwrap(),
+        "prebuilds/linux-x64/addon.node",
+        "finding: {cpu_finding}"
+    );
     assert!(report["findings"]
         .as_array()
         .unwrap()
         .iter()
         .any(|f| f["evidence"].as_str().unwrap().contains("libc")));
+}
+
+#[test]
+fn node_libc_list_naming_both_loaders_does_not_fail_either_loader() {
+    let package = node_package("node_multi_libc", "\"libc\": [\"glibc\", \"musl\"]");
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(2));
+    assert!(
+        !finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"),
+        "findings: {report}"
+    );
+}
+
+#[test]
+fn node_negated_os_and_cpu_declarations_allow_linux_x64_objects() {
+    let package = node_package(
+        "node_negated",
+        "\"os\": [\"!win32\"], \"cpu\": [\"!arm\"], \"libc\": [\"!musl\"]",
+    );
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(2));
+    assert!(
+        !finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"),
+        "findings: {report}"
+    );
+}
+
+#[test]
+fn node_unknown_declaration_value_is_incomplete_not_ignored() {
+    let package = node_package("node_unknown_value", "\"os\": [\"plan9\"]");
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(2));
+    let finding = find_finding(&report, "ANALYSIS_LIMIT").expect("analysis limit finding");
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("unknown os value"),
+        "finding: {finding}"
+    );
+    assert!(!finding_classes(&report).contains(&"PACKAGE_TAG_MISMATCH"));
+}
+
+#[test]
+fn node_os_declaration_excluding_linux_is_a_mismatch() {
+    let package = node_package("node_os_excludes", "\"os\": [\"win32\"]");
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(1));
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == "PACKAGE_TAG_MISMATCH")
+        .expect("os declaration mismatch");
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("which excludes linux"),
+        "finding: {finding}"
+    );
+    assert_eq!(
+        finding["object_path"].as_str().unwrap(),
+        "prebuilds/linux-x64/addon.node",
+        "finding: {finding}"
+    );
+}
+
+#[test]
+fn node_cpu_declaration_excluding_the_object_architecture_is_a_mismatch() {
+    let package = node_package("node_cpu_excludes", "\"cpu\": [\"arm64\"]");
+    let (code, report, _stderr) = check_generated_artifact(&package);
+    assert_eq!(code, Some(1));
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == "PACKAGE_TAG_MISMATCH")
+        .expect("cpu declaration mismatch");
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("which excludes x64"),
+        "finding: {finding}"
+    );
+    assert!(
+        finding["evidence"]
+            .as_str()
+            .unwrap()
+            .contains("cpu [\"arm64\"]"),
+        "finding: {finding}"
+    );
+    assert_eq!(
+        finding["object_path"].as_str().unwrap(),
+        "prebuilds/linux-x64/addon.node",
+        "finding: {finding}"
+    );
 }
 
 #[test]

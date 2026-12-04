@@ -70,5 +70,8 @@ The dataset must contain enough explicit provided-version information that numer
 - The dataset is embedded and versioned with the binary.
 - Every profile has provenance.
 - Updates are reviewed like code changes.
+- Profiles whose distro ABI data is provisional must be marked as provisional and
+  can only produce `INCOMPLETE`, never a compatibility `PASS`, until their package
+  metadata is verified.
 - Report output includes `dataset_version`.
 - Unknown target IDs are configuration errors with exit code `2`.

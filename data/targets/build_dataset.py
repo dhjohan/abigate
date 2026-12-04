@@ -194,6 +194,9 @@ def build() -> dict:
             "musl has no glibc symbol-version ABI; musl targets are evaluated by linkage/interpreter, not GLIBC_* versions.",
         ),
     ]
+    for profile in profiles:
+        if profile["id"] == "ubuntu26.04-x86_64":
+            profile["provisional"] = True
     return {
         "schema_version": SCHEMA,
         "dataset_version": DATASET_VERSION,
@@ -204,7 +207,8 @@ def build() -> dict:
 
 def main() -> None:
     out = Path(__file__).with_name("dataset.json")
-    out.write_text(json.dumps(build(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = json.dumps(build(), indent=2, sort_keys=True) + "\n"
+    out.write_bytes(payload.encode("utf-8"))
     print(out)
 
 
