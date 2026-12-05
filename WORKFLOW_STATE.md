@@ -66,6 +66,7 @@ Implemented:
 - docker `save` and OCI image-layout archives resolved layer-by-layer (`.wh.<name>` and `.wh..wh..opq` overlay semantics, later-layer overrides) with `docker-image`/`oci-image` formats, per-object layer provenance, and `image_layers`/`image_files`/`image_whiteouts` coverage;
 - a tool-internal wall-clock analysis deadline (`--deadline-seconds`, default 60 s, range 0-3600) as the outer net over the deterministic caps, checked at the existing per-object / per-function / per-member / per-layer checkpoints and failing closed into a non-waivable `RESOURCE_LIMIT` and `INCOMPLETE`;
 - dataset provenance governance: every embedded target profile carries source, source URL, method, and verification state; unverified profiles are provisional and force `INCOMPLETE`, and the provenance gate fails on a profile that is neither verified nor provisional;
+- a recorded ruzstd performance envelope (`spikes/ruzstd-bench/BENCHMARKS.md`): 593-763 MiB/s streaming decode for compressible payloads under the production byte budget, a 512 MiB bomb bounded to the 256 MiB archive budget in 0.34 s, and the documented position that the C backend stays banned by the purity audit — which is what justifies the 60 s deadline default;
 - `.abigate.toml` policy files (default targets/format, CWD-only discovery, fail-closed, policy echo with SHA-256 and waiver accounting), narrow waivers with per-class required discriminators, scoped `[[acknowledged_incomplete]]` entries for audited `UNKNOWN_DISPATCH` sites, and SARIF 2.1.0 / self-contained HTML side-channel reports;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
 - human + JSON + SARIF + HTML output;
@@ -165,7 +166,6 @@ python scripts/check.py
 
 ## Open risks / release gates
 
-- `ruzstd` is pure Rust but slower than C zstd; benchmark before performance claims.
 - The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
-- Wrapper downloads must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.
+- Wrapper downloads (Phase 11) must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.

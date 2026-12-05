@@ -1,0 +1,13 @@
+[package]
+name = "abigate-ruzstd-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Phase 10 benchmark for the pure-Rust ruzstd decode path abigate depends on"
+
+# Keep this spike independent: it is a measurement tool, not production code, and
+# it must stay out of the audited production workspace.
+[workspace]
+
+[dependencies]
+ruzstd = "0.9"
