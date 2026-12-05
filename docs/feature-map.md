@@ -168,6 +168,7 @@ Boundaries:
 - `tests/phase10.rs`: the wall-clock analysis deadline — zero-budget stop with a non-waivable `RESOURCE_LIMIT` and `INCOMPLETE`, in-budget runs unchanged, budget range validation, waiver rejection for the uncertainty class, the never-partial-pass property under a live budget, and human/JSON visibility.
 - `scripts/check_policy_parity.py`: differential check that accepted `fixtures/phase9` policies parse to the same structure under the Rust parser and Python's `tomllib` (requires Python 3.11+), and that rejected policies are rejected.
 - `scripts/verify_dataset_provenance.py`: every embedded target profile is verified against a recorded source or marked provisional; the gate fails when a profile is neither, so an uncited ABI ceiling can never be silently trusted. Verified profiles offer a compatibility verdict; provisional ones force `INCOMPLETE`.
+- `scripts/check_action_pins.py`: every third-party GitHub Action reference in both workflows is an `owner/repo@<40-hex-sha>` with a version comment on a committed allowlist, so workflows run reviewed action code rather than mutable tags.
 - `tests/phase2.rs`: raw-ELF ABI, loader and versioned-symbol checks, unsupported architecture, bounded/malformed input, and `--require-static`.
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, and scan limits.
 - `tests/phase4.rs`: function recovery, startup classification, and malformed unwind data.

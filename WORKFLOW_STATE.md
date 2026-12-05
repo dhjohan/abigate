@@ -124,7 +124,7 @@ cargo run -- check fixtures/phase8/docker_whiteout.tar --target rhel8,x86-64-v2
 verdict FAIL, exit 1
 ```
 
-CI: `.github/workflows/ci.yml` runs the unified gate (which now includes the dataset/fixture reproducibility gate and the exact-package-name dependency purity audit) plus `cargo deny check advisories bans licenses sources` on push and PR to `main`; a pinned `msrv` job checks and tests the workspace on Rust 1.88.0 (the locked-graph MSRV; see release gates) with `--locked`; a `release-smoke` job builds `--release --locked` and runs `abigate --version` without publishing. `.github/workflows/nightly.yml` reports scheduled regressions. Jobs have `timeout-minutes` budgets and least-privilege permissions (`contents: read`; only the nightly issue job has `issues: write`). Details and rationale: `docs/ci.md`.
+CI: `.github/workflows/ci.yml` runs the unified gate (which now includes the dataset/fixture reproducibility gate, the exact-package-name dependency purity audit, the policy TOML parity gate, the dataset provenance gate, and the GitHub Action pin gate) plus `cargo deny check advisories bans licenses sources` on push and PR to `main`; a pinned `msrv` job checks and tests the workspace on Rust 1.88.0 (the locked-graph MSRV; see release gates) with `--locked`; a `release-smoke` job builds `--release --locked` and runs `abigate --version` without publishing. `.github/workflows/nightly.yml` reports scheduled regressions. Jobs have `timeout-minutes` budgets and least-privilege permissions (`contents: read`; only the nightly issue job has `issues: write`). All third-party actions are pinned to allowlisted commit SHAs; rotation is documented in `docs/ci.md`. Details and rationale: `docs/ci.md`.
 
 Linux-target dependency purity audit: `cargo tree --locked --all-features --target x86_64-unknown-linux-gnu -e normal,build` matched against exact package names — no `cc`, `cmake`, `pkg-config`, `bindgen`, `nasm-rs`, `vcpkg`, `capstone`, `zstd-sys`, or `libc`. Production deps: `clap`, `serde`, `serde_json`, `object 0.41` (compression disabled), `iced-x86 1.22` (+`lazy_static`), `gimli 0.34` (+`stable_deref_trait`), `flate2` (pure-Rust `miniz_oxide` backend), `ruzstd` (+`twox-hash`).
 
@@ -167,6 +167,5 @@ python scripts/check.py
 
 - `ruzstd` is pure Rust but slower than C zstd; benchmark before performance claims.
 - The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
-- Pin third-party GitHub Actions to commit SHAs (or adopt automated pinning) before the first public release; rationale in `docs/ci.md`.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
 - Wrapper downloads must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.
