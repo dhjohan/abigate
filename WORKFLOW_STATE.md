@@ -74,8 +74,6 @@ Not implemented yet:
 
 - proven dispatch-guard recognition (`SAFE_DISPATCHED`); indirect-edge following (GOT/PLT); tail-call edges;
 - system-library provisioning for non-core `DT_NEEDED` outside packages;
-- `.abigate.toml` waivers;
-- SARIF/HTML reports;
 - AArch64 and Go `.gopclntab`;
 - release wrappers: cargo-dist binaries, `uvx`, `npx`, GitHub Action.
 
@@ -142,20 +140,19 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 7 — wheels + Node addons | done | src/package.rs, fixtures/phase7, tests/phase7.rs, docs/phase-7 |
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
-| 10 — hardening + performance | not started | fuzz/malformed inputs, benchmarks, release qualification |
+| 10 — hardening + performance | planned | plan and accepted decisions: `docs/phase-10/plan.md`; fuzz/malformed inputs, benchmarks, release qualification |
 | 11 — distribution | not started | cargo-dist, uvx, npx, GitHub Action, checksums |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 9 (policy files, narrow waivers, scoped acknowledgments, SARIF, HTML) is
-implemented on `phase-9-policy-reports`. After it merges, the next phase branch
-is Phase 10 (hardening + performance):
+Phase 10 (hardening and release qualification) is planned, with its scope and
+accepted decisions recorded in `docs/phase-10/plan.md`. It is being implemented
+on `phase-10-hardening` as one docs PR plus one logical PR per workstream
+(A, C, D, E, F, G, B, H, I).
 
 ```sh
-git switch main
-git pull --ff-only origin main
-git switch -c phase-10-hardening
+git switch phase-10-hardening
 ```
 
 Run before every PR:
