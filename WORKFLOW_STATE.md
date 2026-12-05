@@ -68,6 +68,9 @@ Implemented:
 - dataset provenance governance: every embedded target profile carries source, source URL, method, and verification state; unverified profiles are provisional and force `INCOMPLETE`, and the provenance gate fails on a profile that is neither verified nor provisional;
 - a recorded ruzstd performance envelope (`spikes/ruzstd-bench/BENCHMARKS.md`): 593-763 MiB/s streaming decode for compressible payloads under the production byte budget, a 512 MiB bomb bounded to the 256 MiB archive budget in 0.34 s, and the documented position that the C backend stays banned by the purity audit — which is what justifies the 60 s deadline default;
 - a std-only performance harness (`spikes/perf-bench`): the whole committed fixture corpus analyzes in ~0.5 s, one deliberate gzip-bomb fixture is ~99% of that, every realistic artifact is sub-millisecond, and the deadline's checkpoint overhead is 0.00% at the median per-case ratio;
+- a seeded malformed-input gate (`scripts/mutate_fixtures.py`, `scripts/check_malformed.py`, `scripts/minimize_case.py`) with a committed golden-verdict file: every adversarial corpus case must end in {0,1,2}, a verdict recomputed from the findings, and no panic or hang; seed bytes are git-blob bytes so the corpus is host-independent;
+- a real-toolchain qualification gate (release-blocking CI job): 13 artifacts built from 11 committed sources by gcc 15 / g++ / rustc / musl-gcc, 32 hand-authored expectations with the toolchain fact behind each, freestanding builds for the ISA-exact fixtures, and four runner/product findings recorded (headline: `endbr64` maps to the unmapped `cet_ibt` feature, making every distro-built artifact honestly `INCOMPLETE`);
+- CI supply-chain pinning: all ten third-party action references pinned to allowlisted commit SHAs, enforced by `scripts/check_action_pins.py` in the unified gate;
 - `.abigate.toml` policy files (default targets/format, CWD-only discovery, fail-closed, policy echo with SHA-256 and waiver accounting), narrow waivers with per-class required discriminators, scoped `[[acknowledged_incomplete]]` entries for audited `UNKNOWN_DISPATCH` sites, and SARIF 2.1.0 / self-contained HTML side-channel reports;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
 - human + JSON + SARIF + HTML output;
@@ -83,11 +86,11 @@ Not implemented yet:
 
 ## Latest verification
 
-On `phase-9-policy-reports`, locally with Rust `1.100.1` on 2026-12-04,
+On `main` (Phase 10 merged), locally with Rust `1.100.1` on 2026-12-05,
 `python scripts/check.py` passes with:
 
 ```text
-190 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, src/scan.rs, src/policy.rs, src/sarif.rs, and src/html.rs units)
+195 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, src/scan.rs, src/policy.rs, src/sarif.rs, src/html.rs, and src/deadline.rs units)
 0 binary unittests
 20 generic CLI tests
 20 Phase 2 integration tests
@@ -98,12 +101,22 @@ On `phase-9-policy-reports`, locally with Rust `1.100.1` on 2026-12-04,
 27 Phase 7 integration tests
 22 Phase 8 integration tests
 30 Phase 9 integration tests
+8 Phase 10 integration tests
 3 property tests
 1 dependency spike test (run by scripts/check.py)
 0 failures
 dependency purity audit: 38 Linux-target packages, no forbidden native build dependencies
 policy parity gate: 7 accepted policies match tomllib, 10 rejected policies rejected
+malformed input gate: 256 adversarial cases, 0 violations (outcome mix 137 INCOMPLETE / 80 controlled errors / 33 FAIL / 6 PASS)
+dataset provenance gate: 23 profiles, 15 verified, 8 provisional
+action pin gate: 12 third-party action references pinned to allowlisted commit SHAs
 ```
+
+CI on the Phase 10 branch also ran the release-blocking `qualification` job:
+13 artifacts built from 11 committed sources by gcc 15.2.0 / g++ / rustc
+1.100.1 / musl-gcc on ubuntu-26.04, 32 expectation entries and 273 checks, 0
+failures (full record in `docs/phase-10/README.md` and
+`docs/phase-10/qualification.md`).
 
 The counts were verified against the suite output after the Phase 8 review fixes and the high-severity no-silent-unknown fixes merged; the 106-library/15-Phase-2 figures recorded before those merges are obsolete.
 
@@ -144,19 +157,20 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 7 — wheels + Node addons | done | src/package.rs, fixtures/phase7, tests/phase7.rs, docs/phase-7 |
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
-| 10 — hardening + performance | planned | plan and accepted decisions: `docs/phase-10/plan.md`; fuzz/malformed inputs, benchmarks, release qualification |
+| 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
 | 11 — distribution | not started | cargo-dist, uvx, npx, GitHub Action, checksums |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 10 (hardening and release qualification) is planned, with its scope and
-accepted decisions recorded in `docs/phase-10/plan.md`. It is being implemented
-on `phase-10-hardening` as one docs PR plus one logical PR per workstream
-(A, C, D, E, F, G, B, H, I).
+Phase 10 (hardening and release qualification) is complete and merged; see
+`docs/phase-10/README.md`. Phase 11 is distribution: cargo-dist binaries, uvx
+and npx wrappers, the GitHub Action, and checksums.
 
 ```sh
-git switch phase-10-hardening
+git switch main
+git pull --ff-only origin main
+git switch -c phase-11-distribution
 ```
 
 Run before every PR:
@@ -168,5 +182,7 @@ python scripts/check.py
 ## Open risks / release gates
 
 - The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
+- Phase 10 product finding, scoped for its own PR: `endbr64` maps to the unmapped `cet_ibt` CPUID feature, so every distro-built glibc artifact (static or dynamic) reports `ANALYSIS_LIMIT` and `INCOMPLETE` on every target. Over-conservative — `endbr64` is a NOP without CET IBT — and it is the single biggest obstacle to real verdicts on modern distro binaries. Recorded in `docs/phase-10/qualification.md`; the fix changes the analysis model and needs test and dataset impact review.
+- Phase 10 workstream B (coverage-guided fuzz targets) was deferred, not dropped: the seeded malformed-input gate provides the local, clang-free invariant checker on this Windows machine, and the checker is the oracle a future `fuzz/` crate reuses. libFuzzer campaigns run clang-free only in CI.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
 - Wrapper downloads (Phase 11) must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.
