@@ -1,0 +1,9 @@
+targets = ["rhel8-x86_64"]
+
+# A deadline stop is uncertainty, not a concrete violation: this waiver must be
+# rejected at parse time so the uncertainty classes stay non-waivable.
+[[waiver]]
+id = "w-resource-limit"
+rule = "abigate.resource-limit"
+object = "**/static_no_interp.elf"
+reason = "a deadline stop must never be waivable"

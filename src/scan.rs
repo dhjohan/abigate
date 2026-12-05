@@ -7,6 +7,7 @@ use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::{Endianness, SectionFlags};
 
 use crate::cpu;
+use crate::deadline::Deadline;
 use crate::ehframe;
 use crate::error::elf_input_error as input_error;
 use crate::error::Result;
@@ -420,7 +421,8 @@ pub(crate) fn scan_executable_regions<'data>(
     byte_limit: u64,
     instruction_limit: u64,
     sample_limit: usize,
-) -> Result<InstructionScan> {
+    deadline: Deadline,
+) -> Result<(InstructionScan, bool)> {
     let endian = file.endian();
     let mut scan = InstructionScan::default();
     let mut init_array_partial = false;
@@ -642,8 +644,13 @@ pub(crate) fn scan_executable_regions<'data>(
 
     let mut units: Vec<ScanUnit> = Vec::new();
     let mut units_capped = false;
+    let mut deadline_stopped = false;
     'units: {
         for (index, function) in scan.functions.iter().enumerate() {
+            if deadline.expired() {
+                deadline_stopped = true;
+                break 'units;
+            }
             if units.len() as u64 >= MAX_FUNCTIONS {
                 units_capped = true;
                 break 'units;
@@ -746,6 +753,10 @@ pub(crate) fn scan_executable_regions<'data>(
         call_edges: MAX_CALL_EDGES,
     };
     for unit in &units {
+        if deadline.expired() {
+            deadline_stopped = true;
+            break;
+        }
         scan_slice(unit, &limits, &mut scan)?;
         if scan.truncated {
             break;
@@ -811,7 +822,7 @@ pub(crate) fn scan_executable_regions<'data>(
     scan.unmapped_features.sort();
     scan.unmapped_features.dedup();
     scan.observed_level = cpu::observed_level_for(&scan.observed_features).map(str::to_string);
-    Ok(scan)
+    Ok((scan, deadline_stopped))
 }
 
 #[cfg(test)]

@@ -97,6 +97,24 @@ struct CheckArgs {
     /// Exit 2 when a policy waiver or acknowledgment matches no finding.
     #[arg(long = "strict-waivers")]
     strict_waivers: bool,
+
+    /// Wall-clock analysis budget in seconds (0-3600, default 60). The budget
+    /// is an outer net: deterministic caps stay authoritative for output, and
+    /// exceeding it produces `RESOURCE_LIMIT` and `INCOMPLETE`, never a
+    /// partial pass.
+    #[arg(long = "deadline-seconds")]
+    deadline_seconds: Option<u64>,
+}
+
+fn deadline_for(seconds: Option<u64>) -> Result<crate::deadline::Deadline> {
+    let seconds = seconds.unwrap_or(crate::deadline::DEFAULT_ANALYSIS_DEADLINE_SECONDS);
+    if seconds > crate::deadline::MAX_ANALYSIS_DEADLINE_SECONDS {
+        return Err(AppError::Config(format!(
+            "--deadline-seconds must be between 0 and {max} (got {seconds})",
+            max = crate::deadline::MAX_ANALYSIS_DEADLINE_SECONDS
+        )));
+    }
+    Ok(crate::deadline::Deadline::from_seconds(seconds))
 }
 
 #[must_use]
@@ -174,9 +192,10 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
 
     let mut analyzed = Vec::with_capacity(args.artifacts.len());
     let mut artifacts = Vec::with_capacity(args.artifacts.len());
+    let deadline = deadline_for(args.deadline_seconds)?;
     for path in &args.artifacts {
         let (bytes, format) = input::read_input(path)?;
-        let artifact = analyze::analyze(path, &bytes, format)?;
+        let artifact = analyze::analyze(path, &bytes, format, deadline)?;
         artifacts.push(ArtifactSummary {
             logical_path: artifact.path.clone(),
             source: artifact.path.clone(),

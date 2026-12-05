@@ -4,6 +4,7 @@ pub mod analyze;
 pub mod archive;
 pub mod cli;
 pub mod cpu;
+pub mod deadline;
 pub mod deps;
 pub mod ehframe;
 pub mod elf;
