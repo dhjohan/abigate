@@ -85,8 +85,13 @@ fixture is small and the root cause is legible.
 
 The seeded default corpus (seed 20261205, 256 cases) runs green: no panics, no
 hangs, no signal exits, no verdict inconsistencies, every exit code inside
-{0, 1, 2}. Outcome mix at the time of writing: 174 strict `INCOMPLETE`, 54
-controlled exit-2 errors, 21 `FAIL`, 7 `PASS`. The gate is wired into
+{0, 1, 2}. Outcome mix at the time of writing: 136 strict `INCOMPLETE`, 80
+controlled exit-2 errors, 33 `FAIL`, 7 `PASS`. The gate is wired into
 `python scripts/check.py`; the larger randomized campaign belongs to the
 nightly job alongside the coverage-guided targets (workstream B), which reuse
 the same invariant checker as their oracle.
+
+The seed set is the set of git-tracked files under `fixtures/` (`git ls-files`),
+not a filesystem walk: developer-only build byproducts (`__pycache__`, the
+pure-Rust zstd packer's `target/` tree) exist on a working machine and not on a
+fresh clone, and a walk-based seed set shifts every case id between hosts.

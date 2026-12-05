@@ -13,8 +13,12 @@ mutation operator applied, so any verdict regression found by
 
 Generation is pure byte math. One ``random.Random(seed)`` draws every operator
 choice in a fixed order, so the same seed tree, seed value and count produce
-byte-identical cases on any host. Host codecs never enter the output: the gzip
-and zstd wrappers are hand-built stored/raw frames and CRC-32 comes from
+byte-identical cases on any host. The seed tree itself is the set of
+git-``ls-files``-tracked files under ``fixtures/``: a filesystem walk would
+see developer-only build byproducts (``__pycache__``, the pure-Rust zstd
+packer's ``target/`` tree) that do not exist on a fresh clone, which would
+shift every case id between machines. Host codecs never enter the output: the
+gzip and zstd wrappers are hand-built stored/raw frames and CRC-32 comes from
 ``zlib``'s table rather than from a host compressor.
 
 Only ``--out`` is written: ``<out>/cases/<case_id>.bin`` per case and
@@ -32,6 +36,7 @@ import hashlib
 import json
 import random
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
@@ -48,6 +53,11 @@ PHASES = (
     "phase8",
     "phase9",
 )
+# Untracked build byproducts that a filesystem walk would otherwise see: the
+# Python generators leave __pycache__, and the pure-Rust zstd packer leaves a
+# whole target/ tree with .rlib artifacts. They exist on a developer machine
+# and not on a fresh clone, so they must never reach the seed set.
+EXCLUDED_PARTS = frozenset({"__pycache__", "target", ".git"})
 DEFAULT_SEED = 20261205
 DEFAULT_COUNT = 256
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
@@ -459,31 +469,71 @@ OPERATOR_TABLE = {
 }
 
 
-def seed_corpus(max_bytes: int) -> tuple[list[tuple[str, bytes]], int]:
-    seeds: list[tuple[str, bytes]] = []
-    skipped = 0
+def tracked_fixture_files() -> list[Path] | None:
+    """Repository-tracked files under ``fixtures/``, or None without git.
+
+    A filesystem walk sees a different seed set on a developer machine (with
+    ``__pycache__`` and ``fixtures/phase6/zstdpack/target/`` build artifacts)
+    than on a fresh clone, which shifts every case id and invalidates the
+    committed golden file. The tracked-file view is identical everywhere, so
+    the corpus stays host-independent. Git is always available where the gate
+    runs; the walk is a best-effort fallback with the build byproducts
+    excluded.
+    """
+    try:
+        completed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "fixtures/"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    files = []
+    for raw in completed.stdout.split(b"\0"):
+        if not raw:
+            continue
+        path = ROOT / raw.decode("utf-8", "surrogateescape")
+        parts = path.relative_to(ROOT).parts
+        if len(parts) < 2 or parts[0] != "fixtures" or parts[1] not in PHASES:
+            continue
+        files.append(path)
+    return files
+
+
+def seed_paths() -> list[Path]:
+    tracked = tracked_fixture_files()
+    if tracked is not None:
+        return sorted(tracked, key=lambda path: path.relative_to(ROOT).as_posix())
+    paths = []
     for phase in PHASES:
         directory = FIXTURES / phase
         if not directory.is_dir():
             continue
-        paths = sorted(
-            directory.rglob("*"),
-            key=lambda path: path.relative_to(ROOT).as_posix(),
-        )
-        for path in paths:
-            if not path.is_file():
+        for path in directory.rglob("*"):
+            if EXCLUDED_PARTS.intersection(path.parts):
                 continue
-            source = path.relative_to(ROOT).as_posix()
-            try:
-                if path.stat().st_size > max_bytes:
-                    skipped += 1
-                    continue
-                data = path.read_bytes()
-            except OSError as error:
-                print(f"mutate: unreadable seed {source}: {error}", file=sys.stderr)
+            paths.append(path)
+    return sorted(paths, key=lambda path: path.relative_to(ROOT).as_posix())
+
+
+def seed_corpus(max_bytes: int) -> tuple[list[tuple[str, bytes]], int]:
+    seeds: list[tuple[str, bytes]] = []
+    skipped = 0
+    for path in seed_paths():
+        if not path.is_file():
+            continue
+        source = path.relative_to(ROOT).as_posix()
+        try:
+            if path.stat().st_size > max_bytes:
                 skipped += 1
                 continue
-            seeds.append((source, data))
+            data = path.read_bytes()
+        except OSError as error:
+            print(f"mutate: unreadable seed {source}: {error}", file=sys.stderr)
+            skipped += 1
+            continue
+        seeds.append((source, data))
     for name, data in synthetic_seeds():
         if len(data) <= max_bytes:
             seeds.append((f"synthetic:{name}", data))
