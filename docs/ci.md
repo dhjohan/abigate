@@ -19,7 +19,8 @@ configuration; do not rename it without updating protection rules.
 Runs `python3 scripts/check.py` — the unified gate: rustfmt, `cargo check`,
 clippy with `-D warnings`, the full workspace test suite, cargo-machete for
 both workspaces, the dependency-spike verification, the Linux-target
-dependency purity audit, and the dataset/fixture reproducibility gate.
+dependency purity audit, the policy TOML parity gate, the dataset/fixture
+reproducibility gate, and the dataset provenance gate.
 Then `cargo deny check advisories bans licenses sources` runs the RustSec
 advisory database plus the bans, licenses, and sources checks.
 

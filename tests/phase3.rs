@@ -166,10 +166,20 @@ fn observed_scan_applies_to_os_targets_too() {
         "--target",
         "rhel8,rhel10",
     ]);
+    // rhel8 ships the x86-64-v1 baseline and fails on the observed AVX2, so the
+    // overall verdict is FAIL (exit 1) while the provisional rhel10 target is
+    // still reported INCOMPLETE with its root cause, never a silent pass.
     assert_eq!(code, Some(1));
-    // rhel8/rhel10 ship x86-64-v1/v3 CPU baselines respectively in the dataset.
     assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "FAIL");
-    assert_eq!(target_verdict(&report, "rhel10-x86_64")["verdict"], "PASS");
+    assert_eq!(
+        target_verdict(&report, "rhel10-x86_64")["verdict"],
+        "INCOMPLETE"
+    );
+    assert!(target_verdict(&report, "rhel10-x86_64")["root_causes"]
+        .as_array()
+        .is_some_and(|causes| causes.iter().any(|cause| cause
+            .as_str()
+            .is_some_and(|cause| cause.contains("provisional")))));
     assert!(finding_classes(&report).contains(&"UNGUARDED_ISA"));
 }
 

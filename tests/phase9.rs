@@ -822,7 +822,7 @@ fn html_matches_the_json_findings_and_verdicts() {
             target["target"]
         );
     }
-    assert!(html.contains("2026-11-29"), "dataset version missing");
+    assert!(html.contains("2026-12-05"), "dataset version missing");
 }
 
 // Windows forbids the characters `<>:"|?*` in file names, so a hostile path

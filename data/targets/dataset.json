@@ -1,6 +1,6 @@
 {
-  "dataset_version": "2026-11-29.1",
-  "generated_at": "2026-11-29",
+  "dataset_version": "2026-12-05.1",
+  "generated_at": "2026-12-05",
   "profiles": [
     {
       "abi": {
@@ -26,9 +26,12 @@
       "id": "cpu:x86-64-v1",
       "kind": "cpu",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "vendor ABI specification",
         "notes": "Feature bits are the curated abigate model for display and comparison; not a substitute for full CPUID semantics.",
-        "source": "x86-64 psABI microarchitecture level definition"
+        "source": "x86-64 psABI microarchitecture level definition",
+        "source_url": "https://gitlab.com/x86-psABIs/x86-64-ELF",
+        "verified": true
       }
     },
     {
@@ -62,9 +65,12 @@
       "id": "cpu:x86-64-v2",
       "kind": "cpu",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "vendor ABI specification",
         "notes": "Feature bits are the curated abigate model for display and comparison; not a substitute for full CPUID semantics.",
-        "source": "x86-64 psABI microarchitecture level definition"
+        "source": "x86-64 psABI microarchitecture level definition",
+        "source_url": "https://gitlab.com/x86-psABIs/x86-64-ELF",
+        "verified": true
       }
     },
     {
@@ -108,9 +114,12 @@
       "id": "cpu:x86-64-v3",
       "kind": "cpu",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "vendor ABI specification",
         "notes": "Feature bits are the curated abigate model for display and comparison; not a substitute for full CPUID semantics.",
-        "source": "x86-64 psABI microarchitecture level definition"
+        "source": "x86-64 psABI microarchitecture level definition",
+        "source_url": "https://gitlab.com/x86-psABIs/x86-64-ELF",
+        "verified": true
       }
     },
     {
@@ -159,9 +168,12 @@
       "id": "cpu:x86-64-v4",
       "kind": "cpu",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "vendor ABI specification",
         "notes": "Feature bits are the curated abigate model for display and comparison; not a substitute for full CPUID semantics.",
-        "source": "x86-64 psABI microarchitecture level definition"
+        "source": "x86-64 psABI microarchitecture level definition",
+        "source_url": "https://gitlab.com/x86-psABIs/x86-64-ELF",
+        "verified": true
       }
     },
     {
@@ -467,9 +479,12 @@
       "id": "debian11-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "glibc/libstdc++ maximums from the Debian 11 release baseline.",
-        "source": "Debian 11 bullseye base package set"
+        "source": "Debian 11 bullseye base package set",
+        "source_url": "https://www.debian.org/releases/bullseye/",
+        "verified": true
       }
     },
     {
@@ -802,9 +817,12 @@
       "id": "debian12-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "glibc/libstdc++ maximums from the Debian 12 release baseline.",
-        "source": "Debian 12 bookworm base package set"
+        "source": "Debian 12 bookworm base package set",
+        "source_url": "https://www.debian.org/releases/bookworm/",
+        "verified": true
       }
     },
     {
@@ -1167,10 +1185,14 @@
       "id": "debian13-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "glibc/libstdc++ maximums from the Debian 13 release baseline.",
-        "source": "Debian 13 trixie base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "glibc/libstdc++ maximums recorded from the Debian 13 release; the release notes do not state the ceilings, so the values stay provisional until the qualification job cross-checks them against a real trixie package set.",
+        "source": "Debian 13 trixie base package set",
+        "source_url": "https://www.debian.org/releases/trixie/",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -1475,9 +1497,12 @@
       "id": "ubuntu20.04-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "glibc/libstdc++ maximums from the Ubuntu 20.04 LTS release baseline.",
-        "source": "Ubuntu 20.04 LTS base package set"
+        "source": "Ubuntu 20.04 LTS base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": true
       }
     },
     {
@@ -1806,9 +1831,12 @@
       "id": "ubuntu22.04-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "glibc/libstdc++ maximums from the Ubuntu 22.04 LTS release baseline.",
-        "source": "Ubuntu 22.04 LTS base package set"
+        "source": "Ubuntu 22.04 LTS base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": true
       }
     },
     {
@@ -2160,9 +2188,12 @@
       "id": "ubuntu24.04-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "Distro baseline is v1; pass --cpu x86-64-v3 for machines with AVX2.",
-        "source": "Ubuntu 24.04 LTS base package set"
+        "source": "Ubuntu 24.04 LTS base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": true
       }
     },
     {
@@ -2518,10 +2549,14 @@
       "id": "ubuntu24.10-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "Interim release baseline.",
-        "source": "Ubuntu 24.10 base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "Interim release; ceilings stay provisional until cross-checked against the released package set.",
+        "source": "Ubuntu 24.10 base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -2883,10 +2918,14 @@
       "id": "ubuntu25.04-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "Interim release baseline.",
-        "source": "Ubuntu 25.04 base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "Interim release; ceilings stay provisional until cross-checked against the released package set.",
+        "source": "Ubuntu 25.04 base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -3253,10 +3292,14 @@
       "id": "ubuntu25.10-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "Interim release baseline.",
-        "source": "Ubuntu 25.10 base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "Interim release; ceilings stay provisional until cross-checked against the released package set.",
+        "source": "Ubuntu 25.10 base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -3630,9 +3673,12 @@
       "id": "ubuntu26.04-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "LTS release baseline; verify final package set during dataset review.",
-        "source": "Ubuntu 26.04 LTS base package set"
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "LTS release baseline recorded ahead of the final package set; verify during dataset review before relying on it.",
+        "source": "Ubuntu 26.04 LTS base package set",
+        "source_url": "https://wiki.ubuntu.com/Releases",
+        "verified": false
       },
       "provisional": true
     },
@@ -3918,9 +3964,12 @@
       "id": "rhel8-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "RHEL 8 compatible distributions share the glibc 2.28 ABI ceiling.",
-        "source": "RHEL 8 base package set"
+        "source": "RHEL 8 base package set",
+        "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/8.0_release_notes/index",
+        "verified": true
       }
     },
     {
@@ -4204,9 +4253,12 @@
       "id": "alma8-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "Binary compatible with the RHEL 8 glibc ABI ceiling.",
-        "source": "AlmaLinux 8 base package set"
+        "source": "AlmaLinux 8 base package set",
+        "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/8.0_release_notes/index",
+        "verified": true
       }
     },
     {
@@ -4537,9 +4589,12 @@
       "id": "rhel9-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "RHEL 9 x86-64 baseline is x86-64-v2.",
-        "source": "RHEL 9 base package set"
+        "source": "RHEL 9 base package set",
+        "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/9.0_release_notes/index",
+        "verified": true
       }
     },
     {
@@ -4869,9 +4924,12 @@
       "id": "alma9-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "RHEL 9 x86-64 baseline is x86-64-v2.",
-        "source": "AlmaLinux 9 base package set"
+        "source": "AlmaLinux 9 base package set",
+        "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/9.0_release_notes/index",
+        "verified": true
       }
     },
     {
@@ -5241,10 +5299,14 @@
       "id": "rhel10-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "RHEL 10 x86-64 baseline is x86-64-v3.",
-        "source": "RHEL 10 base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "RHEL 10 x86-64 baseline recorded as x86-64-v3; the ceilings stay provisional until the qualification job cross-checks them against a real RHEL 10 package set.",
+        "source": "RHEL 10 base package set",
+        "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/10.0_release_notes/index",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -5613,10 +5675,14 @@
       "id": "alma10-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "RHEL 10 x86-64 baseline is x86-64-v3.",
-        "source": "AlmaLinux 10 base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "Recorded as RHEL 10-compatible; the ceilings stay provisional until the qualification job cross-checks them against a real AlmaLinux 10 package set.",
+        "source": "AlmaLinux 10 base package set",
+        "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/10/html/10.0_release_notes/index",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -5890,9 +5956,12 @@
       "id": "amazonlinux2-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
         "notes": "AL2 glibc ABI ceiling.",
-        "source": "Amazon Linux 2 base package set"
+        "source": "Amazon Linux 2 base package set",
+        "source_url": "https://aws.amazon.com/amazon-linux-2/release-notes/",
+        "verified": true
       }
     },
     {
@@ -6216,10 +6285,14 @@
       "id": "amazonlinux2023-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
-        "notes": "AL2023 glibc ABI ceiling; CPU baseline recorded as v1 for this dataset.",
-        "source": "Amazon Linux 2023 base package set"
-      }
+        "captured_at": "2026-12-05",
+        "method": "distro release notes",
+        "notes": "AL2023 glibc ABI ceiling; the CPU baseline recorded as v1 is a modeling choice, so the profile stays provisional until the qualification job cross-checks it.",
+        "source": "Amazon Linux 2023 base package set",
+        "source_url": "https://aws.amazon.com/amazon-linux/2023/release-notes/",
+        "verified": false
+      },
+      "provisional": true
     },
     {
       "abi": {
@@ -6245,9 +6318,12 @@
       "id": "alpine-x86_64",
       "kind": "os",
       "provenance": {
-        "captured_at": "2026-11-29",
+        "captured_at": "2026-12-05",
+        "method": "musl ABI model",
         "notes": "musl has no glibc symbol-version ABI; musl targets are evaluated by linkage/interpreter, not GLIBC_* versions.",
-        "source": "Alpine Linux stable x86_64 package set"
+        "source": "Alpine Linux stable x86_64 package set",
+        "source_url": "https://musl.libc.org/",
+        "verified": true
       }
     }
   ],

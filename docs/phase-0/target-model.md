@@ -39,7 +39,10 @@ Each target profile is stored in a versioned JSON dataset with:
   },
   "provenance": {
     "source": "RHEL 8 glibc-2.28 package metadata",
-    "captured_at": "2026-11-28",
+    "source_url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/8.0_release_notes/index",
+    "method": "distro release notes",
+    "verified": true,
+    "captured_at": "2026-12-05",
     "notes": "Vendor backports are represented as explicit provided versions, not inferred from the upstream release number."
   }
 }
@@ -68,10 +71,13 @@ The dataset must contain enough explicit provided-version information that numer
 ## Dataset governance
 
 - The dataset is embedded and versioned with the binary.
-- Every profile has provenance.
-- Updates are reviewed like code changes.
+- Every profile has provenance: source, source URL, method, verification state, capture date, and notes.
+- Updates are reviewed like code changes, and `dataset_version` changes whenever profile content changes.
 - Profiles whose distro ABI data is provisional must be marked as provisional and
   can only produce `INCOMPLETE`, never a compatibility `PASS`, until their package
   metadata is verified.
+- The provenance gate (`scripts/verify_dataset_provenance.py`, part of
+  `python scripts/check.py`) fails on any profile that is neither verified nor
+  marked provisional, so an uncited ceiling is never silently trusted.
 - Report output includes `dataset_version`.
 - Unknown target IDs are configuration errors with exit code `2`.
