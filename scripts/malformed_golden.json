@@ -766,8 +766,8 @@
   },
   "20261205-236-bitflip": {
     "exit": 2,
-    "findings": 2,
-    "verdict": "INCOMPLETE"
+    "findings": null,
+    "verdict": null
   },
   "20261205-237-inflate": {
     "exit": 2,
@@ -796,13 +796,13 @@
   },
   "20261205-241-bitflip": {
     "exit": 2,
-    "findings": null,
-    "verdict": null
+    "findings": 2,
+    "verdict": "INCOMPLETE"
   },
   "20261205-242-polyglot": {
     "exit": 2,
-    "findings": null,
-    "verdict": null
+    "findings": 2,
+    "verdict": "INCOMPLETE"
   },
   "20261205-243-path": {
     "exit": 1,
@@ -850,9 +850,9 @@
     "verdict": "INCOMPLETE"
   },
   "20261205-251-inflate": {
-    "exit": 2,
-    "findings": null,
-    "verdict": null
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
   },
   "20261205-252-polyglot": {
     "exit": 2,

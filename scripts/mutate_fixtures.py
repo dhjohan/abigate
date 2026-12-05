@@ -14,12 +14,14 @@ mutation operator applied, so any verdict regression found by
 Generation is pure byte math. One ``random.Random(seed)`` draws every operator
 choice in a fixed order, so the same seed tree, seed value and count produce
 byte-identical cases on any host. The seed tree itself is the set of
-git-``ls-files``-tracked files under ``fixtures/``: a filesystem walk would
-see developer-only build byproducts (``__pycache__``, the pure-Rust zstd
-packer's ``target/`` tree) that do not exist on a fresh clone, which would
-shift every case id between machines. Host codecs never enter the output: the
-gzip and zstd wrappers are hand-built stored/raw frames and CRC-32 comes from
-``zlib``'s table rather than from a host compressor.
+git-``ls-files``-tracked files under ``fixtures/``, and each seed's bytes are
+its committed blob (``git cat-file blob``), not its working-tree bytes: a
+filesystem walk would see developer-only build byproducts (``__pycache__``,
+the pure-Rust zstd packer's ``target/`` tree) that do not exist on a fresh
+clone, and ``core.autocrlf`` rewrites line endings on checkout, so a text
+fixture would be CRLF on one machine and LF on another. Host codecs never
+enter the output: the gzip and zstd wrappers are hand-built stored/raw frames
+and CRC-32 comes from ``zlib``'s table rather than from a host compressor.
 
 Only ``--out`` is written: ``<out>/cases/<case_id>.bin`` per case and
 ``<out>/manifest.json`` recording case id, source, operator, size and sha256.
@@ -501,6 +503,29 @@ def tracked_fixture_files() -> list[Path] | None:
     return files
 
 
+def blob_bytes(path: Path) -> bytes | None:
+    """The committed blob for a tracked file, or None when git cannot serve it.
+
+    Seed bytes must be the *committed* bytes, not the working-tree bytes:
+    ``core.autocrlf`` and editor settings rewrite line endings on checkout, so
+    a text fixture is CRLF on one machine and LF on another. Reading the blob
+    makes every case byte-identical on every host, which the golden verdict
+    file depends on. Without git (or for a path git does not track) the
+    working-tree bytes are the best available answer.
+    """
+    relative = path.relative_to(ROOT).as_posix()
+    try:
+        completed = subprocess.run(
+            ["git", "cat-file", "blob", f"HEAD:{relative}"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return completed.stdout
+
+
 def seed_paths() -> list[Path]:
     tracked = tracked_fixture_files()
     if tracked is not None:
@@ -525,10 +550,12 @@ def seed_corpus(max_bytes: int) -> tuple[list[tuple[str, bytes]], int]:
             continue
         source = path.relative_to(ROOT).as_posix()
         try:
-            if path.stat().st_size > max_bytes:
+            data = blob_bytes(path)
+            if data is None:
+                data = path.read_bytes()
+            if len(data) > max_bytes:
                 skipped += 1
                 continue
-            data = path.read_bytes()
         except OSError as error:
             print(f"mutate: unreadable seed {source}: {error}", file=sys.stderr)
             skipped += 1
