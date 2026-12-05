@@ -224,6 +224,19 @@ def policy_parity_gate():
     return run([sys.executable, str(ROOT / "scripts" / "check_policy_parity.py")])
 
 
+def malformed_input_gate():
+    """Run the compiled CLI over a seeded adversarial corpus and check invariants.
+
+    Every case must end in a controlled outcome: an exit code in {0, 1, 2}, a
+    report whose verdict is recomputable from its findings, or a controlled
+    error with empty stdout - never a panic, a hang, or a verdict that
+    disagrees with the findings. Per-case outcomes are compared against a
+    committed golden file, so a parser change that turns an INCOMPLETE into a
+    PASS without a documented justification fails the gate.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "check_malformed.py")])
+
+
 def dataset_provenance_gate():
     """Every target profile is verified against a recorded source or provisional.
 
@@ -258,6 +271,8 @@ def main():
     if dependency_audit() != 0:
         return 1
     if policy_parity_gate() != 0:
+        return 1
+    if malformed_input_gate() != 0:
         return 1
     if reproducibility_gate() != 0:
         return 1
