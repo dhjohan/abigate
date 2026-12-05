@@ -1,0 +1,14 @@
+[package]
+name = "abigate-perf-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Phase 10 std-only performance harness for the abigate analysis pipeline"
+
+# Keep this spike independent: it is a measurement tool that depends on the
+# production crate by path, and it must stay out of the audited production
+# workspace and its lint set.
+[workspace]
+
+[dependencies]
+abigate = { path = "../.." }

@@ -121,6 +121,7 @@ cargo test --test phase8
 - `clippy.toml` disallowed methods/types, test-only lint carve-outs, and explicit pedantic exceptions.
 - `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support; the independently pinned dependency spike is checked by `scripts/check.py`.
 - `spikes/ruzstd-bench` — the Phase 10 ruzstd decode benchmark: measures the production streaming-decode call shape under the byte budget, records numbers in `spikes/ruzstd-bench/BENCHMARKS.md`, and pins the budget and corruption semantics in tests. It is a measurement tool, not production code, and is not part of the unified gate.
+- `spikes/perf-bench` — the Phase 10 std-only performance harness: times in-process analyze + evaluate over the committed fixture corpus, proves the wall-clock deadline's checkpoint overhead is unmeasurable at the median per-case ratio, and compares against a committed baseline at a 1.5x tolerance for the nightly run. Manual and nightly only; wall-clock assertions are deliberately kept out of the per-PR gate because shared runners make them flaky.
 
 ## Rust API ownership
 
