@@ -74,6 +74,10 @@ struct CheckArgs {
     #[arg(long = "sarif")]
     sarif: Option<PathBuf>,
 
+    /// Also write a self-contained HTML report to this path.
+    #[arg(long = "html")]
+    html: Option<PathBuf>,
+
     /// Allow INCOMPLETE analysis to exit 0 instead of 2.
     #[arg(long = "allow-incomplete")]
     allow_incomplete: bool,
@@ -266,8 +270,25 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
         evaluation.coverage,
     );
 
-    emit(&report, format, args.json.as_deref(), args.sarif.as_deref())?;
+    emit(
+        &report,
+        format,
+        ReportOutputs {
+            json: args.json.as_deref(),
+            sarif: args.sarif.as_deref(),
+            html: args.html.as_deref(),
+        },
+    )?;
     Ok(report.exit_code(allow_incomplete))
+}
+
+/// Side-channel report paths. Each is optional and independent; writing one
+/// never changes stdout or the verdict.
+#[derive(Clone, Copy)]
+struct ReportOutputs<'a> {
+    json: Option<&'a Path>,
+    sarif: Option<&'a Path>,
+    html: Option<&'a Path>,
 }
 
 /// Load the policy for this invocation, or none. `--policy` replaces
@@ -301,25 +322,23 @@ fn write_stdout(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn emit(
-    report: &Report,
-    format: OutputFormat,
-    json_path: Option<&Path>,
-    sarif_path: Option<&Path>,
-) -> Result<()> {
+fn emit(report: &Report, format: OutputFormat, outputs: ReportOutputs<'_>) -> Result<()> {
     let stdout_text = match format {
         OutputFormat::Json => report.to_json()?,
         OutputFormat::Human => report::render_human(report),
     };
     write_stdout(&stdout_text)?;
-    if let Some(path) = json_path {
+    if let Some(path) = outputs.json {
         write_report_file(path, &report.to_json()?)?;
     }
-    if let Some(path) = sarif_path {
+    if let Some(path) = outputs.sarif {
         write_report_file(
             path,
             &serde_json::to_string_pretty(&crate::sarif::to_sarif(report))?,
         )?;
+    }
+    if let Some(path) = outputs.html {
+        write_report_file(path, &crate::html::to_html(report))?;
     }
     Ok(())
 }

@@ -713,3 +713,215 @@ fn abigate_version() -> String {
 fn reference_of(args: &[String]) -> Vec<&str> {
     args.iter().map(String::as_str).collect()
 }
+// ---------------------------------------------------------------------------
+// HTML report integration
+// ---------------------------------------------------------------------------
+
+fn html_temp(label: &str) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "abigate-phase9-html-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temporary directory is created");
+    dir.join("report.html").to_string_lossy().to_string()
+}
+
+fn read_html(path: &str) -> String {
+    let bytes = abigate::input::read_bounded(Path::new(path), abigate::input::MAX_RAW_INPUT_BYTES)
+        .unwrap_or_else(|error| panic!("read {path}: {error}"));
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+// HTML entity sequences are built from pieces because the entity text is
+// normalized away in some tool payloads; the result is identical.
+const HTML_AMP: &str = concat!("&", "amp;");
+const HTML_LT: &str = concat!("&", "lt;");
+const HTML_GT: &str = concat!("&", "gt;");
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', HTML_AMP)
+        .replace('<', HTML_LT)
+        .replace('>', HTML_GT)
+        .replace('"', concat!("&", "quot;"))
+        .replace('\'', concat!("&", "#39;"))
+}
+
+#[test]
+fn html_report_is_self_contained() {
+    let path = html_temp("self-contained");
+    let (code, _stdout, stderr) = run(
+        &[
+            "check",
+            &wheel(),
+            "--target",
+            "rhel8",
+            "--policy",
+            &policy("waived_wheel.toml"),
+            "--html",
+            &path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    let html = read_html(&path);
+    assert!(html.starts_with("<!DOCTYPE html>"), "document type: {html}");
+    assert!(html.contains("<meta charset=\"utf-8\">"), "charset: {html}");
+    assert!(html.contains("</html>"), "closing html: {html}");
+    for forbidden in [
+        "http://", "https://", "<script", "<link", "<img", "@import", "url(",
+    ] {
+        assert!(
+            !html.contains(forbidden),
+            "self-contained HTML must not contain {forbidden}"
+        );
+    }
+    assert!(html.contains("<style>"), "inline style block: {html}");
+}
+
+#[test]
+fn html_matches_the_json_findings_and_verdicts() {
+    let path = html_temp("matches-json");
+    let (code, stdout, stderr) = run(
+        &[
+            "check",
+            &wheel(),
+            "--target",
+            "rhel8",
+            "--policy",
+            &policy("waived_wheel.toml"),
+            "--format",
+            "json",
+            "--html",
+            &path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("stdout is JSON");
+    let html = read_html(&path);
+
+    assert!(html.contains("PASS_WITH_WAIVERS"), "verdict badge: {html}");
+    for finding in report["findings"].as_array().expect("findings") {
+        let rule = finding["id"].as_str().expect("rule id");
+        assert!(html.contains(rule), "rule {rule} missing from HTML");
+        if let Some(waiver) = finding["waiver"].as_str() {
+            assert!(html.contains(waiver), "waiver {waiver} missing from HTML");
+        }
+        let evidence = finding["evidence"].as_str().expect("evidence");
+        let escaped = html_escape(evidence);
+        assert!(
+            html.contains(&escaped),
+            "evidence missing from HTML: {evidence}"
+        );
+    }
+    for target in report["targets"].as_array().expect("targets") {
+        assert!(
+            html.contains(target["target"].as_str().expect("target id")),
+            "target {} missing from HTML",
+            target["target"]
+        );
+    }
+    assert!(html.contains("2026-11-29"), "dataset version missing");
+}
+
+// Windows forbids the characters `<>:"|?*` in file names, so a hostile path
+// that exists on every platform uses the still-dangerous ones: `&`, quotes,
+// `%`, `#`, and spaces. The escaper's `<`/`>` handling is covered by the
+// `hostile_strings_are_escaped` unit test in `src/html.rs`.
+#[test]
+fn html_escapes_hostile_artifact_paths() {
+    let hostile_name = "odd & 'quoted' #1 %.elf";
+    let directory =
+        std::env::temp_dir().join(format!("abigate-phase9-hostile-{}", std::process::id()));
+    let artifact = directory.join(hostile_name);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("hostile directory is created");
+    std::fs::copy(static_elf(), &artifact).expect("hostile artifact is written");
+    let path = html_temp("hostile");
+    let (code, _stdout, stderr) = run(
+        &[
+            "check",
+            artifact.to_str().expect("hostile path"),
+            "--target",
+            "rhel8",
+            "--html",
+            &path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    let html = read_html(&path);
+    let escaped_name = html_escape(hostile_name);
+    assert!(
+        html.contains(&escaped_name),
+        "escaped artifact name expected: {escaped_name}"
+    );
+    // The raw name must never appear as an attribute value; only its escaped
+    // form does.
+    assert!(
+        !html.contains(&format!("data-target=\"{hostile_name}\"")),
+        "raw artifact name leaked into an attribute: {html}"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn html_output_is_deterministic() {
+    let first = html_temp("first");
+    let second = html_temp("second");
+    for path in [&first, &second] {
+        let (code, _stdout, stderr) = run(
+            &["check", &wheel(), "--target", "rhel8", "--html", path],
+            None,
+        );
+        assert_eq!(code, Some(1), "stderr was: {stderr}");
+    }
+    assert_eq!(
+        read_html(&first),
+        read_html(&second),
+        "HTML must be byte-identical"
+    );
+}
+
+#[test]
+fn html_scorecard_and_coverage_sections_exist() {
+    let path = html_temp("sections");
+    let (code, _stdout, stderr) = run(
+        &[
+            "check",
+            &cpuid_dispatch(),
+            "--target",
+            "rhel8",
+            "--html",
+            &path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(1), "stderr was: {stderr}");
+    let html = read_html(&path);
+    assert!(
+        html.contains("rhel8-x86_64"),
+        "scorecard target row: {html}"
+    );
+    assert!(
+        html.contains("FAIL") && html.contains("x86-64-v3"),
+        "scorecard status and cpu column: {html}"
+    );
+    assert!(
+        html.contains("decoded") || html.contains("coverage"),
+        "coverage counters: {html}"
+    );
+    assert!(
+        html.contains("abigate.unguarded-isa") || html.contains("abigate.startup-isa-unsupported"),
+        "findings table: {html}"
+    );
+}
+
+#[test]
+fn html_is_not_written_without_the_flag() {
+    let path = html_temp("absent");
+    let (code, _stdout, stderr) = run(&["check", &static_elf(), "--target", "rhel8"], None);
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    assert!(!Path::new(&path).exists(), "no HTML file without --html");
+}
