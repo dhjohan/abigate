@@ -235,6 +235,16 @@ def dataset_provenance_gate():
     return run([sys.executable, str(ROOT / "scripts" / "verify_dataset_provenance.py")])
 
 
+def action_pin_gate():
+    """Third-party GitHub Actions are pinned to allowlisted commit SHAs.
+
+    Tag and branch references are mutable; a release gate must run the action
+    code its maintainers reviewed. Rotation lives in scripts/check_action_pins.py
+    and docs/ci.md.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "check_action_pins.py")])
+
+
 def main():
     for command in COMMANDS:
         if run(command) != 0:
@@ -251,7 +261,9 @@ def main():
         return 1
     if reproducibility_gate() != 0:
         return 1
-    return dataset_provenance_gate()
+    if dataset_provenance_gate() != 0:
+        return 1
+    return action_pin_gate()
 
 
 if __name__ == "__main__":

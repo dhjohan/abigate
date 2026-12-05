@@ -20,7 +20,8 @@ Runs `python3 scripts/check.py` — the unified gate: rustfmt, `cargo check`,
 clippy with `-D warnings`, the full workspace test suite, cargo-machete for
 both workspaces, the dependency-spike verification, the Linux-target
 dependency purity audit, the policy TOML parity gate, the dataset/fixture
-reproducibility gate, and the dataset provenance gate.
+reproducibility gate, the dataset provenance gate, and the GitHub Action
+pin gate.
 Then `cargo deny check advisories bans licenses sources` runs the RustSec
 advisory database plus the bans, licenses, and sources checks.
 
@@ -64,13 +65,22 @@ top level, and the nightly `report` job alone adds `issues: write`. No job
 uses the token for anything else, and no workflow publishes artifacts
 outside job logs and the nightly log artifact.
 
-Third-party actions are referenced by major tag (`actions/checkout@v4`,
-`actions/upload-artifact@v4`, `actions/github-script@v7`,
-`dtolnay/rust-toolchain@stable|@master`) rather than by commit SHA. The
-repository has no automated SHA-pinning tooling, and hand-maintained SHAs
-rot silently when maintainers rotate; the exposure of these widely used
-actions is bounded by the read-only permissions above. Pin SHAs (or adopt
-automated pinning) before the first public release.
+Third-party actions are referenced by **commit SHA with a version comment**
+(`actions/checkout@11d5960… # v4.4.0`,
+`dtolnay/rust-toolchain@3900882… # stable`, and so on). A tag or branch
+reference is mutable — the action code that ran yesterday is not the code that
+runs today — and that is not acceptable for a release gate.
+`scripts/check_action_pins.py` (part of `python scripts/check.py`) parses both
+workflows, requires every third-party `uses:` reference to be an
+`owner/repo@<40-hex-sha>` with a version comment, and requires the SHA to be on
+the allowlist committed in that script, so every pin is a reviewed, visible
+decision.
+
+**Rotation procedure.** Resolve the new commit for the wanted tag or branch
+(`git ls-remote https://github.com/actions/checkout refs/tags/v4`), update the
+workflow reference and the allowlist together in one commit, and record why in
+the commit message. A hand-maintained SHA that never rotates is still a risk,
+so the rotation is a deliberate step, not an accident.
 
 ## Dependency purity audit
 
