@@ -224,6 +224,17 @@ def policy_parity_gate():
     return run([sys.executable, str(ROOT / "scripts" / "check_policy_parity.py")])
 
 
+def dataset_provenance_gate():
+    """Every target profile is verified against a recorded source or provisional.
+
+    Runs after the reproducibility gate so the regenerated canonical dataset is
+    what gets validated. A profile whose ABI ceilings cannot be cited is
+    provisional by construction, which makes the evaluator force INCOMPLETE for
+    it instead of silently trusting the numbers.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "verify_dataset_provenance.py")])
+
+
 def main():
     for command in COMMANDS:
         if run(command) != 0:
@@ -238,7 +249,9 @@ def main():
         return 1
     if policy_parity_gate() != 0:
         return 1
-    return reproducibility_gate()
+    if reproducibility_gate() != 0:
+        return 1
+    return dataset_provenance_gate()
 
 
 if __name__ == "__main__":
