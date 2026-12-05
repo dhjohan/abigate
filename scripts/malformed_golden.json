@@ -1,0 +1,1282 @@
+{
+  "20261205-0-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-1-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-10-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-100-polyglot": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-101-path": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-102-gzipwrap": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-103-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-104-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-105-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-106-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-107-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-108-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-109-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-11-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-110-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-111-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-112-polyglot": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-113-zstdwrap": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-114-polyglot": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-115-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-116-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-117-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-118-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-119-bitflip": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-12-duplicate": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-120-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-121-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-122-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-123-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-124-bitflip": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-125-path": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-126-path": {
+    "exit": 1,
+    "findings": 3,
+    "verdict": "FAIL"
+  },
+  "20261205-127-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-128-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-129-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-13-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-130-inflate": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-131-path": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-132-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-133-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-134-path": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-135-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-136-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-137-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-138-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-139-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-14-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-140-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-141-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-142-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-143-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-144-magic": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-145-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-146-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-147-magic": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-148-duplicate": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-149-zstdwrap": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-15-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-150-inflate": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-151-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-152-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-153-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-154-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-155-gzipwrap": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-156-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-157-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-158-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-159-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-16-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-160-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-161-path": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-162-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-163-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-164-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-165-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-166-bitflip": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-167-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-168-duplicate": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-169-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-17-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-170-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-171-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-172-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-173-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-174-duplicate": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-175-gzipwrap": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-176-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-177-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-178-bitflip": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-179-gzipwrap": {
+    "exit": 1,
+    "findings": 4,
+    "verdict": "FAIL"
+  },
+  "20261205-18-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-180-bitflip": {
+    "exit": 1,
+    "findings": 3,
+    "verdict": "FAIL"
+  },
+  "20261205-181-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-182-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-183-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-184-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-185-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-186-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-187-inflate": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-188-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-189-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-19-polyglot": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-190-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-191-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-192-gzipwrap": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-193-polyglot": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-194-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-195-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-196-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-197-gzipwrap": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-198-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-199-bitflip": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-2-gzipwrap": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-20-path": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-200-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-201-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-202-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-203-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-204-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-205-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-206-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-207-path": {
+    "exit": 1,
+    "findings": 5,
+    "verdict": "FAIL"
+  },
+  "20261205-208-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-209-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-21-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-210-path": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-211-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-212-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-213-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-214-inflate": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-215-duplicate": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-216-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-217-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-218-path": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-219-path": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-22-duplicate": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-220-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-221-gzipwrap": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-222-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-223-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-224-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-225-zstdwrap": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-226-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-227-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-228-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-229-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-23-path": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-230-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-231-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-232-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-233-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-234-zstdwrap": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-235-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-236-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-237-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-238-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-239-path": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-24-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-240-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-241-bitflip": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-242-polyglot": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-243-path": {
+    "exit": 1,
+    "findings": 5,
+    "verdict": "FAIL"
+  },
+  "20261205-244-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-245-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-246-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-247-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-248-gzipwrap": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-249-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-25-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-250-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-251-inflate": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-252-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-253-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-254-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-255-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-26-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-27-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-28-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-29-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-3-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-30-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-31-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-32-zstdwrap": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-33-zstdwrap": {
+    "exit": 1,
+    "findings": 3,
+    "verdict": "FAIL"
+  },
+  "20261205-34-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-35-polyglot": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-36-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-37-magic": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-38-gzipwrap": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-39-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-4-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-40-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-41-duplicate": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-42-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-43-bitflip": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-44-gzipwrap": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-45-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-46-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-47-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-48-gzipwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-49-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-5-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-50-duplicate": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-51-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-52-zstdwrap": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-53-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-54-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-55-duplicate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-56-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-57-zstdwrap": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-58-duplicate": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-59-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-6-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-60-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-61-inflate": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-62-gzipwrap": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-63-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-64-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-65-duplicate": {
+    "exit": 1,
+    "findings": 3,
+    "verdict": "FAIL"
+  },
+  "20261205-66-gzipwrap": {
+    "exit": 1,
+    "findings": 3,
+    "verdict": "FAIL"
+  },
+  "20261205-67-path": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-68-bitflip": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-69-bitflip": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-7-zstdwrap": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-70-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-71-path": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-72-gzipwrap": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-73-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-74-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-75-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-76-zstdwrap": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-77-zstdwrap": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-78-zstdwrap": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-79-gzipwrap": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-8-duplicate": {
+    "exit": 0,
+    "findings": 0,
+    "verdict": "PASS"
+  },
+  "20261205-80-path": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-81-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-82-duplicate": {
+    "exit": 1,
+    "findings": 2,
+    "verdict": "FAIL"
+  },
+  "20261205-83-path": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-84-zstdwrap": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-85-inflate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-86-inflate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-87-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-88-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-89-polyglot": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-9-polyglot": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-90-path": {
+    "exit": 2,
+    "findings": 3,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-91-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-92-duplicate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-93-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-94-magic": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-95-bitflip": {
+    "exit": 2,
+    "findings": 2,
+    "verdict": "INCOMPLETE"
+  },
+  "20261205-96-path": {
+    "exit": 1,
+    "findings": 5,
+    "verdict": "FAIL"
+  },
+  "20261205-97-truncate": {
+    "exit": 2,
+    "findings": null,
+    "verdict": null
+  },
+  "20261205-98-gzipwrap": {
+    "exit": 1,
+    "findings": 1,
+    "verdict": "FAIL"
+  },
+  "20261205-99-truncate": {
+    "exit": 2,
+    "findings": 1,
+    "verdict": "INCOMPLETE"
+  }
+}
