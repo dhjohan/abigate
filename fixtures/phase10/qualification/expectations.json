@@ -1,0 +1,491 @@
+{
+  "schema": "abigate.qualification/0.1.0",
+  "description": "Hand-authored real-toolchain qualification expectations for the Phase 10 corpus built by build.sh. Every expectation is derived from a toolchain or dataset fact (a -march flag, a linked libc/libstdc++, a GNU property, a dataset ceiling), never from abigate output. docs/phase-10/qualification.md explains the derivation rules, the drift policy, and which entries are exact versus structural.",
+  "strict_exit_mapping": {
+    "PASS": 0,
+    "FAIL": 1,
+    "INCOMPLETE": 2
+  },
+  "violation_rule_ids": [
+    "abigate.declared-isa-unsupported",
+    "abigate.unguarded-isa",
+    "abigate.startup-isa-unsupported",
+    "abigate.missing-symbol-version",
+    "abigate.linkage-policy-violation",
+    "abigate.glibc-private-symbol",
+    "abigate.package-tag-mismatch"
+  ],
+  "expectations": [
+    {
+      "name": "plain_c_o2_rhel8",
+      "artifact": "plain_c_o2.elf",
+      "source": "plain_c.c",
+      "targets": ["rhel8"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true,
+        "min_functions_recovered": 2
+      },
+      "fact": "gcc -O2 -static with the default architecture emits baseline (x86-64-v1) code, no GNU property above baseline, and a static link leaves no PT_INTERP, no DT_NEEDED and no versioned import, so there is nothing that can violate the verified rhel8 profile.",
+      "structural": true,
+      "note": "Structural because a static glibc binary also links distro libc objects that carry endbr64; abigate reports CET/IBT as ANALYSIS_LIMIT (an uncertainty), never as a violation. The assertion that matters is 'no unwaived violation on a v1 target'."
+    },
+    {
+      "name": "plain_c_o2_ubuntu24_04",
+      "artifact": "plain_c_o2.elf",
+      "source": "plain_c.c",
+      "targets": ["ubuntu24.04"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true
+      },
+      "fact": "Same build as plain_c_o2_rhel8; ubuntu24.04-x86_64 is a verified profile with a v1 CPU baseline and a glibc 2.39 ABI ceiling, and a static v1 binary needs neither newer symbols nor newer instructions.",
+      "structural": true,
+      "note": "Structural for the same static-libc reason as plain_c_o2_rhel8."
+    },
+    {
+      "name": "plain_c_o2_cpu_v1",
+      "artifact": "plain_c_o2.elf",
+      "source": "plain_c.c",
+      "targets": ["cpu:x86-64-v1"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true,
+        "min_functions_recovered": 2
+      },
+      "fact": "cpu:x86-64-v1 is the CPU-only profile with the baseline feature set; a default-architecture build cannot require more than that.",
+      "structural": true
+    },
+    {
+      "name": "plain_c_o2_ubuntu24_04_cpu_override",
+      "artifact": "plain_c_o2.elf",
+      "source": "plain_c.c",
+      "targets": ["ubuntu24.04"],
+      "flags": ["--cpu", "x86-64-v3"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true
+      },
+      "fact": "--cpu applies the x86-64-v3 baseline to the OS profile (Dataset::resolve_targets); a v1 artifact stays clean under a v3 baseline.",
+      "structural": true,
+      "note": "Exercises the CPU-override resolution path in addition to the verdict."
+    },
+    {
+      "name": "plain_c_o2_rhel10_provisional",
+      "artifact": "plain_c_o2.elf",
+      "source": "plain_c.c",
+      "targets": ["rhel10"],
+      "expect": {
+        "verdict": "INCOMPLETE",
+        "exit_code": 2
+      },
+      "fact": "data/targets/build_dataset.py records rhel10-x86_64 with verified=false, so the dataset marks the profile provisional and src/evaluate.rs forces INCOMPLETE for it regardless of findings.",
+      "structural": false,
+      "note": "A provisional profile must never silently pass; this pins that rule against the real dataset."
+    },
+    {
+      "name": "march_v2_fails_v1",
+      "artifact": "march_v2.elf",
+      "source": "march.c",
+      "targets": ["cpu:x86-64-v1"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": [
+          "abigate.declared-isa-unsupported",
+          "abigate.unguarded-isa"
+        ]
+      },
+      "fact": "-march=x86-64-v2 makes GCC emit .note.gnu.property GNU_PROPERTY_X86_ISA_1_NEEDED with the v2 bit, and the popcount loop emits the popcnt instruction, which is a v2 feature a v1 CPU does not have.",
+      "structural": false
+    },
+    {
+      "name": "march_v2_passes_v2",
+      "artifact": "march_v2.elf",
+      "source": "march.c",
+      "targets": ["cpu:x86-64-v2"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "A build for x86-64-v2 needs nothing beyond the v2 feature set, and the artifact is dynamic so only fixture code is inside the scanned ELF (no distro library, no ABI availability gap on a CPU-only target).",
+      "structural": false
+    },
+    {
+      "name": "march_v3_fails_v2",
+      "artifact": "march_v3.elf",
+      "source": "march.c",
+      "targets": ["cpu:x86-64-v2"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": [
+          "abigate.declared-isa-unsupported",
+          "abigate.unguarded-isa"
+        ]
+      },
+      "fact": "-march=x86-64-v3 auto-vectorizes the accumulate loop with 256-bit AVX2 instructions, which a v2 baseline lacks; the GNU property also declares v3.",
+      "structural": false
+    },
+    {
+      "name": "march_v3_passes_v3",
+      "artifact": "march_v3.elf",
+      "source": "march.c",
+      "targets": ["cpu:x86-64-v3"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "A v3 build needs nothing beyond the v3 feature set (avx, avx2, bmi1/2, f16c, fma, lzcnt, movbe, osxsave, xsave plus v1/v2).",
+      "structural": false
+    },
+    {
+      "name": "march_v4_fails_v3",
+      "artifact": "march_v4.elf",
+      "source": "march.c",
+      "targets": ["cpu:x86-64-v3"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": [
+          "abigate.declared-isa-unsupported",
+          "abigate.unguarded-isa"
+        ]
+      },
+      "fact": "-march=x86-64-v4 with -mprefer-vector-width=512 emits 512-bit AVX-512 instructions (the dataset maps avx512f/bw/cd/dq/vl), which a v3 baseline lacks; the GNU property also declares v4.",
+      "structural": false,
+      "note": "-mprefer-vector-width=512 is required: GCC otherwise prefers 256-bit vectors at v4, which would emit only v3 instructions and make the unguarded expectation wrong."
+    },
+    {
+      "name": "march_v4_passes_v4",
+      "artifact": "march_v4.elf",
+      "source": "march.c",
+      "targets": ["cpu:x86-64-v4"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "A v4 build needs nothing beyond the v4 feature set.",
+      "structural": false
+    },
+    {
+      "name": "guarded_dispatch_v2",
+      "artifact": "guarded_dispatch.elf",
+      "source": "guarded.c",
+      "targets": ["cpu:x86-64-v2"],
+      "expect": {
+        "verdict_any_of": ["FAIL", "INCOMPLETE"],
+        "require_findings": ["abigate.unknown-dispatch"],
+        "forbid_findings": ["abigate.safe-dispatched"]
+      },
+      "fact": "The AVX2 body is selected through __builtin_cpu_supports, which compiles to a CPUID feature test on __cpu_model; abigate recognizes the dispatch idiom but cannot prove the guard, so it must report UNKNOWN_DISPATCH and must never claim SAFE_DISPATCHED.",
+      "structural": true,
+      "note": "The verdict itself is not pinned: the artifact also carries unguarded AVX2 instructions (abigate does not prove reachability through the guard), which would make it FAIL; asserting only UNKNOWN_DISPATCH present and SAFE_DISPATCHED absent is the invariant that holds either way."
+    },
+    {
+      "name": "guarded_dispatch_v3",
+      "artifact": "guarded_dispatch.elf",
+      "source": "guarded.c",
+      "targets": ["cpu:x86-64-v3"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "The v3 baseline contains avx2, so the guarded AVX2 body is not a requirement beyond the target and the dispatch idiom no longer applies (the evaluator only reports UNKNOWN_DISPATCH when some requested target lacks an observed feature).",
+      "structural": false
+    },
+    {
+      "name": "startup_avx2_fails_v2",
+      "artifact": "startup_avx2.elf",
+      "source": "startup_avx2.c",
+      "targets": ["cpu:x86-64-v2"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.startup-isa-unsupported"],
+        "forbid_findings": ["abigate.unguarded-isa"]
+      },
+      "fact": "The constructor is registered in .init_array and compiled with __attribute__((target(\"avx2\"))), so the AVX2 instructions are startup-reachable. abigate must classify that as STARTUP_ISA_UNSUPPORTED (it runs before any guard could matter), not the softer UNGUARDED_ISA.",
+      "structural": false
+    },
+    {
+      "name": "startup_avx2_fails_rhel9",
+      "artifact": "startup_avx2.elf",
+      "source": "startup_avx2.c",
+      "targets": ["rhel9"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.startup-isa-unsupported"],
+        "forbid_findings": ["abigate.unguarded-isa"]
+      },
+      "fact": "The dataset records the RHEL 9 baseline as x86-64-v2, so a startup AVX2 instruction is incompatible with a real distro target, not only with a synthetic cpu profile.",
+      "structural": false
+    },
+    {
+      "name": "startup_avx2_passes_v3",
+      "artifact": "startup_avx2.elf",
+      "source": "startup_avx2.c",
+      "targets": ["cpu:x86-64-v3"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "The v3 baseline contains avx2, so startup-reachable AVX2 is inside the target baseline.",
+      "structural": false
+    },
+    {
+      "name": "dynamic_default_requires_static",
+      "artifact": "dynamic_default.elf",
+      "source": "linkage.c",
+      "targets": ["rhel8"],
+      "flags": ["--require-static"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.linkage-policy-violation"]
+      },
+      "fact": "The dynamically linked build has PT_INTERP (ld-linux-x86-64.so.2) and DT_NEEDED libc.so.6, and --require-static forbids exactly that.",
+      "structural": false
+    },
+    {
+      "name": "static_full_requires_static",
+      "artifact": "static_full.elf",
+      "source": "linkage.c",
+      "targets": ["rhel8"],
+      "flags": ["--require-static"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true
+      },
+      "fact": "The static link has neither PT_INTERP nor DT_NEEDED, so --require-static has nothing to object to.",
+      "structural": true,
+      "note": "Same static-glibc caveat as the other static entries."
+    },
+    {
+      "name": "static_full_ubuntu24_04",
+      "artifact": "static_full.elf",
+      "source": "linkage.c",
+      "targets": ["ubuntu24.04"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true
+      },
+      "fact": "A fully static v1 binary needs no glibc symbol version and no instruction beyond the baseline of the verified ubuntu24.04 profile.",
+      "structural": true
+    },
+    {
+      "name": "dynamic_default_fails_rhel8_glibc",
+      "artifact": "dynamic_default.elf",
+      "source": "linkage.c",
+      "targets": ["rhel8"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.missing-symbol-version"],
+        "require_finding_field": [
+          {
+            "id": "abigate.missing-symbol-version",
+            "field": "requirement.namespace",
+            "value": "GLIBC"
+          }
+        ]
+      },
+      "fact": "The dynamic build links the runner's glibc (2.39 on the ubuntu-24.04 image, newer on later images), so crt startup references __libc_start_main@GLIBC_2.34 and later; the dataset ceiling for rhel8 is 2.28, so the requirement cannot be met.",
+      "structural": true,
+      "note": "Structural in the version number (any runner glibc >= 2.34 produces the violation) and exact in the namespace: the finding must be a GLIBC-namespace missing-symbol-version, not an ISA or dispatch one."
+    },
+    {
+      "name": "dynamic_default_fails_alpine",
+      "artifact": "dynamic_default.elf",
+      "source": "linkage.c",
+      "targets": ["alpine"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.linkage-policy-violation"]
+      },
+      "fact": "The artifact's interpreter is a glibc loader and DT_NEEDED libc.so.6 needs glibc symbol versions, while alpine-x86_64 is a musl-ABI profile: the loader classification must reject it.",
+      "structural": false
+    },
+    {
+      "name": "dynamic_default_ubuntu24_04",
+      "artifact": "dynamic_default.elf",
+      "source": "linkage.c",
+      "targets": ["ubuntu24.04"],
+      "expect": {
+        "verdict_any_of": ["INCOMPLETE", "FAIL"],
+        "forbid_findings": [
+          "abigate.unknown-dispatch",
+          "abigate.safe-dispatched",
+          "abigate.declared-isa-unsupported",
+          "abigate.unguarded-isa",
+          "abigate.startup-isa-unsupported"
+        ]
+      },
+      "fact": "A plain dynamic binary needs no ISA above the baseline and has no dispatch idiom; the only thing that can legitimately differ between runner images is whether the runner's glibc symbol versions still fit the ubuntu24.04 ceiling (2.39 today), which produces either the in-ceiling ANALYSIS_LIMIT uncertainty or a MISSING_SYMBOL_VERSION violation.",
+      "structural": true
+    },
+    {
+      "name": "stripped_ubuntu24_04",
+      "artifact": "stripped.elf",
+      "source": "stripped.c",
+      "targets": ["ubuntu24.04"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true,
+        "min_functions_recovered": 3
+      },
+      "fact": "The source has four external functions plus main; after -s the symbol table is gone, so function boundaries must come from .eh_frame FDEs.",
+      "structural": true
+    },
+    {
+      "name": "stripped_cpu_v1",
+      "artifact": "stripped.elf",
+      "source": "stripped.c",
+      "targets": ["cpu:x86-64-v1"],
+      "expect": {
+        "verdict": "PASS",
+        "min_functions_recovered": 3
+      },
+      "fact": "Stripping removes .symtab/.strtab but keeps .eh_frame; a dynamic v1 binary with recovered functions has no violation on the CPU-only v1 profile.",
+      "structural": false
+    },
+    {
+      "name": "ifunc_resolver_v2",
+      "artifact": "ifunc_resolver.elf",
+      "source": "ifunc.c",
+      "targets": ["cpu:x86-64-v2"],
+      "expect": {
+        "verdict_any_of": ["FAIL", "INCOMPLETE"],
+        "require_findings": ["abigate.unknown-dispatch"],
+        "forbid_findings": ["abigate.safe-dispatched"]
+      },
+      "fact": "The artifact defines an STT_GNU_IFUNC symbol (qualification_dispatch) whose resolver picks between a baseline and an AVX2 implementation; the loader makes that choice at startup and abigate does not analyze it.",
+      "structural": true,
+      "note": "Verdict not pinned: the artifact also contains an unguarded AVX2 body, so the report is FAIL on a target that lacks avx2; INCOMPLETE is accepted in case the AVX2 body is ever proven reachable only through the resolver."
+    },
+    {
+      "name": "ifunc_resolver_v3",
+      "artifact": "ifunc_resolver.elf",
+      "source": "ifunc.c",
+      "targets": ["cpu:x86-64-v3"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "The v3 baseline contains avx2, so neither the resolver's AVX2 body nor the IFUNC indirection is a requirement beyond the target.",
+      "structural": false
+    },
+    {
+      "name": "many_functions_ubuntu24_04",
+      "artifact": "many_functions.elf",
+      "source": "many_functions_gen.py",
+      "targets": ["ubuntu24.04"],
+      "flags": ["--deadline-seconds", "30"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true,
+        "min_functions_recovered": 400
+      },
+      "fact": "The generated source declares 500 external functions, each with a real stack frame, so .eh_frame recovery should find ~500 function boundaries; the explicit 30-second deadline must be enough to analyze them (the default budget is 60 s).",
+      "structural": true
+    },
+    {
+      "name": "cxx_string_fails_rhel8",
+      "artifact": "cxx_string.elf",
+      "source": "cxx_string.cpp",
+      "targets": ["rhel8"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.missing-symbol-version"],
+        "require_finding_field": [
+          {
+            "id": "abigate.missing-symbol-version",
+            "field": "requirement.namespace",
+            "value": "GLIBCXX"
+          }
+        ]
+      },
+      "fact": "A g++ binary that constructs and copies std::string references GLIBCXX/CXXABI versions provided by the runner's libstdc++ (3.4.29+ for any GCC since 11), while the dataset ceiling for rhel8 is GLIBCXX 3.4.25.",
+      "structural": true,
+      "note": "The exact version is deliberately not pinned: it follows the runner's g++/libstdc++. The namespace and the class are the toolchain fact, and GLIBC (>= 2.34 from crt) is expected as an additional violation."
+    },
+    {
+      "name": "cxx_string_ubuntu24_04",
+      "artifact": "cxx_string.elf",
+      "source": "cxx_string.cpp",
+      "targets": ["ubuntu24.04"],
+      "expect": {
+        "verdict_any_of": ["INCOMPLETE", "FAIL"],
+        "forbid_findings": [
+          "abigate.unknown-dispatch",
+          "abigate.safe-dispatched",
+          "abigate.declared-isa-unsupported",
+          "abigate.unguarded-isa",
+          "abigate.startup-isa-unsupported"
+        ]
+      },
+      "fact": "ubuntu24.04's dataset ceiling is GLIBCXX 3.4.32: today's runner (GCC 13) fits under it, a newer runner (GCC 14/15) does not. A C++ string program has no dispatch idiom and no ISA above the default baseline, so neither may appear; the ABI side may be either the in-ceiling ANALYSIS_LIMIT uncertainty or a MISSING_SYMBOL_VERSION violation.",
+      "structural": true,
+      "note": "This is the drift-tolerant entry: the same expectation holds whether the runner's libstdc++ is below or above the target ceiling."
+    },
+    {
+      "name": "rust_v3_fails_rhel9",
+      "artifact": "rust_v3.elf",
+      "source": "rust_v3.rs",
+      "targets": ["rhel9"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.unguarded-isa"]
+      },
+      "fact": "RUSTFLAGS=-C target-cpu=x86-64-v3 makes LLVM auto-vectorize the arithmetic loop with AVX2; the dataset records the RHEL 9 baseline as x86-64-v2, which lacks avx2.",
+      "structural": true,
+      "note": "The class is asserted, not the feature list: LLVM may also emit bmi2/fma-style instructions for the same loop, and the requirement.features set is an output, not a fact."
+    },
+    {
+      "name": "rust_v3_passes_v3",
+      "artifact": "rust_v3.elf",
+      "source": "rust_v3.rs",
+      "targets": ["cpu:x86-64-v3"],
+      "expect": {
+        "verdict": "PASS"
+      },
+      "fact": "A binary compiled for x86-64-v3 needs nothing beyond the v3 feature set, and a CPU-only target evaluates no ABI, so the dynamic glibc linkage is not a finding.",
+      "structural": false
+    },
+    {
+      "name": "musl_static_alpine",
+      "artifact": "musl_static.elf",
+      "source": "musl_static.c",
+      "targets": ["alpine"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_violations": true,
+        "forbid_findings": [
+          "abigate.missing-symbol-version",
+          "abigate.linkage-policy-violation"
+        ]
+      },
+      "fact": "musl-gcc -static produces a binary with no interpreter, no DT_NEEDED and no glibc symbol-version requirements, so the musl-ABI alpine profile has nothing to reject.",
+      "structural": true,
+      "note": "Structural because the static musl libc is built from the distro's musl-tools package, which is compiled with the runner's hardening flags (endbr64 -> unmapped CET feature -> ANALYSIS_LIMIT)."
+    },
+    {
+      "name": "musl_dynamic_alpine",
+      "artifact": "musl_dynamic.elf",
+      "source": "musl_static.c",
+      "targets": ["alpine"],
+      "expect": {
+        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "forbid_findings": [
+          "abigate.missing-symbol-version",
+          "abigate.linkage-policy-violation",
+          "abigate.unknown-dispatch",
+          "abigate.safe-dispatched"
+        ]
+      },
+      "fact": "The dynamic musl build's interpreter is /lib/ld-musl-x86_64.so.1, which the loader classifier recognizes as musl, so it matches the alpine profile. musl has no symbol-version ABI, so its imports are unversioned and can never produce a GLIBC_* requirement.",
+      "structural": true,
+      "note": "INCOMPLETE is expected (and accepted) because unversioned imports are reported as ANALYSIS_LIMIT: symbol availability is not modeled, only version requirements."
+    },
+    {
+      "name": "musl_dynamic_fails_rhel8",
+      "artifact": "musl_dynamic.elf",
+      "source": "musl_static.c",
+      "targets": ["rhel8"],
+      "expect": {
+        "verdict": "FAIL",
+        "require_findings": ["abigate.linkage-policy-violation"]
+      },
+      "fact": "The musl loader cannot run on a glibc target: the interpreter classification must reject a musl interpreter for the rhel8 glibc profile.",
+      "structural": false
+    }
+  ]
+}
