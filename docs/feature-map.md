@@ -38,6 +38,7 @@ Exit-code and stream contract: successful commands and allowed incomplete checks
 | Bundled dependency resolution | `abigate check <archive-with-libs> --target <target>` | A `DT_NEEDED` soname matched through `$ORIGIN`, `$LIB`, `${PLATFORM}`, `DT_RUNPATH`, or `DT_RPATH` produces `BUNDLED_DEPENDENCY` with the resolved member path; unresolved sonames produce `UNRESOLVED_DEPENDENCY` and strict exit `2`; genuinely unknown tokens produce `UNSUPPORTED_RUNPATH_TOKEN`; `DT_RPATH` is ignored when `DT_RUNPATH` is present, matching `ld.so(8)`. |
 | Archive budget bounds | `abigate check <oversized-or-truncated-archive> --target <target>` | Budget exhaustion produces `RESOURCE_LIMIT`-class uncertainty and `INCOMPLETE`, never a panic or silent pass; a truncated archive is a controlled exit `2` error. |
 | Image resource bounds | `abigate check <many-layer-or-large-image> --target <target>` | Layer, final-filesystem, aggregate-image, note, and deterministic overlay-operation caps produce `ANALYSIS_LIMIT`/`RESOURCE_LIMIT`, never an unbounded walk or silent pass. |
+| Wall-clock analysis deadline | `abigate check <artifact> --target <target> --deadline-seconds 60` | An analysis that exceeds the budget stops at the next existing checkpoint with a non-waivable, non-acknowledgeable `RESOURCE_LIMIT` finding, an `INCOMPLETE` verdict, and exit 2; in-budget runs are unaffected and byte-identical, and the report carries no timestamps. |
 
 These conditions are illustrative of observable proof. Automated proof is mapped by capability below and organized by test file under “Tests and verification coverage”; do not add a duplicate runtime harness for rules already covered there.
 
@@ -104,6 +105,7 @@ cargo test --test phase8
 - `src/cli.rs` CLI parsing, artifact validation, report emission, exit-code mapping.
 - `src/report.rs` human-readable report rendering.
 - `src/input.rs` bounded file input, magic-byte classification, scan caps, controlled oversized/missing/malformed reads.
+- `src/deadline.rs` the tool-internal wall-clock analysis budget: construction, the accepted range constants, and the `expired` check consulted at the orchestrator's existing checkpoints.
 - `src/error.rs` controlled `AppError` values and exit codes.
 - `src/elf.rs` ELF parsing plus ABI, linkage, imports, IFUNC, and declared-ISA facts.
 - `src/scan.rs` bounded instruction scanning, function/startup classification, call edges, dispatch evidence.
@@ -163,6 +165,7 @@ Boundaries:
 
 - `tests/cli.rs`: CLI exit codes, output formats, JSON file output, target deduplication, byte-identical JSON, missing/unknown-target diagnostics, invalid `--format` diagnostics, and help/version lifecycle output.
 - `tests/phase9.rs`: policy discovery and CWD-only search, `--policy`/`--no-policy` precedence and conflict, policy-supplied target and format defaults, narrow waivers and scoped acknowledgments with their exit-code semantics, unused-entry reporting and `--strict-waivers`, the invalid policy corpus, SARIF structure/levels/locations/determinism, and HTML self-containment/escaping/parity.
+- `tests/phase10.rs`: the wall-clock analysis deadline — zero-budget stop with a non-waivable `RESOURCE_LIMIT` and `INCOMPLETE`, in-budget runs unchanged, budget range validation, waiver rejection for the uncertainty class, the never-partial-pass property under a live budget, and human/JSON visibility.
 - `scripts/check_policy_parity.py`: differential check that accepted `fixtures/phase9` policies parse to the same structure under the Rust parser and Python's `tomllib` (requires Python 3.11+), and that rejected policies are rejected.
 - `tests/phase2.rs`: raw-ELF ABI, loader and versioned-symbol checks, unsupported architecture, bounded/malformed input, and `--require-static`.
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, and scan limits.

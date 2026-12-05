@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use abigate::analyze;
+use abigate::deadline::Deadline;
 use abigate::ehframe;
 use abigate::input::{self, InputFormat, MAX_FUNCTIONS};
 use proptest::prelude::*;
@@ -86,11 +87,13 @@ proptest! {
         let path = case_path("analyze");
         write_case(&path, &data);
 
-        if let Ok(artifact) = analyze::analyze(&path, &data, InputFormat::RawElf) {
+        if let Ok(artifact) = analyze::analyze(&path, &data, InputFormat::RawElf, Deadline::disabled()) {
             prop_assert_eq!(artifact.format, InputFormat::RawElf.as_str());
         }
 
-        if let Ok(artifact) = analyze::analyze(&path, &data, InputFormat::Unsupported) {
+        if let Ok(artifact) =
+            analyze::analyze(&path, &data, InputFormat::Unsupported, Deadline::disabled())
+        {
             prop_assert_eq!(artifact.format, InputFormat::Unsupported.as_str());
         }
 

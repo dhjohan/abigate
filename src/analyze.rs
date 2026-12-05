@@ -4,6 +4,7 @@ use object::read::elf::ElfFile64;
 use object::Endianness;
 
 use crate::archive::{self, ArchiveMember};
+use crate::deadline::Deadline;
 use crate::deps::{self, DependencyReport, PackageIndex};
 use crate::elf::{self, ElfFacts};
 use crate::error::{AppError, Result};
@@ -50,12 +51,21 @@ pub struct AnalyzedArtifact {
     pub resource_limits: Vec<String>,
 }
 
-pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<AnalyzedArtifact> {
+pub fn analyze(
+    path: &Path,
+    bytes: &[u8],
+    format: InputFormat,
+    deadline: Deadline,
+) -> Result<AnalyzedArtifact> {
     match format {
         InputFormat::RawElf => {
             let file = elf::parse(bytes)?;
-            let facts = inspect_elf(&file)?;
+            let (facts, stopped) = inspect_elf(&file, deadline)?;
             let notes = raw_notes(path, &facts);
+            let mut resource_limits = Vec::new();
+            if stopped {
+                resource_limits.push(deadline_note(deadline, &path.display().to_string()));
+            }
             Ok(AnalyzedArtifact {
                 path: path.display().to_string(),
                 format: format.as_str(),
@@ -72,11 +82,11 @@ pub fn analyze(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Analyze
                 image: None,
                 notes,
                 unresolved: Vec::new(),
-                resource_limits: Vec::new(),
+                resource_limits,
             })
         }
         InputFormat::Tar | InputFormat::TarGz | InputFormat::TarZst | InputFormat::Zip => {
-            analyze_package(path, bytes, format)
+            analyze_package(path, bytes, format, deadline)
         }
         InputFormat::Unsupported => Ok(AnalyzedArtifact {
             path: path.display().to_string(),
@@ -130,17 +140,30 @@ fn member_error(context: &str, layer: Option<&str>, error: &AppError) -> AppErro
     }
 }
 
-fn inspect_elf(file: &ElfFile64<'_, Endianness>) -> Result<ElfFacts> {
+fn deadline_note(deadline: Deadline, object_path: &str) -> String {
+    format!(
+        "analysis stopped at the {seconds}s tool-internal deadline while decoding {object_path}; deterministic caps unchanged",
+        seconds = deadline.seconds()
+    )
+}
+
+fn inspect_elf(file: &ElfFile64<'_, Endianness>, deadline: Deadline) -> Result<(ElfFacts, bool)> {
     let mut facts = elf::inspect(file)?;
+    if deadline.expired() {
+        return Ok((facts, true));
+    }
     if facts.architecture_supported {
-        facts.instruction_scan = Some(scan::scan_executable_regions(
+        let (scan, stopped) = scan::scan_executable_regions(
             file,
             MAX_DECODE_BYTES,
             MAX_INSTRUCTIONS,
             MAX_EVIDENCE_SAMPLES,
-        )?);
+            deadline,
+        )?;
+        facts.instruction_scan = Some(scan);
+        return Ok((facts, stopped));
     }
-    Ok(facts)
+    Ok((facts, false))
 }
 
 fn bare_name(path: &Path, format: InputFormat) -> String {
@@ -352,9 +375,15 @@ struct ElfMemberInput<'a> {
 fn analyze_elf_members(
     members: &[ElfMemberInput<'_>],
     notes: &mut Vec<String>,
-) -> Result<Vec<AnalyzedObject>> {
+    deadline: Deadline,
+) -> Result<(Vec<AnalyzedObject>, Vec<String>)> {
+    let mut deadline_notes: Vec<String> = Vec::new();
     let mut elf_members: Vec<(&ElfMemberInput<'_>, ElfFacts)> = Vec::new();
     for member in members {
+        if deadline.expired() {
+            deadline_notes.push(deadline_note(deadline, member.object_path));
+            break;
+        }
         if !member.data.starts_with(b"\x7fELF") {
             notes.push(format!("skipped non-ELF member {}", member.object_path));
             continue;
@@ -366,7 +395,7 @@ fn analyze_elf_members(
                 &error,
             )
         })?;
-        let facts = inspect_elf(&file).map_err(|error| {
+        let (facts, stopped) = inspect_elf(&file, deadline).map_err(|error| {
             member_error(
                 &format!("ELF member {}", member.object_path),
                 member.layer.as_deref(),
@@ -374,6 +403,10 @@ fn analyze_elf_members(
             )
         })?;
         elf_members.push((member, facts));
+        if stopped {
+            deadline_notes.push(deadline_note(deadline, member.object_path));
+            break;
+        }
     }
     if elf_members.is_empty() {
         notes.push(
@@ -437,13 +470,14 @@ fn analyze_elf_members(
             layer: member.layer.clone(),
         });
     }
-    Ok(objects)
+    Ok((objects, deadline_notes))
 }
 
 fn analyze_image(
     path: &Path,
     image_format: image::ImageFormat,
     contents: &archive::ArchiveContents,
+    deadline: Deadline,
 ) -> Result<AnalyzedArtifact> {
     let path_string = path.display().to_string();
     let mut notes: Vec<String> = contents.notes.clone();
@@ -454,12 +488,38 @@ fn analyze_image(
             image_format.format()
         ));
     }
+    if deadline.expired() {
+        resource_limits.push(deadline_note(deadline, &path_string));
+        let summary = ImageSummary {
+            images: 0,
+            layers: 0,
+            files: 0,
+            whiteouts: 0,
+            unresolved: Vec::new(),
+        };
+        return Ok(AnalyzedArtifact {
+            path: path_string,
+            format: image_format.format(),
+            objects: Vec::new(),
+            package: None,
+            wheel: None,
+            node: None,
+            image: Some(summary),
+            notes,
+            unresolved: Vec::new(),
+            resource_limits,
+        });
+    }
     let mut resolution = image::resolve(image_format, &contents.members)?;
     notes.extend(resolution.notes.clone());
     let multiple = resolution.images.len() > 1;
     let mut objects: Vec<AnalyzedObject> = Vec::new();
     let mut images_without_elf: Vec<String> = Vec::new();
     for record in &resolution.images {
+        if deadline.expired() {
+            resource_limits.push(deadline_note(deadline, &record.reference));
+            break;
+        }
         let mut inputs: Vec<ElfMemberInput<'_>> = Vec::new();
         let mut index_paths: Vec<String> = Vec::new();
         for file in &record.files {
@@ -477,11 +537,17 @@ fn analyze_image(
                 layer: Some(layer),
             });
         }
-        let image_objects = analyze_elf_members(&inputs, &mut notes)?;
+        let (image_objects, member_deadline_notes) =
+            analyze_elf_members(&inputs, &mut notes, deadline)?;
         if image_objects.is_empty() {
             images_without_elf.push(record.reference.clone());
         }
         objects.extend(image_objects);
+        if member_deadline_notes.is_empty() {
+            continue;
+        }
+        resource_limits.extend(member_deadline_notes);
+        break;
     }
     for reference in &images_without_elf {
         resolution.unresolved.push(format!(
@@ -522,11 +588,34 @@ fn analyze_image(
     })
 }
 
-fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<AnalyzedArtifact> {
+fn analyze_package(
+    path: &Path,
+    bytes: &[u8],
+    format: InputFormat,
+    deadline: Deadline,
+) -> Result<AnalyzedArtifact> {
     let path_string = path.display().to_string();
+    if deadline.expired() {
+        let limit_note = deadline_note(deadline, &path_string);
+        return Ok(AnalyzedArtifact {
+            path: path_string,
+            format: format.as_str(),
+            objects: Vec::new(),
+            package: None,
+            wheel: None,
+            node: None,
+            image: None,
+            notes: vec![format!(
+                "{} archive was not read because the analysis deadline had already fired",
+                format.as_str()
+            )],
+            unresolved: Vec::new(),
+            resource_limits: vec![limit_note],
+        });
+    }
     let contents = archive::extract(bytes, format, &bare_name(path, format))?;
     if let Some(image_format) = image::detect(&contents.members) {
-        return analyze_image(path, image_format, &contents);
+        return analyze_image(path, image_format, &contents, deadline);
     }
     let mut notes: Vec<String> = contents.notes.clone();
     let mut unresolved: Vec<String> = Vec::new();
@@ -560,7 +649,8 @@ fn analyze_package(path: &Path, bytes: &[u8], format: InputFormat) -> Result<Ana
             layer: None,
         });
     }
-    let objects = analyze_elf_members(&elf_inputs, &mut notes)?;
+    let (objects, deadline_notes) = analyze_elf_members(&elf_inputs, &mut notes, deadline)?;
+    resource_limits.extend(deadline_notes);
 
     let mut artifact_format = format.as_str();
     let mut wheel = None;
@@ -637,6 +727,7 @@ mod tests {
             Path::new("payload.bin"),
             b"not an artifact",
             InputFormat::Unsupported,
+            Deadline::disabled(),
         )
         .expect("unsupported input is a note, not an error");
         assert_eq!(artifact.format, "unsupported");
@@ -652,8 +743,8 @@ mod tests {
             data: b"\x7fELFnot-a-real-object",
             layer: Some("l1/layer.tar [1/1]".to_string()),
         };
-        let error =
-            analyze_elf_members(&[member], &mut notes).expect_err("malformed ELF is rejected");
+        let error = analyze_elf_members(&[member], &mut notes, Deadline::disabled())
+            .expect_err("malformed ELF is rejected");
         let message = error.to_string();
         assert!(message.contains("app/bad.elf"), "message was {message}");
         assert!(
