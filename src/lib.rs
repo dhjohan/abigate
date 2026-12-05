@@ -15,5 +15,6 @@ pub mod model;
 pub mod package;
 pub mod policy;
 pub mod report;
+pub mod sarif;
 pub mod scan;
 pub mod targets;

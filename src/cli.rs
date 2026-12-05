@@ -70,6 +70,10 @@ struct CheckArgs {
     #[arg(long = "json")]
     json: Option<PathBuf>,
 
+    /// Also write a SARIF 2.1.0 report to this path.
+    #[arg(long = "sarif")]
+    sarif: Option<PathBuf>,
+
     /// Allow INCOMPLETE analysis to exit 0 instead of 2.
     #[arg(long = "allow-incomplete")]
     allow_incomplete: bool,
@@ -262,7 +266,7 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
         evaluation.coverage,
     );
 
-    emit(&report, format, args.json.as_deref())?;
+    emit(&report, format, args.json.as_deref(), args.sarif.as_deref())?;
     Ok(report.exit_code(allow_incomplete))
 }
 
@@ -297,19 +301,38 @@ fn write_stdout(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn emit(report: &Report, format: OutputFormat, json_path: Option<&Path>) -> Result<()> {
+fn emit(
+    report: &Report,
+    format: OutputFormat,
+    json_path: Option<&Path>,
+    sarif_path: Option<&Path>,
+) -> Result<()> {
     let stdout_text = match format {
         OutputFormat::Json => report.to_json()?,
         OutputFormat::Human => report::render_human(report),
     };
     write_stdout(&stdout_text)?;
     if let Some(path) = json_path {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        std::fs::write(path, report.to_json()?)?;
+        write_report_file(path, &report.to_json()?)?;
     }
+    if let Some(path) = sarif_path {
+        write_report_file(
+            path,
+            &serde_json::to_string_pretty(&crate::sarif::to_sarif(report))?,
+        )?;
+    }
+    Ok(())
+}
+
+/// Write a machine-readable report to a side-channel path, creating parent
+/// directories the same way `--json` always has. A failure is a controlled
+/// exit-2 error, never a silently missing file.
+fn write_report_file(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, contents)?;
     Ok(())
 }

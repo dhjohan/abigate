@@ -406,7 +406,7 @@ fn every_invalid_policy_file_is_a_controlled_error() {
     let directory = Path::new(&invalid_dir);
     let mut names: Vec<String> = std::fs::read_dir(directory)
         .expect("invalid policy directory")
-        .filter_map(|entry| entry.ok())
+        .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
@@ -454,4 +454,262 @@ fn policy_report_is_deterministic() {
         first.stdout, second.stdout,
         "policy output must be byte-identical"
     );
+}
+
+fn write_temp(label: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("abigate-phase9-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temporary directory is created");
+    dir.join("report.sarif").to_string_lossy().to_string()
+}
+
+fn read_report_bytes(path: &str) -> Vec<u8> {
+    abigate::input::read_bounded(Path::new(path), abigate::input::MAX_RAW_INPUT_BYTES)
+        .unwrap_or_else(|error| panic!("read {path}: {error}"))
+}
+
+fn read_json(path: &str) -> serde_json::Value {
+    let bytes = read_report_bytes(path);
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{path} is JSON: {error}"))
+}
+
+#[test]
+fn sarif_report_matches_the_json_contract() {
+    let sarif_path = write_temp("report");
+    let (code, _stdout, stderr) = run(
+        &[
+            "check",
+            &wheel(),
+            "--target",
+            "rhel8",
+            "--policy",
+            &policy("waived_wheel.toml"),
+            "--sarif",
+            &sarif_path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    let sarif = read_json(&sarif_path);
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(
+        sarif["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    let runs = sarif["runs"].as_array().expect("runs array");
+    assert_eq!(runs.len(), 1, "one run per invocation");
+    let sarif_run = &runs[0];
+    assert_eq!(sarif_run["tool"]["driver"]["name"], "abigate");
+    assert_eq!(sarif_run["tool"]["driver"]["version"], abigate_version());
+
+    let results = sarif_run["results"].as_array().expect("results array");
+    assert_eq!(
+        results.len(),
+        4,
+        "all findings, waived and informational included"
+    );
+    let rule_ids: Vec<&str> = results
+        .iter()
+        .map(|result| result["ruleId"].as_str().expect("ruleId"))
+        .collect();
+    assert_eq!(
+        rule_ids,
+        vec![
+            "abigate.missing-symbol-version",
+            "abigate.missing-symbol-version",
+            "abigate.package-tag-mismatch",
+            "abigate.bundled-dependency",
+        ]
+    );
+    // Informational evidence stays in the report as a note-level result.
+    let informational = results
+        .iter()
+        .find(|result| result["ruleId"] == "abigate.bundled-dependency")
+        .expect("bundled dependency evidence");
+    assert_eq!(informational["level"], "note");
+    // Waived violation is a warning-level result, never an error.
+    let waived = results
+        .iter()
+        .find(|result| result["ruleId"] == "abigate.package-tag-mismatch")
+        .expect("waived tag mismatch");
+    assert_eq!(waived["level"], "warning");
+    assert_eq!(waived["properties"]["waived"], true);
+    assert_eq!(waived["properties"]["waiver"], "w-manylinux-ceiling");
+    // Unwaived findings keep error level. The waived policy above suppresses
+    // every violation, so this uses an unwaived run of the same artifact.
+    let unwaived_path = write_temp("sarif/unwaived.sarif");
+    let (code, _stdout, stderr) = run(
+        &[
+            "check",
+            &wheel(),
+            "--target",
+            "rhel8",
+            "--sarif",
+            &unwaived_path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(1), "stderr was: {stderr}");
+    let unwaived_doc = read_json(&unwaived_path);
+    let unwaived_results = unwaived_doc["runs"][0]["results"]
+        .as_array()
+        .expect("results array");
+    for result in unwaived_results {
+        let rule = result["ruleId"].as_str().unwrap_or_default();
+        let expected = if rule == "abigate.bundled-dependency" {
+            "note"
+        } else {
+            "error"
+        };
+        assert_eq!(result["level"], expected, "{rule} level: {result}");
+        assert!(
+            result["properties"]["waived"].is_null(),
+            "{rule} must not be waived"
+        );
+    }
+    assert_eq!(unwaived_doc["runs"][0]["properties"]["verdict"], "FAIL");
+
+    let properties = &sarif_run["properties"];
+    assert_eq!(properties["schema_version"], "abigate.report/0.1.0-alpha.1");
+    assert_eq!(properties["tool_version"], abigate_version());
+    assert_eq!(properties["verdict"], "PASS_WITH_WAIVERS");
+    assert!(properties["policy_path"].is_string());
+    assert!(properties["policy_sha256"].is_string());
+
+    let rules = sarif_run["tool"]["driver"]["rules"]
+        .as_array()
+        .expect("rules array");
+    let rule_ids: Vec<&str> = rules
+        .iter()
+        .map(|rule| rule["id"].as_str().expect("rule id"))
+        .collect();
+    assert_eq!(
+        rule_ids,
+        vec![
+            "abigate.bundled-dependency",
+            "abigate.missing-symbol-version",
+            "abigate.package-tag-mismatch",
+        ]
+    );
+    for rule in rules {
+        assert!(
+            rule["shortDescription"]["text"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "every rule needs a description: {rule}"
+        );
+    }
+}
+
+#[test]
+fn sarif_locations_carry_object_uri_and_byte_offset() {
+    let sarif_path = write_temp("locations");
+    let (_code, _stdout, stderr) = run(
+        &[
+            "check",
+            &cpuid_dispatch(),
+            "--target",
+            "rhel8",
+            "--sarif",
+            &sarif_path,
+        ],
+        None,
+    );
+    assert!(
+        stderr.is_empty() || !stderr.contains("ERROR"),
+        "stderr was: {stderr}"
+    );
+    let sarif = read_json(&sarif_path);
+    let results = sarif["runs"][0]["results"].as_array().expect("results");
+    let startup = results
+        .iter()
+        .find(|result| result["ruleId"] == "abigate.startup-isa-unsupported")
+        .expect("startup ISA finding");
+    let location = &startup["locations"][0];
+    assert!(location["physicalLocation"]["artifactLocation"]["uri"]
+        .as_str()
+        .is_some_and(|uri| !uri.contains('\\')));
+    assert!(
+        location["physicalLocation"]["region"]["byteOffset"].is_number(),
+        "byteOffset from file_offset: {location}"
+    );
+    assert!(location["logicalLocations"]
+        .as_array()
+        .is_some_and(|locations| locations.iter().any(|entry| entry["name"]
+            .as_str()
+            .is_some_and(|name| name.contains("cpuid_dispatch")))));
+}
+
+#[test]
+fn sarif_output_is_deterministic() {
+    let first_path = write_temp("first");
+    let second_path = write_temp("second");
+    let args = vec![
+        "check".to_string(),
+        wheel(),
+        "--target".to_string(),
+        "rhel8".to_string(),
+        "--sarif".to_string(),
+    ];
+    for path in [&first_path, &second_path] {
+        let mut invocation = args.clone();
+        invocation.push(path.clone());
+        let (code, _stdout, stderr) = run(&reference_of(&invocation), None);
+        assert_eq!(code, Some(1), "stderr was: {stderr}");
+    }
+    let first = read_report_bytes(&first_path);
+    let second = read_report_bytes(&second_path);
+    assert_eq!(first, second, "sarif output must be byte-identical");
+}
+
+#[test]
+fn sarif_written_into_a_missing_directory() {
+    let sarif_path = format!(
+        "{}/nested/deeper/report.sarif",
+        std::env::temp_dir()
+            .join(format!("abigate-phase9-sarif-{}", std::process::id()))
+            .display()
+    );
+    let (code, _stdout, stderr) = run(
+        &[
+            "check",
+            &static_elf(),
+            "--target",
+            "rhel8",
+            "--sarif",
+            &sarif_path,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    let sarif = read_json(&sarif_path);
+    assert_eq!(
+        sarif["runs"][0]["results"].as_array().map(Vec::len),
+        Some(0),
+        "a passing artifact has no results"
+    );
+}
+
+#[test]
+fn sarif_is_not_written_when_the_flag_is_absent() {
+    let sarif_path = write_temp("absent");
+    let (code, _stdout, stderr) = run(&["check", &static_elf(), "--target", "rhel8"], None);
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    assert!(
+        !Path::new(&sarif_path).exists(),
+        "no sarif file without --sarif"
+    );
+}
+
+fn abigate_version() -> String {
+    let output = abigate().arg("--version").output().expect("run --version");
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    text.split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn reference_of(args: &[String]) -> Vec<&str> {
+    args.iter().map(String::as_str).collect()
 }
