@@ -120,6 +120,7 @@ cargo test --test phase8
 - `Cargo.toml` root package manifest plus single-package workspace and workspace lint inheritance.
 - `clippy.toml` disallowed methods/types, test-only lint carve-outs, and explicit pedantic exceptions.
 - `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support; the independently pinned dependency spike is checked by `scripts/check.py`.
+- `spikes/ruzstd-bench` — the Phase 10 ruzstd decode benchmark: measures the production streaming-decode call shape under the byte budget, records numbers in `spikes/ruzstd-bench/BENCHMARKS.md`, and pins the budget and corruption semantics in tests. It is a measurement tool, not production code, and is not part of the unified gate.
 
 ## Rust API ownership
 
