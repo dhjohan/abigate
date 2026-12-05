@@ -64,8 +64,9 @@ Implemented:
 - bounded PEP 825 variant metadata: label correspondence plus `x86_64 :: level` checks against the target baseline and the observed ISA; unsupported schema majors → `ANALYSIS_LIMIT`;
 - Node package `package.json` `cpu`/`libc` declaration checks against contained ELF objects → `PACKAGE_TAG_MISMATCH`;
 - docker `save` and OCI image-layout archives resolved layer-by-layer (`.wh.<name>` and `.wh..wh..opq` overlay semantics, later-layer overrides) with `docker-image`/`oci-image` formats, per-object layer provenance, and `image_layers`/`image_files`/`image_whiteouts` coverage;
+- `.abigate.toml` policy files (default targets/format, CWD-only discovery, fail-closed, policy echo with SHA-256 and waiver accounting), narrow waivers with per-class required discriminators, scoped `[[acknowledged_incomplete]]` entries for audited `UNKNOWN_DISPATCH` sites, and SARIF 2.1.0 / self-contained HTML side-channel reports;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
-- human + JSON output;
+- human + JSON + SARIF + HTML output;
 - deterministic sorting and byte-stable repeated runs;
 - exit codes: `0` pass/allowed, `1` violation, `2` input/config/strict incomplete.
 
@@ -80,11 +81,11 @@ Not implemented yet:
 
 ## Latest verification
 
-On `main` at `c85461d`, locally with Rust `1.100.1` on 2026-12-04,
-`cargo test --workspace --all-targets --locked` passes with:
+On `phase-9-policy-reports`, locally with Rust `1.100.1` on 2026-12-04,
+`python scripts/check.py` passes with:
 
 ```text
-160 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, and src/scan.rs units)
+190 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, src/scan.rs, src/policy.rs, src/sarif.rs, and src/html.rs units)
 0 binary unittests
 20 generic CLI tests
 20 Phase 2 integration tests
@@ -94,9 +95,12 @@ On `main` at `c85461d`, locally with Rust `1.100.1` on 2026-12-04,
 18 Phase 6 integration tests
 27 Phase 7 integration tests
 22 Phase 8 integration tests
+30 Phase 9 integration tests
 3 property tests
 1 dependency spike test (run by scripts/check.py)
 0 failures
+dependency purity audit: 38 Linux-target packages, no forbidden native build dependencies
+policy parity gate: 7 accepted policies match tomllib, 10 rejected policies rejected
 ```
 
 The counts were verified against the suite output after the Phase 8 review fixes and the high-severity no-silent-unknown fixes merged; the 106-library/15-Phase-2 figures recorded before those merges are obsolete.
@@ -137,19 +141,21 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 6 — archives + local deps | done | src/archive.rs, src/deps.rs, fixtures/phase6, tests/phase6.rs |
 | 7 — wheels + Node addons | done | src/package.rs, fixtures/phase7, tests/phase7.rs, docs/phase-7 |
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
-| 9 — policy + reports | not started | `.abigate.toml`, waivers, SARIF 2.1.0, HTML |
+| 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
 | 10 — hardening + performance | not started | fuzz/malformed inputs, benchmarks, release qualification |
 | 11 — distribution | not started | cargo-dist, uvx, npx, GitHub Action, checksums |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-The medium/low hardening work is merged. The next phase branch is Phase 9 (policy files, waivers, SARIF):
+Phase 9 (policy files, narrow waivers, scoped acknowledgments, SARIF, HTML) is
+implemented on `phase-9-policy-reports`. After it merges, the next phase branch
+is Phase 10 (hardening + performance):
 
 ```sh
 git switch main
 git pull --ff-only origin main
-git switch -c phase-9-policy-reports
+git switch -c phase-10-hardening
 ```
 
 Run before every PR:

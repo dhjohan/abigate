@@ -190,6 +190,24 @@ semantics the frozen output contract requires:
 Directory creation and controlled-error behavior match `--json`; a missing
 `--sarif` writes nothing.
 
+## HTML output
+
+`--html <path>` writes a self-contained HTML document (`src/html.rs`):
+
+- one file, one inline `<style>` block, no JavaScript, no external CSS, fonts,
+  images, or network requests of any kind, and full HTML escaping of every
+  interpolated value in both text and attribute positions (a unit test proves
+  a `<script>` payload cannot survive into the page);
+- sections mirror the human report's information: header with tool and dataset
+  versions plus the policy digest and echo, the scorecard with the same CPU /
+  runtime / status (`PASS_WITH_WAIVERS` included) / root-cause semantics, the
+  findings table with rule, class, severity, artifact, object, layer,
+  evidence, requirement summary, and waiver or acknowledgment id, the same
+  coverage counters, and the waiver/acknowledgment accounting;
+- deterministic — the report is finalized exactly like the JSON path, and no
+  timestamp is emitted, so two runs over the same input are byte-identical;
+- suitable for upload as a CI artifact.
+
 ## Fixtures and tests
 
 `fixtures/phase9/` holds the committed policy corpus the parity gate and
@@ -206,8 +224,9 @@ policy-supplied defaults and CLI precedence, waived findings exiting zero
 while remaining visible (including `PASS_WITH_WAIVERS`), acknowledgments
 exiting zero with an `INCOMPLETE` verdict, the same policy without the
 acknowledgment still exiting `2`, unused-entry reporting and `--strict-waivers`,
-the invalid corpus as controlled errors, and SARIF structure, levels,
-locations, determinism, and side-channel writing.
+the invalid corpus as controlled errors, SARIF structure, levels, locations,
+determinism, and side-channel writing, and HTML self-containment, escaping,
+findings/verdict parity with JSON, determinism, and side-channel writing.
 
 ## Exit gate
 
@@ -227,6 +246,9 @@ abigate check ../../../fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_
 
 abigate check fixtures/phase5/cpuid_dispatch.elf --target rhel8 --policy fixtures/phase9/cpuid_reviewed.toml
 # exit 0 while the report says INCOMPLETE: the dispatch site is acknowledged
+
+abigate check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl --target rhel8 --sarif out.sarif --html out.html
+# exit 1; both side-channel files are written next to the stdout report
 ```
 
 ## Not implemented yet in Phase 9
