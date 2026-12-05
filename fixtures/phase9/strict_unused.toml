@@ -1,0 +1,30 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-isoc23-native"
+rule = "abigate.missing-symbol-version"
+object = "wheelpkg/_native.so"
+symbol = "__isoc23_strtol@GLIBC_2.38"
+reason = "RHEL 8 backport of __isoc23_strtol is present in our base image"
+
+[[waiver]]
+id = "w-isoc23-helper"
+rule = "abigate.missing-symbol-version"
+object = "wheelpkg.libs/libhelper.so.1"
+symbol = "__isoc23_strtol@GLIBC_2.38"
+reason = "same verified backport applies to the bundled helper object"
+
+[[waiver]]
+id = "w-manylinux-ceiling"
+rule = "abigate.package-tag-mismatch"
+object = "wheelpkg/_native.so"
+reason = "manylinux_2_17 tag is intentionally lax for our internal release channel"
+
+# This waiver names a symbol version that the current artifact does not
+# require, so it must be reported as unused instead of being dropped.
+[[waiver]]
+id = "w-stale"
+rule = "abigate.missing-symbol-version"
+object = "wheelpkg/_native.so"
+symbol = "pthread_join@GLIBC_2.34"
+reason = "placeholder for a backport that is not needed by this build"

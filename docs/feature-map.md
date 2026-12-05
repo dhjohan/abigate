@@ -4,12 +4,16 @@ External capability matrix plus current-state internal ownership. Phase history 
 
 ## Capability matrix
 
-The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, Node native packages, and docker/OCI container images. In a local checkout, substitute `cargo run --` for `abigate`. Phase 0 describes future options such as `--policy`, `--sarif`, and `--html`; they are not current capabilities and are listed under “Not implemented yet”.
+The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, Node native packages, and docker/OCI container images, with `.abigate.toml` policy files, narrow waivers, scoped acknowledgments, and `--sarif` / `--html` side-channel reports. In a local checkout, substitute `cargo run --` for `abigate`. Details for the Phase 9 policy/report surface: `docs/phase-9/README.md`; remaining future options are listed under “Not implemented yet”.
 
 Exit-code and stream contract: successful commands and allowed incomplete checks exit `0`; unwaived violations exit `1`; strict incomplete, malformed input, missing input, and CLI errors exit `2`. Successful report output writes only the selected report format to stdout and emits no panic or `ERROR` diagnostics to stderr.
 
 | Feature | How Users/Callers Reach It | What Proves It Works |
 |---|---|---|
+| Policy file and narrow waivers | `abigate check <artifact> --target <target>` with `.abigate.toml` present in the working directory (or `--policy <path>`) | Policy defaults supply targets, waivers suppress one precisely identified finding while it stays in the report with its waiver id, uncertainty classes can never be waived, and the report echoes `policy.path` and `policy.sha256`; malformed policy is a controlled exit-2 error. |
+| Scoped acknowledgments | `[[acknowledged_incomplete]]` naming `abigate.unknown-dispatch` for one object | The report verdict stays `INCOMPLETE`, the finding keeps `acknowledged`, and only that site's exit-2 gate is suppressed; any other unknown still exits 2. |
+| SARIF 2.1.0 report | `abigate check <artifact> --target <target> --sarif <path>` | One SARIF run with stable rule IDs, contract level mapping (violation `error`, waived `warning`, warning `warning`, waived/acknowledged `note`, info `note`), artifact-relative object URIs with byte offsets and logical layer locations, and versions plus policy digest in `run.properties`. |
+| Self-contained HTML report | `abigate check <artifact> --target <target> --html <path>` | One HTML file with no external scripts, styles, images, fonts, or network requests; full escaping of interpolated values; the same verdicts and findings as JSON; byte-identical across repeated runs. |
 | Raw-ELF compatibility verdict | `abigate check <raw-elf> --target <target>` | Report contains one `PASS`, `FAIL`, or `INCOMPLETE` verdict per target; exit is `0` for pass, `1` for unwaived violation, `2` for strict incomplete/invalid input. |
 | Human and JSON reporting | `abigate check <raw-elf> --target <target> --format human` or `--format json` | The report is emitted with the normal gate exit code; human stdout contains per-target status and root causes; JSON stdout is valid JSON with `targets`, `artifacts`, `findings`, `coverage`, and `verdict`. |
 | Deterministic output | Run the same `--format json` command twice | Both invocations return the same exit code; the two stdout and stderr streams are byte-identical; collections are deterministically ordered and findings are not silently deduplicated. |
@@ -158,6 +162,8 @@ Boundaries:
 ## Tests and verification coverage
 
 - `tests/cli.rs`: CLI exit codes, output formats, JSON file output, target deduplication, byte-identical JSON, missing/unknown-target diagnostics, invalid `--format` diagnostics, and help/version lifecycle output.
+- `tests/phase9.rs`: policy discovery and CWD-only search, `--policy`/`--no-policy` precedence and conflict, policy-supplied target and format defaults, narrow waivers and scoped acknowledgments with their exit-code semantics, unused-entry reporting and `--strict-waivers`, the invalid policy corpus, SARIF structure/levels/locations/determinism, and HTML self-containment/escaping/parity.
+- `scripts/check_policy_parity.py`: differential check that accepted `fixtures/phase9` policies parse to the same structure under the Rust parser and Python's `tomllib` (requires Python 3.11+), and that rejected policies are rejected.
 - `tests/phase2.rs`: raw-ELF ABI, loader and versioned-symbol checks, unsupported architecture, bounded/malformed input, and `--require-static`.
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, and scan limits.
 - `tests/phase4.rs`: function recovery, startup classification, and malformed unwind data.
@@ -177,8 +183,6 @@ Boundaries:
 
 ## Not implemented yet
 
-- `.abigate.toml` policy files and waivers
-- SARIF/HTML reports
 - proven `SAFE_DISPATCHED` guard recognition
 - AArch64 and Go `.gopclntab`
 - stable public Rust library API and semantic-version guarantees

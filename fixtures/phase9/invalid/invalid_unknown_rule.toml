@@ -1,0 +1,7 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-unknown-rule"
+rule = "abigate.not-a-rule"
+object = "wheelpkg/_native.so"
+reason = "rule IDs must come from the report"

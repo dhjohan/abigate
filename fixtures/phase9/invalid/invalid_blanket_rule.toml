@@ -1,0 +1,7 @@
+targets = ["rhel8-x86_64"]
+
+[[waiver]]
+id = "w-blanket"
+rule = "abigate.unguarded-isa"
+feature = "avx2"
+reason = "no object discriminator; this must be rejected, not silently applied"

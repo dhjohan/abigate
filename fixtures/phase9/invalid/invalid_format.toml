@@ -1,0 +1,2 @@
+format = "xml"
+targets = ["rhel8-x86_64"]

@@ -45,6 +45,60 @@ pub enum FindingClass {
 }
 
 impl FindingClass {
+    /// Every finding class in a stable, deterministic order. Phase 9 policy
+    /// files map rule IDs back to classes through this table.
+    pub const ALL: [FindingClass; 15] = [
+        FindingClass::DeclaredIsaUnsupported,
+        FindingClass::GlibcPrivateSymbol,
+        FindingClass::MissingSymbolVersion,
+        FindingClass::StartupIsaUnsupported,
+        FindingClass::UnguardedIsa,
+        FindingClass::SafeDispatched,
+        FindingClass::UnknownDispatch,
+        FindingClass::LinkagePolicyViolation,
+        FindingClass::PackageTagMismatch,
+        FindingClass::UnsupportedInput,
+        FindingClass::AnalysisLimit,
+        FindingClass::ResourceLimit,
+        FindingClass::BundledDependency,
+        FindingClass::UnresolvedDependency,
+        FindingClass::UnsupportedRunpathToken,
+    ];
+
+    /// Resolve a stable rule ID back to its class. Returns `None` for unknown
+    /// rule IDs so policy files can report the boundary instead of guessing.
+    #[must_use]
+    pub fn from_rule(rule: &str) -> Option<FindingClass> {
+        Self::ALL.into_iter().find(|class| class.rule_id() == rule)
+    }
+
+    /// Whether a `[[waiver]]` entry may suppress this class. Only concrete
+    /// compatibility violations are waivable; uncertainty classes
+    /// (`ANALYSIS_LIMIT`, `RESOURCE_LIMIT`, `UNSUPPORTED_INPUT`) and
+    /// dependency-modeling gaps can never be waived away, so no policy file
+    /// can turn a silent unknown into a pass.
+    #[must_use]
+    pub fn is_waivable(self) -> bool {
+        matches!(
+            self,
+            FindingClass::DeclaredIsaUnsupported
+                | FindingClass::GlibcPrivateSymbol
+                | FindingClass::MissingSymbolVersion
+                | FindingClass::StartupIsaUnsupported
+                | FindingClass::UnguardedIsa
+                | FindingClass::LinkagePolicyViolation
+                | FindingClass::PackageTagMismatch
+        )
+    }
+
+    /// The only class a `[[acknowledged_incomplete]]` entry may acknowledge.
+    /// It suppresses the exit-2 gate for a precisely identified dispatch site
+    /// while the report verdict stays `INCOMPLETE`.
+    #[must_use]
+    pub fn is_acknowledgeable(self) -> bool {
+        matches!(self, FindingClass::UnknownDispatch)
+    }
+
     #[must_use]
     pub fn rule_id(self) -> &'static str {
         match self {
@@ -134,6 +188,11 @@ pub struct Finding {
     pub targets: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiver: Option<String>,
+    /// Phase 9 additive: names the `[[acknowledged_incomplete]]` entry that
+    /// explicitly acknowledges this still-reported uncertainty. Unlike
+    /// `waiver`, this never changes the report verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged: Option<String>,
 }
 
 impl Finding {
@@ -189,16 +248,68 @@ pub struct TargetVerdict {
     pub verdict: Verdict,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub root_causes: Vec<String>,
+    /// Phase 9 additive: true when the target's dataset is provisional. A
+    /// provisional target forces `INCOMPLETE` independently of any finding and
+    /// cannot be suppressed by a waiver or acknowledgment.
+    #[serde(default)]
+    pub provisional: bool,
+}
+
+/// Phase 9 additive waiver accounting. Unmatched policy entries stay visible
+/// (`unused`) instead of being silently dropped, and `--strict-waivers` turns
+/// any unused entry into a configuration error.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaiverEcho {
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub applied: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused: Vec<String>,
+}
+
+/// Phase 9 additive acknowledgment accounting for scoped `INCOMPLETE`
+/// dispatch sites.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcknowledgmentEcho {
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub applied: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused: Vec<String>,
+}
+
+impl WaiverEcho {
+    #[must_use]
+    fn is_empty(&self) -> bool {
+        self.total == 0 && self.applied == 0 && self.unused.is_empty()
+    }
+}
+
+impl AcknowledgmentEcho {
+    #[must_use]
+    fn is_empty(&self) -> bool {
+        self.total == 0 && self.applied == 0 && self.unused.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyEcho {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Phase 9 additive: SHA-256 of the loaded policy bytes, so CI logs are
+    /// tamper-evident even if the file changes between commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub allow_incomplete: bool,
     // Additive in the Phase 2 follow-up; default so older reports still parse.
     #[serde(default)]
     pub require_static: bool,
+    #[serde(default, skip_serializing_if = "WaiverEcho::is_empty")]
+    pub waivers: WaiverEcho,
+    #[serde(default, skip_serializing_if = "AcknowledgmentEcho::is_empty")]
+    pub acknowledgments: AcknowledgmentEcho,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,12 +417,29 @@ impl Report {
         }
     }
 
+    /// True when at least one warning still blocks the gate: a warning that is
+    /// neither waived nor explicitly acknowledged. Phase 9 acknowledgments
+    /// stop a precisely audited uncertainty from forcing exit 2 without
+    /// changing the report verdict, which stays `INCOMPLETE`.
+    #[must_use]
+    pub fn has_blocking_warnings(&self) -> bool {
+        self.findings.iter().any(|finding| {
+            finding.severity == Severity::Warning
+                && finding.waiver.is_none()
+                && finding.acknowledged.is_none()
+        })
+    }
+
     #[must_use]
     pub fn exit_code(&self, allow_incomplete: bool) -> i32 {
         match self.verdict() {
             Verdict::Fail => 1,
             Verdict::Incomplete => {
-                if allow_incomplete {
+                let unsuppressible = self
+                    .targets
+                    .iter()
+                    .any(|target| target.verdict == Verdict::Incomplete && target.provisional);
+                if allow_incomplete || (!self.has_blocking_warnings() && !unsuppressible) {
                     0
                 } else {
                     2
@@ -331,6 +459,96 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_concrete_violation_classes_are_waivable() {
+        assert!(FindingClass::MissingSymbolVersion.is_waivable());
+        assert!(FindingClass::UnguardedIsa.is_waivable());
+        assert!(FindingClass::StartupIsaUnsupported.is_waivable());
+        assert!(FindingClass::DeclaredIsaUnsupported.is_waivable());
+        assert!(FindingClass::GlibcPrivateSymbol.is_waivable());
+        assert!(FindingClass::LinkagePolicyViolation.is_waivable());
+        assert!(FindingClass::PackageTagMismatch.is_waivable());
+        assert!(!FindingClass::AnalysisLimit.is_waivable());
+        assert!(!FindingClass::ResourceLimit.is_waivable());
+        assert!(!FindingClass::UnsupportedInput.is_waivable());
+        assert!(!FindingClass::UnknownDispatch.is_waivable());
+        assert!(!FindingClass::UnresolvedDependency.is_waivable());
+        assert!(!FindingClass::UnsupportedRunpathToken.is_waivable());
+    }
+
+    #[test]
+    fn every_class_round_trips_through_its_rule_id() {
+        for class in FindingClass::ALL {
+            let resolved = FindingClass::from_rule(class.rule_id())
+                .expect("every class maps back from its rule id");
+            assert_eq!(resolved, class);
+        }
+        assert_eq!(FindingClass::from_rule("abigate.not-a-rule"), None);
+        assert_eq!(FindingClass::from_rule(""), None);
+    }
+
+    #[test]
+    fn only_unknown_dispatch_is_acknowledgeable() {
+        assert!(FindingClass::UnknownDispatch.is_acknowledgeable());
+        assert!(!FindingClass::AnalysisLimit.is_acknowledgeable());
+        assert!(!FindingClass::ResourceLimit.is_acknowledgeable());
+        assert!(!FindingClass::UnsupportedInput.is_acknowledgeable());
+        assert!(!FindingClass::UnguardedIsa.is_acknowledgeable());
+    }
+
+    #[test]
+    fn acknowledged_warning_keeps_incomplete_verdict_but_stops_blocking_exit() {
+        let report = Report::new(
+            "test-dataset",
+            PolicyEcho {
+                path: None,
+                sha256: None,
+                allow_incomplete: false,
+                require_static: false,
+                waivers: WaiverEcho::default(),
+                acknowledgments: AcknowledgmentEcho::default(),
+            },
+            vec![TargetVerdict {
+                target: "rhel8-x86_64".into(),
+                architecture: "x86_64".into(),
+                cpu: "x86-64-v1".into(),
+                abi_kind: "glibc".into(),
+                verdict: Verdict::Incomplete,
+                root_causes: vec![],
+                provisional: false,
+            }],
+            vec![ArtifactSummary {
+                logical_path: "app".into(),
+                source: "input".into(),
+                format: "raw".into(),
+                size_bytes: 1,
+            }],
+            vec![Finding {
+                id: FindingClass::UnknownDispatch.rule_id().to_string(),
+                class: FindingClass::UnknownDispatch,
+                severity: Severity::Warning,
+                artifact_path: "app".into(),
+                object_path: "app".into(),
+                layer: None,
+                location: None,
+                evidence: "CPUID idiom".into(),
+                requirement: None,
+                targets: vec!["rhel8-x86_64".into()],
+                waiver: None,
+                acknowledged: Some("ack-1".into()),
+            }],
+            AnalysisCoverage::default(),
+        );
+        assert_eq!(report.verdict(), Verdict::Incomplete);
+        assert!(!report.has_blocking_warnings());
+        assert_eq!(report.exit_code(false), 0);
+
+        let mut mutable_report = report;
+        mutable_report.findings[0].acknowledged = None;
+        assert!(mutable_report.has_blocking_warnings());
+        assert_eq!(mutable_report.exit_code(false), 2);
+    }
 
     #[test]
     fn finding_rule_ids_are_stable_and_class_scoped() {
@@ -354,8 +572,11 @@ mod tests {
             "test-dataset",
             PolicyEcho {
                 path: None,
+                sha256: None,
                 allow_incomplete: false,
                 require_static: false,
+                waivers: WaiverEcho::default(),
+                acknowledgments: AcknowledgmentEcho::default(),
             },
             vec![TargetVerdict {
                 target: "b".into(),
@@ -364,6 +585,7 @@ mod tests {
                 abi_kind: "glibc".into(),
                 verdict: Verdict::Incomplete,
                 root_causes: vec!["z".into(), "a".into(), "a".into()],
+                provisional: false,
             }],
             vec![ArtifactSummary {
                 logical_path: "app".into(),
@@ -383,6 +605,7 @@ mod tests {
                 requirement: None,
                 targets: vec!["b".into(), "a".into(), "a".into()],
                 waiver: None,
+                acknowledged: None,
             }],
             AnalysisCoverage::default(),
         );
@@ -401,8 +624,11 @@ mod tests {
             "test-dataset",
             PolicyEcho {
                 path: None,
+                sha256: None,
                 allow_incomplete: false,
                 require_static: false,
+                waivers: WaiverEcho::default(),
+                acknowledgments: AcknowledgmentEcho::default(),
             },
             vec![TargetVerdict {
                 target: "rhel8-x86_64".into(),
@@ -411,6 +637,7 @@ mod tests {
                 abi_kind: "glibc".into(),
                 verdict: Verdict::Pass,
                 root_causes: vec![],
+                provisional: false,
             }],
             vec![ArtifactSummary {
                 logical_path: "app".into(),
@@ -430,6 +657,7 @@ mod tests {
                 requirement: None,
                 targets: vec!["rhel8-x86_64".into()],
                 waiver: Some("waiver-1".into()),
+                acknowledged: None,
             }],
             AnalysisCoverage::default(),
         );
