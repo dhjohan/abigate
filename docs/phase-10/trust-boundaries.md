@@ -81,6 +81,66 @@ fixture is small and the root cause is legible.
 6. Update the golden with `--update-golden` in the same PR and explain the
    verdict change in the commit message.
 
+## Property-based generators (`tests/property_parsing.rs`)
+
+The malformed-input gate above replays a fixed corpus. The
+`tests/property_parsing.rs` suite complements it with proptest generators
+that build valid base artifacts and then apply bounded, structured
+corruptions, so the space around each construct is explored by shrinking
+rather than by enumeration:
+
+- **ELF** — a minimal valid 64-bit little-endian header (ET_DYN x86-64) with
+  mutations to `e_ident` class/data/version/OS-ABI, `e_type`, `e_machine`,
+  entry/phoff/shoff offsets (including `u64::MAX`-scale values), section and
+  segment counts/sizes, arbitrary byte XORs, truncation, and appended garbage.
+  Fed through `analyze(.., InputFormat::RawElf, ..)`.
+- **tar** — checksum-correct member headers with mutated size fields (octal
+  and base-256, including overflowing values), broken `ustar` magic, broken
+  or recomputed checksums, mutated typeflags, duplicate member records,
+  truncation, and trailing-byte corruption. Fed through
+  `archive::extract(.., InputFormat::Tar, ..)`.
+- **zip** — local-file-header and central-directory records with corrupted
+  EOCD disk numbers, entry counts, central size/offset (including the zip64
+  `0xFFFF`/`0xFFFFFFFF` sentinels), corrupted signatures, corrupted size
+  fields, truncated EOCD, and trailing garbage. Fed through
+  `archive::extract(.., InputFormat::Zip, ..)`.
+- **gzip / zstd** — genuinely valid streams produced at test time (flate2 and
+  ruzstd encoders; no new dependency) with corrupted magic, header bytes,
+  payload bytes, CRC/ISIZE trailers, truncation, trailing garbage, and
+  concatenated members/frames. Fed through `archive::extract`.
+- **polyglots / nested containers** — magic-prefixed random bytes, tar
+  archives with ELF-shaped garbage members, valid ELF inside tar/zip,
+  `ustar` planted at offset 257, repeated `PK\x03\x04` headers, and
+  tar-then-zip concatenation. Routed through `input::classify` and then
+  `analyze`, mirroring the CLI's dispatch.
+
+Every case must yield an `Ok` result or a controlled `Err` (exit code 2); a
+panic anywhere fails the test. Invariants additionally asserted: regular
+archive members are never absolute or `..`-escaped, member counts and total
+payload bytes stay within `MAX_ARCHIVE_ENTRIES` / `MAX_ARCHIVE_ENTRY_BYTES` /
+`MAX_ARCHIVE_TOTAL_BYTES`, successful ELF analyses report exactly one object
+whose size equals the input size, and `.eh_frame` ranges from well-formed
+frames are recovered in order, bounded, and capped by `MAX_FUNCTIONS`.
+
+**Determinism and replay.** Every property in the file runs under a fixed
+`ProptestConfig` (`RngSeed::Fixed(0xAB16_A7E2_0261_2056)`) with file-based
+failure persistence disabled and no environment-variable override, so each
+run explores the identical case sequence; a failure reproduces exactly by
+rerunning the test binary. Inputs are capped at 4 KiB (1 KiB for
+ELF/gzip/zstd; tar and zip need more because a minimal tar already carries
+512-byte header blocks plus two 512-byte end-of-archive blocks; payloads are
+capped at 48 bytes and members at three). There is no verdict oracle here:
+`analyze` does not expose the verdict mapping, so the properties assert
+structural outcomes, not PASS/FAIL. Verdict consistency remains the job of
+the CLI-level gate (`scripts/check_malformed.py`) and the golden file.
+
+**Out of scope.** These tests are not a coverage claim and not a substitute
+for the nightly coverage-guided libFuzzer campaigns (workstream B), which
+remain a separate track with their own corpus and artifact policy. Shrinking
+si effective but finite; "no failure found" means only what these generators
+sample. Nothing here weakens or replaces the malformed-input gate, the golden
+file, or the triage protocol above.
+
 ## Current status
 
 The seeded default corpus (seed 20261205, 256 cases) runs green: no panics, no
