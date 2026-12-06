@@ -199,6 +199,14 @@ artifacts, and magic dictionaries. Nightly CI job rotates targets at 15
 minutes each. Findings go through the A triage protocol; campaigns are logged
 in `docs/phase-10/fuzz-log.md`.
 
+Status (2026-12-06): the coverage-guided libFuzzer nightly landed via the
+Phase 10 libFuzzer PR — a `fuzz/` crate with five targets over the public
+API (`elf_parse`, `analyze_classified`, `archive_extract`, `ehframe_fde`,
+`package_meta`) and a bounded nightly `fuzz` job (120 s per target, artifacts
+on failure, same `nightly-regression` issue path). The scope and rotation
+below remain the aspirational end state; no campaign has run yet and no
+crash-free claim is made until the first nightly completes.
+
 ### I — Close-out
 
 `docs/phase-10/README.md` (trust-boundary table, mutation-coverage summary,
