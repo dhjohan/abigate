@@ -100,10 +100,11 @@ nothing — cargo finds no credentials without the registry-side
 configuration.) Do both only when publishing is imminent — a trusted
 publisher that never gets used can expire (npm's analogous config lapses
 after 2 days; treat crates.io the same way), and configuring it early buys
-nothing. Until both steps are done, the `publish-crates` job in
-`release.yml` runs only
-`cargo publish --dry-run` on every trigger (including PRs) and publishes
-nothing.
+nothing. Until both steps are done, nothing publishes:
+`publish-crates-dryrun` runs `cargo publish --dry-run` on every trigger
+(including PRs, with no environment gate so rehearsals never wait for
+approval), and the real `publish-crates` job — tag-only, inside the
+protected `release` environment — has no credentials to authenticate with.
 
 Rollback is `cargo yank --version <version>`: it prevents new installs of
 the bad version while leaving existing lockfiles working. Registries are
