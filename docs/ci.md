@@ -9,7 +9,7 @@ branch/PR process itself.
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `.github/workflows/ci.yml` | push/PR to `main` | `build`, `msrv`, `release-smoke` |
-| `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `report` |
+| `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `fuzz`, `report` |
 
 The `build` job id is part of the branch-protection required-check
 configuration; do not rename it without updating protection rules.
@@ -49,14 +49,23 @@ and the binary links and starts. It does not publish or upload anything.
 
 `verify` reruns the unified gate and the cargo-deny checks on a schedule
 and uploads `unified-check.log` / `cargo-deny.log` as an artifact on
-failure. `report` (needs `verify`, runs only on failure) opens or comments
-on the `nightly-regression` issue; it is the only job anywhere with
-`issues: write`.
+failure. `fuzz` runs five bounded libFuzzer campaigns (120 s per target,
+`-max_len=4096`, `elf_parse`, `analyze_classified`, `archive_extract`,
+`ehframe_fde`, `package_meta`) from the `fuzz/` crate with a nightly
+toolchain and `cargo-fuzz` pinned with `--locked --version 0.13.1`; on
+failure it uploads `fuzz/artifacts/` as `fuzz-crash-artifacts` (14-day
+retention). cargo-fuzz writes crash artifacts under `fuzz/artifacts/<target>/`
+by default, so the workflow passes no `-artifact_prefix` override. `report`
+(needs `verify` and `fuzz`, runs only on failure) opens or comments on the
+`nightly-regression` issue; it is the only job anywhere with
+`issues: write`. The fuzz job hunts panics, timeouts, and OOM only — it does
+not check verdict correctness, which stays with the malformed-input gate,
+the golden file, and the property tests; see `docs/phase-10/fuzz-log.md`.
 
 ## Permissions and timeouts
 
 Every job declares `timeout-minutes` (build 45, msrv 30, release-smoke 20,
-nightly verify 60, nightly report 10). A hung verification — including a
+nightly verify 60, nightly fuzz 25, nightly report 10). A hung verification — including a
 pathological artifact that stalls analysis (see the known gap below) — is
 therefore bounded by the workflow runner, not by an internal tool deadline.
 

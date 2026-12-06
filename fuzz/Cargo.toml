@@ -1,0 +1,31 @@
+[package]
+name = "abigate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+abigate = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "elf_parse"
+path = "fuzz_targets/elf_parse.rs"
+
+[[bin]]
+name = "analyze_classified"
+path = "fuzz_targets/analyze_classified.rs"
+
+[[bin]]
+name = "archive_extract"
+path = "fuzz_targets/archive_extract.rs"
+
+[[bin]]
+name = "ehframe_fde"
+path = "fuzz_targets/ehframe_fde.rs"
+
+[[bin]]
+name = "package_meta"
+path = "fuzz_targets/package_meta.rs"

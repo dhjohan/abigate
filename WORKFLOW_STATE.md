@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-05**
+Last updated: **2026-12-06**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -42,6 +42,8 @@ This file is the single living source for phase status and next actions; `AGENTS
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
 In flight: `fix-cet-ibt-model` — the atomic CET_IBT compatibility-model correction (Phase 10 product finding). Landed locally with a green `python scripts/check.py`; awaiting PR/merge, after which it moves to the table above.
+
+In flight: `phase-10-libfuzzer-nightly` — Phase 10 workstream B: `fuzz/` crate with five libFuzzer targets over public APIs, a bounded nightly `fuzz` job (120 s per target, artifacts on failure via the existing `nightly-regression` issue path), and `docs/phase-10/fuzz-log.md`. Infrastructure only; no campaign has run yet. PR #74.
 
 Merged: `cs-medium-low-fixes` (#57) closed the review's medium/low findings and integrated the CI improvements above: RustSec advisories, pinned MSRV 1.88.0, release smoke, job timeouts, least-privilege permissions, the dataset/fixture reproducibility gate, exact-package-name dependency purity audit, host-independent generator output, `LICENSE-MIT`/`LICENSE-APACHE`, and the documented internal-analysis-deadline release gate. `cs-residual-low-fixes` (#58) closed the remaining low-severity correctness and documentation items.
 
@@ -213,6 +215,6 @@ python scripts/check.py
 
 - The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
 - Phase 10 product finding **resolved**: `endbr64` mapped to the unmapped `cet_ibt` CPUID feature, so every distro-built glibc artifact (static or dynamic) reported `ANALYSIS_LIMIT` and `INCOMPLETE` on every target. `fix-cet-ibt-model` corrects the analysis model — `CpuidFeature::CET_IBT` now maps to no requirement (`NON_REQUIREMENT_IGNORED` in `src/cpu.rs`, distinct from `BASELINE_IGNORED`), because iced-x86 reports it only for `endbr64`/`endbr32`, both NOPs unless CET IBT is enforced; `CET_SS` and the shadow-stack instructions stay unmapped. Dataset impact: none (no dataset vocabulary changed); test impact: 5 library tests (including decoded shadow-stack encodings), 2 phase-3 integration tests, 2 fixtures, and a regenerated malformed-input golden. The remaining follow-up from the same finding is a qualification-matrix change: the entries that tolerated the old `ANALYSIS_LIMIT` (`ifunc_resolver_v3`, `rust_v3_passes_v3`, and the two `cxx_string` entries) can now be tightened to exact expectations, and belongs with the matrix, not with this correction.
-- Phase 10 workstream B (coverage-guided fuzz targets) was deferred, not dropped: the seeded malformed-input gate provides the local, clang-free invariant checker on this Windows machine, and the checker is the oracle a future `fuzz/` crate reuses. libFuzzer campaigns run clang-free only in CI.
+- Phase 10 workstream B (coverage-guided fuzz targets): the `fuzz/` crate and nightly `fuzz` job landed in `phase-10-libfuzzer-nightly`; the malformed-input gate remains the local, clang-free invariant checker, and libFuzzer campaigns run only in CI (no local Windows toolchain). No campaign results exist yet — the first run happens on the next scheduled nightly or a manual dispatch.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
 - Wrapper downloads (Phase 11) must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.

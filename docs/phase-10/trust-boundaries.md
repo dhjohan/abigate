@@ -135,11 +135,30 @@ structural outcomes, not PASS/FAIL. Verdict consistency remains the job of
 the CLI-level gate (`scripts/check_malformed.py`) and the golden file.
 
 **Out of scope.** These tests are not a coverage claim and not a substitute
-for the nightly coverage-guided libFuzzer campaigns (workstream B), which
-remain a separate track with their own corpus and artifact policy. Shrinking
-si effective but finite; "no failure found" means only what these generators
-sample. Nothing here weakens or replaces the malformed-input gate, the golden
-file, or the triage protocol above.
+for the nightly coverage-guided libFuzzer campaigns
+(`.github/workflows/nightly.yml`, job `fuzz`; see
+`docs/phase-10/fuzz-log.md`). Shrinking is effective but finite; "no failure
+found" means only what these generators sample. Nothing here weakens or
+replaces the malformed-input gate, the golden file, or the triage protocol
+above.
+
+## Coverage-guided libFuzzer campaigns (`fuzz/`)
+
+The workstream B infrastructure now exists. The `fuzz` job in
+`.github/workflows/nightly.yml` runs five libFuzzer targets (`elf_parse`,
+`analyze_classified`, `archive_extract`, `ehframe_fde`, `package_meta`) over
+the public API in the `fuzz/` crate, nightly and on demand, 120 s per target
+with `-max_len=4096`. On failure the job uploads crash artifacts
+(`fuzz-crash-artifacts`) and the existing `report` job (`needs: [verify,
+fuzz]`) opens or updates the single `nightly-regression` issue; there is no
+separate issue mechanism. The targets hunt panics, timeouts, and OOM only.
+They do **not** check verdict correctness: PASS/FAIL/INCOMPLETE consistency
+remains the job of the malformed-input gate, the golden file, and the
+property tests above. A libFuzzer campaign that finds nothing proves nothing
+about verdicts, and a clean run is not evidence of safety; see
+`docs/phase-10/fuzz-log.md` for the running campaign log and its honesty
+statement. Campaign artifacts and triage follow the same minimize-and-fix
+protocol as the gate above.
 
 ## Current status
 
@@ -147,9 +166,10 @@ The seeded default corpus (seed 20261205, 256 cases) runs green: no panics, no
 hangs, no signal exits, no verdict inconsistencies, every exit code inside
 {0, 1, 2}. Outcome mix at the time of writing: 136 strict `INCOMPLETE`, 80
 controlled exit-2 errors, 33 `FAIL`, 7 `PASS`. The gate is wired into
-`python scripts/check.py`; the larger randomized campaign belongs to the
-nightly job alongside the coverage-guided targets (workstream B), which reuse
-the same invariant checker as their oracle.
+`python scripts/check.py`; the coverage-guided libFuzzer campaigns (workstream
+B) now run in the nightly `fuzz` job described above. They hunt panics,
+timeouts, and OOM only — not verdict correctness, which stays with this gate
+and the property tests.
 
 The seed set is the set of git-tracked files under `fixtures/` (`git ls-files`),
 not a filesystem walk: developer-only build byproducts (`__pycache__`, the
