@@ -78,8 +78,11 @@ translation unit, so the ISA it requires is exactly what the flags asked for.
 That is what makes an exact PASS possible on this runner image (see "Runner
 findings" below). The fixtures that must link a real shared library — the glibc
 ABI and loader facts, the libstdc++ ceiling, the Rust `target-cpu` binary, the
-musl loader classification — stay dynamic and their ISA expectations are
-structural with the runner property documented per entry.
+musl loader classification — stay dynamic. Their expectations are structural
+only where a separate runner or dataset property demands it, with the runner
+property documented per entry: after the CET/IBT correction, `rust_v3_passes_v3`
+and `ifunc_resolver_v3` are exact `PASS` entries, while `musl_dynamic_alpine`
+remains structural for the unversioned-import reason documented below.
 
 | Artifact | Source | Build | Targets asserted | Expectation shape |
 |---|---|---|---|---|
@@ -91,10 +94,10 @@ structural with the runner property documented per entry.
 | `startup_avx2.elf` | `startup_avx2.c` | freestanding `gcc -O2`, `constructor` + `target("avx2")` + AVX2 intrinsics | cpu:v2 and rhel9 → FAIL `STARTUP_ISA_UNSUPPORTED` (no `UNGUARDED_ISA`); cpu:v3 → PASS | exact |
 | `dynamic_default.elf` | `linkage.c` | dynamic `gcc -O2` | rhel8 + `--require-static` → FAIL `LINKAGE_POLICY_VIOLATION`; rhel8 → FAIL GLIBC/GLIBCXX `MISSING_SYMBOL_VERSION`; alpine → FAIL linkage; ubuntu24.04 → FAIL declared-ISA | exact + structural |
 | `stripped.elf` | `stripped.c` | freestanding `gcc -O2 -s` | ubuntu24.04, cpu:v1 → PASS | exact, plus `functions_recovered` |
-| `ifunc_resolver.elf` | `ifunc.c` | dynamic `gcc -O2`, `__attribute__((ifunc))` with an AVX2 arm | cpu:v2 → `UNKNOWN_DISPATCH` present, `SAFE_DISPATCHED` absent; cpu:v3 → no over-claim | structural |
+| `ifunc_resolver.elf` | `ifunc.c` | dynamic `gcc -O2`, `__attribute__((ifunc))` with an AVX2 arm | cpu:v2 → `UNKNOWN_DISPATCH` present, `SAFE_DISPATCHED` absent; cpu:v3 → PASS, `SAFE_DISPATCHED` absent | structural + exact |
 | `many_functions.elf` | `many_functions_gen.py` (500 functions) | freestanding generated C, `gcc -O2`, `--deadline-seconds 30` | ubuntu24.04 | exact PASS + `functions_recovered >= 400` |
 | `cxx_string.elf` | `cxx_string.cpp` | dynamic `g++ -O2`, `std::string` | rhel8 → FAIL `MISSING_SYMBOL_VERSION` (namespace GLIBC or GLIBCXX); ubuntu24.04 → no ISA finding in fixture code | structural (namespace, never a pinned version) |
-| `rust_v3.elf` | `rust_v3.rs` | dynamic, `RUSTFLAGS=-C target-cpu=x86-64-v3` | rhel9 → FAIL `UNGUARDED_ISA`; cpu:v3 → no violation | exact + structural |
+| `rust_v3.elf` | `rust_v3.rs` | dynamic, `RUSTFLAGS=-C target-cpu=x86-64-v3` | rhel9 → FAIL `UNGUARDED_ISA`; cpu:v3 → PASS, no violation | exact |
 | `musl_dynamic.elf` | `musl_static.c` | dynamic `musl-gcc -O2` | alpine (musl loader recognized); rhel8 → FAIL linkage | structural + exact |
 
 11 sources produce 13 artifacts and 32 expectation entries. Only the sources are
@@ -121,11 +124,12 @@ three are candidates for their own product PRs.
    since iced-x86 reports it only for `endbr64`/`endbr32`, both NOPs unless IBT
    is enforced. The correction changes no dataset vocabulary, so the dataset
    impact is nil; `CET_SS` and the shadow-stack instructions remain unmapped
-   and still report `ANALYSIS_LIMIT`. This matrix is deliberately unchanged by
-   that fix: every entry affected by the old `ANALYSIS_LIMIT` already accepted
-   both `PASS` and `INCOMPLETE`, so the gate stays green either way and
-   tightening those entries into exact expectations remains a separate matrix
-   change.
+   and still report `ANALYSIS_LIMIT`. The matrix change that follows from the
+   fix has since landed: the two entries whose tolerance existed solely because
+   of the CET/IBT `ANALYSIS_LIMIT` — `rust_v3_passes_v3` and
+   `ifunc_resolver_v3` — are now exact `verdict: "PASS"` expectations. The
+   entries that tolerate `INCOMPLETE` for other reasons are unchanged (see
+   "Why some clean targets accept `INCOMPLETE`" below).
 2. **The runner toolchain declares an ISA above baseline by default.** A plain
    dynamic C build with no `-march` reports `declared-isa-unsupported` against
    a v1 target, and a *statically* linked modern glibc is itself a v2+ artifact
@@ -250,23 +254,34 @@ The fixtures pass `-fcf-protection=none` so the ISA expectations stay about the
 ISA levels under test rather than about a hardening flag. The freestanding
 artifacts additionally link no distro library at all, so they carry no
 `endbr64` and their reports can be true `PASS`/`FAIL`. The remaining dynamic
-fixtures (`dynamic_default.elf`, `cxx_string.elf`, `rust_v3.elf`,
-`ifunc_resolver.elf`, `musl_dynamic.elf`) do link the runner's CET-enabled crt
-and libraries; their entries assert the invariants that survive a changing
-runner (the finding class, the namespace set, no over-claim, no ISA requirement
-beyond the target) rather than a bare exact `PASS`, which also leaves the
-matrix indifferent to the CET correction below.
+fixtures (`dynamic_default.elf`, `cxx_string.elf`, `musl_dynamic.elf`) do link
+the runner's CET-enabled crt and libraries; their entries assert the
+invariants that survive a changing runner (the finding class, the namespace
+set, no over-claim, no ISA requirement beyond the target) rather than a bare
+exact `PASS`. `rust_v3_passes_v3` and `ifunc_resolver_v3` were formerly in this
+group; after the CET/IBT correction they are exact `PASS` entries, because
+CET/IBT was the only reason they could not be. `musl_dynamic_alpine` remains
+structural for a separate reason: musl's unversioned imports are reported as
+`ANALYSIS_LIMIT` because symbol availability is not modeled (only version
+requirements), which is not a CET/IBT cause and is not fixed by the CET/IBT
+correction. `cxx_string_ubuntu24_04` and the `dynamic_default_*` entries are
+not tightened either: they are drift-sensitive (the runner's libstdc++ and
+glibc against the dataset ceilings), and pinning an exact verdict there would
+bake one runner image into a hard gate. No other entry was tightened.
 
 This was a **product finding, not an excuse**: `endbr64` is a `NOP` on any CPU
 without CET IBT, so mapping it to an unmapped requirement was over-conservative
 and made every static glibc binary unresolvable to `PASS`. The fix landed in
 `src/cpu.rs`: `CpuidFeature::CET_IBT` maps to nothing in a
 `NON_REQUIREMENT_IGNORED` list — a non-requirement model, not a baseline claim,
-because CET IBT is not present on every x86-64 CPU (runner finding 1). This
-matrix was left unchanged, so the qualification job exercises the corrected
-model without a new expectation being authored here; the follow-up that turns
-the formerly `ANALYSIS_LIMIT`-tolerant entries into exact `PASS` expectations is
-a matrix change and is tracked in `WORKFLOW_STATE.md`.
+because CET IBT is not present on every x86-64 CPU (runner finding 1). The
+follow-up matrix change has since landed: the two entries whose tolerance
+existed solely for the CET/IBT `ANALYSIS_LIMIT` (`rust_v3_passes_v3` and
+`ifunc_resolver_v3`) now assert exact `PASS`. `musl_dynamic_alpine` stays
+structural because musl's unversioned imports are a separate `ANALYSIS_LIMIT`
+cause (symbol availability is not modeled), and `cxx_string_ubuntu24_04` and
+the `dynamic_default_*` entries stay structural because they pin runner-dependent
+drift, not CET; neither group was tightened.
 
 ### Drift policy
 
@@ -285,6 +300,12 @@ a matrix change and is tracked in `WORKFLOW_STATE.md`.
   vector width), fix `build.sh` and the expectation together, and say so in the
   commit message — never loosen an expectation to make a red job green without
   recording why.
+* **musl unversioned imports** (`musl_dynamic.elf`, `musl_dynamic_alpine`):
+  the entry accepts `INCOMPLETE` because unversioned imports are reported as
+  `ANALYSIS_LIMIT` (symbol availability is not modeled, only version
+  requirements). This is not a CET/IBT remnant — the CET/IBT cause is fixed —
+  and the entry is not tightened until symbol-availability modeling exists or
+  the expectation is re-derived from a different fact.
 * **Provisional targets** force `INCOMPLETE`; the matrix never expects a
   provisional target to pass.
 

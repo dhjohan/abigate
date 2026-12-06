@@ -1,6 +1,6 @@
 {
   "schema": "abigate.qualification/0.1.0",
-  "description": "Hand-authored real-toolchain qualification expectations for the Phase 10 corpus built by build.sh. Every expectation is derived from a toolchain or dataset fact (a -march flag, a linked libc/libstdc++, a GNU property, a dataset ceiling), never from abigate output. The ISA-exact fixtures are freestanding (-nostdlib -static, fixture translation unit only) so their ISA facts cannot be polluted by the runner image's crt or distro libc; the fixtures that must link a real shared library (glibc ABI facts, libstdc++ ceilings, the Rust target-cpu binary, the musl loader classification) stay dynamic and their ISA expectations are structural with the runner property documented per entry. docs/phase-10/qualification.md explains the derivation rules, the drift policy, the runner findings (CET/IBT endbr64, toolchain-default ISA), and which entries are exact versus structural.",
+  "description": "Hand-authored real-toolchain qualification expectations for the Phase 10 corpus built by build.sh. Every expectation is derived from a toolchain or dataset fact (a -march flag, a linked libc/libstdc++, a GNU property, a dataset ceiling), never from abigate output. The ISA-exact fixtures are freestanding (-nostdlib -static, fixture translation unit only) so their ISA facts cannot be polluted by the runner image's crt or distro libc; the fixtures that must link a real shared library (glibc ABI facts, libstdc++ ceilings, the Rust target-cpu binary, the musl loader classification) stay dynamic; after the CET/IBT correction their ISA expectations are structural only where a separate runner or dataset property demands it (rust_v3_passes_v3 and ifunc_resolver_v3 are now exact; musl_dynamic_alpine remains structural because musl's unversioned imports are a separate ANALYSIS_LIMIT cause), with the runner property documented per entry. docs/phase-10/qualification.md explains the derivation rules, the drift policy, the runner findings (CET/IBT endbr64, toolchain-default ISA), and which entries are exact versus structural.",
   "strict_exit_mapping": {
     "PASS": 0,
     "FAIL": 1,
@@ -338,13 +338,13 @@
       "source": "ifunc.c",
       "targets": ["cpu:x86-64-v3"],
       "expect": {
-        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "verdict": "PASS",
         "forbid_findings": ["abigate.safe-dispatched"],
         "min_functions_recovered": 1
       },
-      "fact": "The v3 baseline contains avx2, so neither the resolver's AVX2 body nor the IFUNC indirection is a requirement beyond the target; the invariant that holds on this runner image is no SAFE_DISPATCHED over-claim.",
-      "structural": true,
-      "note": "Structural because the dynamic build links the runner's CET-enabled crt, whose endbr64 maps to the unmapped cet_ibt feature and yields an honest ANALYSIS_LIMIT. The dispatch invariant is asserted by the v2 entry above."
+      "fact": "The v3 baseline contains avx2, so neither the resolver's AVX2 body nor the IFUNC indirection is a requirement beyond the target. CET_IBT is no longer an analysis limit (the CET-enabled crt's endbr64 no longer maps to an unmapped cet_ibt requirement), so the CET-enabled crt no longer forces INCOMPLETE and the report can be a true PASS; the invariant that holds on this runner image is no SAFE_DISPATCHED over-claim.",
+      "structural": false,
+      "note": "Exact after the CET/IBT correction: the CET-enabled crt no longer forces INCOMPLETE. The dispatch invariant is asserted by the v2 entry above."
     },
     {
       "name": "many_functions_ubuntu24_04",
@@ -415,12 +415,12 @@
       "source": "rust_v3.rs",
       "targets": ["cpu:x86-64-v3"],
       "expect": {
-        "verdict_any_of": ["PASS", "INCOMPLETE"],
+        "verdict": "PASS",
         "forbid_violations": true
       },
-      "fact": "A binary compiled for x86-64-v3 needs nothing beyond the v3 feature set, and a CPU-only target evaluates no ABI, so the dynamic glibc linkage is not a finding; the only thing the runner can add is the honest ANALYSIS_LIMIT from CET/IBT in the linked crt.",
-      "structural": true,
-      "note": "Structural because the dynamic build links the runner's CET-enabled crt (endbr64 -> unmapped cet_ibt -> ANALYSIS_LIMIT). The invariant that the artifact requires nothing above v3 is asserted as no-unwaived-violation; the v3 need itself is proven by the rhel9 entry above."
+      "fact": "A binary compiled for x86-64-v3 needs nothing beyond the v3 feature set, and a CPU-only target evaluates no ABI, so the dynamic glibc linkage is not a finding. CET_IBT is no longer an analysis limit (CpuidFeature::CET_IBT maps to no requirement in src/cpu.rs), so the only asserted facts are that a v3 compilation needs nothing above v3 and a CPU-only target evaluates no ABI.",
+      "structural": false,
+      "note": "Exact after the CET/IBT correction: the runner's CET-enabled crt no longer forces INCOMPLETE, so the verdict pins PASS and forbid_violations asserts that nothing in the artifact can violate a v3 baseline. The v3 need itself is proven by the rhel9 entry above."
     },
     {
       "name": "musl_dynamic_alpine",
@@ -438,7 +438,7 @@
       },
       "fact": "The dynamic musl build's interpreter is /lib/ld-musl-x86_64.so.1, which the loader classifier recognizes as musl, so it matches the alpine profile. musl has no symbol-version ABI, so its imports are unversioned and can never produce a GLIBC_* requirement.",
       "structural": true,
-      "note": "INCOMPLETE is expected (and accepted) because unversioned imports are reported as ANALYSIS_LIMIT: symbol availability is not modeled, only version requirements."
+      "note": "CET_IBT is fixed (endbr64 no longer maps to an unmapped cet_ibt requirement, so the CET-enabled crt no longer yields ANALYSIS_LIMIT), but this entry remains structural because musl's unversioned imports are a separate ANALYSIS_LIMIT cause, not because of CET: unversioned imports are reported as ANALYSIS_LIMIT because symbol availability is not modeled, only version requirements. INCOMPLETE is therefore expected (and accepted) for that reason alone."
     },
     {
       "name": "musl_dynamic_fails_rhel8",
