@@ -6,6 +6,12 @@ edition = "2021"
 
 [workspace]
 
+# cargo-fuzz (0.13.x) treats any directory named `fuzz` as untrusted unless
+# the manifest opts in explicitly; without this marker it refuses every
+# command ("manifest does not look like a cargo-fuzz manifest").
+[package.metadata]
+cargo-fuzz = true
+
 [dependencies]
 abigate = { path = ".." }
 libfuzzer-sys = "0.4"

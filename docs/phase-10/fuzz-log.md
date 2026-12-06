@@ -98,4 +98,14 @@ out-of-memory conditions.
   with a current locked graph) and keep `--locked` — dropping the lock would
   trade a compile failure for silent dependency drift. When a future nightly
   breaks the pinned install graph again, the fix is the same: move the pin
-  forward, never drop it. Follow-up campaign pending the fix PR.
+  forward, never drop it.
+- **2026-12-06, run 47622134705 (manual dispatch after the pin fix):**
+  `cargo-fuzz` 0.13.2 installed, but `cargo fuzz run` refused the manifest:
+  "manifest `fuzz/Cargo.toml` does not look like a cargo-fuzz manifest … add
+  `[package.metadata] cargo-fuzz = true`". The 0.13.x line treats any
+  directory named `fuzz` as untrusted unless the manifest opts in explicitly
+  (`is_fuzz_manifest` in cargo-fuzz's `project.rs` reads only
+  `package.metadata.cargo-fuzz`; there is no directory heuristic). Remediation:
+  add that marker to `fuzz/Cargo.toml`. Again an infrastructure failure before
+  any target ran; the local run instructions in this file apply once the
+  marker is present.
