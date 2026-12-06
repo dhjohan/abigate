@@ -52,7 +52,7 @@ and uploads `unified-check.log` / `cargo-deny.log` as an artifact on
 failure. `fuzz` runs five bounded libFuzzer campaigns (120 s per target,
 `-max_len=4096`, `elf_parse`, `analyze_classified`, `archive_extract`,
 `ehframe_fde`, `package_meta`) from the `fuzz/` crate with a nightly
-toolchain and `cargo-fuzz` pinned with `--locked --version 0.13.1`; on
+toolchain and `cargo-fuzz` pinned with `--locked --version 0.13.2`; on
 failure it uploads `fuzz/artifacts/` as `fuzz-crash-artifacts` (14-day
 retention). cargo-fuzz writes crash artifacts under `fuzz/artifacts/<target>/`
 by default, so the workflow passes no `-artifact_prefix` override. `report`
@@ -61,6 +61,10 @@ by default, so the workflow passes no `-artifact_prefix` override. `report`
 `issues: write`. The fuzz job hunts panics, timeouts, and OOM only — it does
 not check verdict correctness, which stays with the malformed-input gate,
 the golden file, and the property tests; see `docs/phase-10/fuzz-log.md`.
+When a newer nightly breaks the pinned `cargo-fuzz` install graph, the
+remediation is to move the version pin forward with `--locked` kept on,
+never to drop the lock; the first such failure (2026-12-06, cargo-fuzz
+0.13.1 vs. nightly 1.102.0) is recorded in the campaign log.
 
 ## Permissions and timeouts
 

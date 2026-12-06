@@ -21,7 +21,7 @@ five libFuzzer targets over public `abigate` APIs:
 
 Campaigns run in the `fuzz` job in `.github/workflows/nightly.yml` (25-minute
 budget, `ubuntu-latest`, nightly toolchain, `cargo-fuzz` pinned with
-`--locked --version 0.13.1`): each target gets 120 s and a 4096-byte input cap
+`--locked --version 0.13.2`): each target gets 120 s and a 4096-byte input cap
 (`-max_total_time=120 -max_len=4096`). A failing target fails the job; the
 existing `report` job (`needs: [verify, fuzz]`) then opens or updates the
 `nightly-regression` issue, and crash artifacts are uploaded as
@@ -42,7 +42,7 @@ CI is the verification path.
 
 ```sh
 rustup toolchain install nightly
-cargo install cargo-fuzz --locked --version 0.13.1
+cargo install cargo-fuzz --locked --version 0.13.2
 cd /path/to/abigate
 cargo +nightly fuzz run elf_parse -- -max_total_time=120 -max_len=4096
 ```
@@ -86,6 +86,16 @@ out-of-memory conditions.
 
 ## Campaign log
 
-- **2026-12-06:** infrastructure added; the first campaign is the next
-  scheduled nightly (or a manual `workflow_dispatch`). No campaign results
-  are recorded yet, and no crash-free claim is made until one has run.
+- **2026-12-06:** infrastructure added in PR #74.
+- **2026-12-06, run 47619648376 (manual dispatch):** `verify` green; the
+  `fuzz` job failed at the `cargo install cargo-fuzz --locked --version
+  0.13.1` step, before any target was built or run. Root cause: 0.13.1's
+  locked dependency graph pins `rustix 0.36.5` (2022), whose
+  `#[cfg_attr(rustc_attrs, rustc_layout_scalar_valid_range_*)]` usage the
+  current nightly (1.102.0) rejects as reserved `rustc` attributes. This was
+  an infrastructure failure, not a parser finding; no fuzzing happened.
+  Remediation: bump the pinned cargo-fuzz to **0.13.2** (released 2026-06,
+  with a current locked graph) and keep `--locked` — dropping the lock would
+  trade a compile failure for silent dependency drift. When a future nightly
+  breaks the pinned install graph again, the fix is the same: move the pin
+  forward, never drop it. Follow-up campaign pending the fix PR.

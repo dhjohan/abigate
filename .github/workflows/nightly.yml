@@ -68,7 +68,7 @@ jobs:
         with:
           toolchain: nightly
       - name: Install pinned cargo-fuzz
-        run: cargo install cargo-fuzz --locked --version 0.13.1
+        run: cargo install cargo-fuzz --locked --version 0.13.2
       - name: Run bounded libFuzzer campaigns
         run: |
           set -u
