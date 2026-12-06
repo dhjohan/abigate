@@ -47,6 +47,8 @@ cd /path/to/abigate
 cargo +nightly fuzz run elf_parse -- -max_total_time=120 -max_len=4096
 ```
 
+A local `cargo fuzz run` writes new units into `fuzz/corpus/<target>/`; do not commit corpus growth from local runs — the committed corpus is a minimal seed set.
+
 Useful follow-ups once a crash reproduces:
 
 ```sh
@@ -109,3 +111,15 @@ out-of-memory conditions.
   add that marker to `fuzz/Cargo.toml`. Again an infrastructure failure before
   any target ran; the local run instructions in this file apply once the
   marker is present.
+- **2026-12-06, run 47624080977 (manual dispatch after both fixes, main
+  `d8c8fe5`): first clean campaign.** `verify` green; all five targets built
+  against nightly 1.102.0 and each ran its full 120 s budget (libFuzzer's own
+  121 s counter) with no panic, no timeout, no OOM, and no artifact:
+  `elf_parse` 20,292,482 runs (878 coverage counters),
+  `analyze_classified` 1,455,485 (60,701), `archive_extract` 869,015 (13,204),
+  `ehframe_fde` 11,187,273 (1,790), `package_meta` 3,276,131. The job took
+  ~12 minutes end to end; `report` correctly skipped (nothing failed). This
+  is the first real data point from the nightly track, and it is **not** a
+  crash-freedom claim: see the honesty statement above — it records that these
+  five targets, on these seeds, under this sanitizer build, found nothing in
+  120 seconds each.
