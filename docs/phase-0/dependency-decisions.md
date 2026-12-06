@@ -54,6 +54,47 @@ iced-x86: decoded 3 instructions; AVX2 detected
 ruzstd: 4096 bytes -> 90 compressed bytes -> 4096 bytes
 ```
 
+## NO_REQUIREMENT_FEATURES — the CET_IBT classification
+
+`src/cpu.rs` translates iced-x86 `CpuidFeature` values into abigate's curated
+x86-64 level vocabulary. Most features fall into one of three buckets: they map
+to a level feature, they are `BASELINE_IGNORED`, or they are unmapped and
+surface as `ANALYSIS_LIMIT`. Two named categories map to nothing because
+neither imposes any CPU compatibility requirement:
+
+- **`BASELINE_IGNORED` — universal features.** These are present on every
+  x86-64 CPU (long-mode `X64`, a TSC, MSRs, the 8086–486 legacy flags for
+  instructions such as `inc`, and so forth). A CPU lacking one of these would
+  not be an x86-64 CPU, so requiring it is vacuous.
+- **`NO_REQUIREMENT_FEATURES` — features that degrade safely.** A feature
+  belongs here only when iced-x86 reports it *exclusively* for instructions
+  that are documented NOPs on a CPU that lacks it. Such an artifact runs on a
+  CPU without the feature and needs nothing new, so it imposes no
+  compatibility requirement even though the CPUID feature is absent.
+
+`CpuidFeature::CET_IBT` is the first member of `NO_REQUIREMENT_FEATURES`. iced-x86
+maps only `endbr64` and `endbr32` to it, and both are NOPs unless CET IBT is
+enforced, so an artifact built with an indirect-branch-tracking toolchain (or
+that links a CET-enabled libc) runs on a CPU without CET IBT and requires
+nothing. Mapping it to nothing instead of leaving it unmapped is what lets a
+real distro binary produce an evidence-backed verdict rather than a blanket
+`ANALYSIS_LIMIT`; it is invisible in the report by design.
+
+`CpuidFeature::CET_SS` (shadow stack) is deliberately **not** in this category.
+`WRSSD`, `RDSSP*`, `INCSSP*`, and `CLRSSBSY` are real requirements, not
+NOP-encoded markers, so `CET_SS` stays unmapped and keeps reporting
+`ANALYSIS_LIMIT` through the existing path. Only `CET_IBT` is ignored; no other
+unmapped feature is suppressed.
+
+This is a reasoned compatibility classification, not a general suppression of
+unmapped features, and it makes **no security claim**. It says only that a
+documented NOP imposes no CPU requirement; it says nothing about the security
+value of CET, and a CPU that *does* enforce CET IBT still executes the marker.
+Because the classification is explicit and reasoned rather than a silent drop,
+the "No silent unknowns" invariant in `docs/phase-0/analysis-contract.md` is
+preserved: genuinely unsupported or unknown constructs still produce
+`INCOMPLETE`.
+
 ## Known risks
 
 - `ruzstd` is slower than the C zstd implementation. That is acceptable for correctness-first v0.1; Phase 10 must benchmark it against real archives before any performance claim.

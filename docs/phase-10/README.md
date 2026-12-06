@@ -93,9 +93,10 @@ Three design decisions carry most of the weight:
 
 Four runner/product findings are recorded in
 `docs/phase-10/qualification.md`, headlined by the `endbr64` over-conservatism
-(an analysis-model change that belongs in its own PR) and the observation that
-a gcc-15 build with `-fcf-protection=none` emits no GNU ISA property, so
-`-march` facts are asserted at the instruction level.
+(since fixed: `src/cpu.rs` now maps `CET_IBT` to nothing, a NOP-encoded marker
+that imposes no CPU requirement — see the `NO_REQUIREMENT_FEATURES` addendum)
+and the observation that a gcc-15 build with `-fcf-protection=none` emits no
+GNU ISA property, so `-march` facts are asserted at the instruction level.
 
 ## Release gate (b): dataset provenance
 
@@ -182,7 +183,11 @@ CI on the phase branch: build, msrv, release-smoke, qualification all green
 
 - Coverage-guided fuzz targets (workstream B) — deferred, not dropped; see
   above.
-- The `endbr64`/CET_IBT analysis-model change — a product finding from the
-  qualification gate, scoped for its own PR with test and dataset impact
-  review.
+- Unversioned imports (notably the musl loader, which has no symbol-version
+  ABI) remain a separate `ANALYSIS_LIMIT` cause: abigate checks symbol-version
+  requirements, not per-symbol availability, so a dynamic musl artifact can
+  still be `INCOMPLETE` (recorded in `docs/phase-10/qualification.md`). The
+  CET/IBT `endbr64` finding that headed that list is **fixed**: `src/cpu.rs`
+  now maps `CET_IBT` to nothing, so a CET-enabled distro binary no longer
+  forces `ANALYSIS_LIMIT`/`INCOMPLETE`.
 - Phase 11 distribution: cargo-dist, uvx, npx, GitHub Action.

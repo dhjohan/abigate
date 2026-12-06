@@ -36,6 +36,8 @@ CPU analysis must keep these values separate:
 
 Store architecture requirements as feature sets, not only as a single level string. Derive display levels such as `x86-64-v3` from the feature set. Do not collapse unrelated CPU features into a level without preserving the underlying set.
 
+A small, explicitly enumerated set of CPU features imposes no requirement and is therefore neither mapped to a level feature nor reported as `ANALYSIS_LIMIT`: features present on every x86-64 CPU, and features that iced-x86 reports only for instructions that are documented NOPs on CPUs lacking them (currently `CET_IBT`, via `endbr64`/`endbr32`; see the `NO_REQUIREMENT_FEATURES` addendum in `docs/phase-0/dependency-decisions.md`). This is a reasoned classification, not a silent drop, so it does not weaken the "No silent unknowns" invariant (3): any CPU feature outside the curated mapping *and* outside that enumerated set still forces `INCOMPLETE`. It is a compatibility statement only and carries no security claim.
+
 ## Finding classes
 
 Use stable machine-readable classes, initially:

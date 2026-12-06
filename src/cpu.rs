@@ -6,7 +6,10 @@
 //! `docs/phase-0/dependency-decisions.md`, `cpuid_features()` alone is not
 //! sufficient for final verdicts. Any `CpuidFeature` outside the curated
 //! mapping is preserved as a raw name and surfaced as `ANALYSIS_LIMIT`, never
-//! silently dropped.
+//! silently dropped. Two named categories instead map to nothing because
+//! neither imposes a CPU requirement: `BASELINE_IGNORED` (features present on
+//! every x86-64 CPU) and `NO_REQUIREMENT_FEATURES` (features whose only
+//! instructions are documented NOPs on CPUs that lack them).
 
 use std::collections::BTreeSet;
 
@@ -92,9 +95,22 @@ const BASELINE_IGNORED: &[CpuidFeature] = &[
     CpuidFeature::PAUSE,
 ];
 
+/// Features that impose no CPU requirement even on CPUs that lack them: a
+/// reasoned classification, not a general suppression. A feature belongs here
+/// only when iced-x86 reports it *exclusively* for instructions that are
+/// documented NOPs when the feature is not enforced, so an artifact containing
+/// them runs on a CPU without the feature and requires nothing new. `CET_IBT`
+/// is the first member: iced-x86 maps only `endbr64` and `endbr32` to it, and
+/// both are NOPs unless CET IBT is enabled. `CET_SS` (shadow stack) is
+/// deliberately absent — its instructions (`WRSSD`, `RDSSP*`, `INCSSP*`,
+/// `CLRSSBSY`) are real requirements, not NOP-encoded markers, so it stays
+/// unmapped and reports `ANALYSIS_LIMIT`.
+const NO_REQUIREMENT_FEATURES: &[CpuidFeature] = &[CpuidFeature::CET_IBT];
+
 /// Map one iced-x86 CPUID feature into the dataset feature vocabulary.
-/// Returns `Some(feature_name)` for curated features, `None` for baseline
-/// features, and leaves unmapped features to the caller via `unmapped`.
+/// Returns `Some(feature_name)` for curated features, `None` for features that
+/// carry no CPU requirement (`BASELINE_IGNORED`, `NO_REQUIREMENT_FEATURES`),
+/// and leaves unmapped features to the caller via `unmapped`.
 fn map_feature(feature: CpuidFeature, mapped: &mut BTreeSet<String>, unmapped: &mut Vec<String>) {
     let name = match feature {
         CpuidFeature::CMOV => Some("cmov"),
@@ -123,7 +139,9 @@ fn map_feature(feature: CpuidFeature, mapped: &mut BTreeSet<String>, unmapped: &
         CpuidFeature::AVX512CD => Some("avx512cd"),
         CpuidFeature::AVX512DQ => Some("avx512dq"),
         CpuidFeature::AVX512VL => Some("avx512vl"),
-        _ if BASELINE_IGNORED.contains(&feature) => None,
+        _ if BASELINE_IGNORED.contains(&feature) || NO_REQUIREMENT_FEATURES.contains(&feature) => {
+            None
+        }
         _ => {
             unmapped.push(format!("{feature:?}").to_lowercase());
             return;
@@ -166,6 +184,96 @@ pub fn map_mnemonic_features(mnemonic: Mnemonic, mapped: &mut BTreeSet<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced_x86::{Code, Decoder, DecoderOptions, Instruction};
+
+    /// Decode the first instruction from `bytes` at a fixed IP so instruction
+    /// level tests assert on real decodes, not on hand-typed feature lists.
+    fn decode_first(bytes: &[u8]) -> Instruction {
+        let mut decoder = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE);
+        let mut instruction = Instruction::default();
+        decoder.decode_out(&mut instruction);
+        instruction
+    }
+
+    #[test]
+    fn cet_ibt_endbr_markers_impose_no_cpu_requirement() {
+        // endbr64 (F3 0F 1E FA) and endbr32 (F3 0F 1E FB) are the only
+        // instructions iced-x86 maps to CET_IBT; both are documented NOPs on a
+        // CPU without CET IBT, so neither maps to a level feature nor enters the
+        // unmapped set that would surface as ANALYSIS_LIMIT.
+        for (bytes, expected) in [
+            (&[0xF3u8, 0x0F, 0x1E, 0xFA][..], Code::Endbr64),
+            (&[0xF3, 0x0F, 0x1E, 0xFB][..], Code::Endbr32),
+        ] {
+            let instruction = decode_first(bytes);
+            assert_eq!(instruction.code(), expected);
+            assert!(
+                instruction
+                    .cpuid_features()
+                    .contains(&CpuidFeature::CET_IBT),
+                "{expected:?} must carry CET_IBT"
+            );
+            let mut mapped = BTreeSet::new();
+            let mut unmapped = Vec::new();
+            map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
+            assert!(
+                mapped.is_empty(),
+                "{expected:?} must not add a level feature"
+            );
+            assert!(
+                unmapped.is_empty(),
+                "{expected:?} must not enter the unmapped set"
+            );
+        }
+    }
+
+    #[test]
+    fn cet_shadow_stack_instructions_stay_unmapped() {
+        // CET_SS is not a NOP-encoded marker: WRSSD/RDSSPD/INCSSPD/CLRSSBSY are
+        // real shadow-stack instructions, so each must remain in the unmapped
+        // set and surface as ANALYSIS_LIMIT. The CET_IBT decision must not leak
+        // into CET_SS.
+        let cases: [(&[u8], Code); 4] = [
+            (&[0x0F, 0x38, 0xF6, 0x00], Code::Wrssd_m32_r32),
+            (&[0xF3, 0x0F, 0x1E, 0xC8], Code::Rdsspd_r32),
+            (&[0xF3, 0x0F, 0xAE, 0xE8], Code::Incsspd_r32),
+            (&[0xF3, 0x0F, 0xAE, 0x30], Code::Clrssbsy_m64),
+        ];
+        for (bytes, expected) in cases {
+            let instruction = decode_first(bytes);
+            assert_eq!(instruction.code(), expected);
+            assert!(
+                instruction.cpuid_features().contains(&CpuidFeature::CET_SS),
+                "{expected:?} must carry CET_SS"
+            );
+            let mut mapped = BTreeSet::new();
+            let mut unmapped = Vec::new();
+            map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
+            assert!(mapped.is_empty());
+            assert_eq!(
+                unmapped,
+                vec!["cet_ss".to_string()],
+                "{expected:?} must stay unmapped as cet_ss"
+            );
+        }
+    }
+
+    #[test]
+    fn ignoring_cet_ibt_does_not_mask_a_real_unmapped_feature() {
+        // endbr64 (ignored CET_IBT) alongside rdtscp (a genuine unmapped
+        // feature): the ignored marker must not suppress the real requirement,
+        // so rdtscp still surfaces the way it always has.
+        let endbr = decode_first(&[0xF3, 0x0F, 0x1E, 0xFA]);
+        let rdtscp = decode_first(&[0x0F, 0x01, 0xF9]);
+        assert_eq!(rdtscp.code(), Code::Rdtscp);
+        let mut features = endbr.cpuid_features().to_vec();
+        features.extend_from_slice(rdtscp.cpuid_features());
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(&features, &mut mapped, &mut unmapped);
+        assert!(mapped.is_empty());
+        assert_eq!(unmapped, vec!["rdtscp".to_string()]);
+    }
 
     #[test]
     fn avx2_maps_into_dataset_vocabulary() {

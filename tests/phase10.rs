@@ -244,3 +244,123 @@ fn the_deadline_does_not_change_deterministic_output() {
     let second = abigate().args(&reference).output().expect("second run");
     assert_eq!(first.stdout, second.stdout, "output must be byte-identical");
 }
+
+fn cet_fixture(name: &str) -> String {
+    repo_path(&format!("fixtures/phase10/{name}.elf"))
+}
+
+/// The `CET_IBT` compatibility-model correction is intentionally
+/// report-invisible: no finding id, class or evidence may name `cet_ibt`/
+/// `endbr`, and no coverage note may either. `cet_ss` (shadow stack) and
+/// unrelated unmapped features are separate and may still appear — this only
+/// guards the `CET_IBT` decision.
+fn assert_no_cet_ibt_visibility(report: &serde_json::Value) {
+    for finding in findings(report) {
+        for key in ["id", "class", "evidence"] {
+            let text = finding[key].as_str().unwrap_or_default().to_lowercase();
+            assert!(
+                !text.contains("cet_ibt"),
+                "CET_IBT must stay report-invisible: {key} = {text}"
+            );
+        }
+    }
+    let empty: Vec<serde_json::Value> = Vec::new();
+    for note in report["coverage"]["notes"].as_array().unwrap_or(&empty) {
+        let text = note.as_str().unwrap_or_default().to_lowercase();
+        assert!(
+            !text.contains("cet_ibt"),
+            "CET_IBT must stay out of coverage notes: {text}"
+        );
+    }
+}
+
+#[test]
+fn endbr_markers_pass_v1_without_dispatched_or_unguarded_findings() {
+    // endbr64 + endbr32 + baseline: CET_IBT is a NOP-encoded marker that imposes
+    // no CPU requirement, so the artifact is plain x86-64-v1.
+    let (code, report, stderr) = run_json(&[
+        "check",
+        &cet_fixture("endbr_baseline"),
+        "--target",
+        "cpu:x86-64-v1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    assert_eq!(report["verdict"], "PASS");
+    assert!(
+        findings(&report).is_empty(),
+        "only NOP-encoded markers and baseline code are present: {}",
+        report["findings"]
+    );
+    for forbidden in ["abigate.unguarded-isa", "abigate.safe-dispatched"] {
+        assert!(
+            findings(&report).iter().all(|f| f["id"] != forbidden),
+            "{forbidden} must not appear: {}",
+            report["findings"]
+        );
+    }
+    assert_eq!(report["coverage"]["unknown_instructions"], 0);
+    assert_no_cet_ibt_visibility(&report);
+}
+
+#[test]
+fn shadow_stack_instruction_stays_an_analysis_limit() {
+    // WRSSD is a real CET_SS requirement; it must still surface ANALYSIS_LIMIT.
+    let (code, report, stderr) = run_json(&[
+        "check",
+        &cet_fixture("shadow_stack"),
+        "--target",
+        "cpu:x86-64-v1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(2), "stderr was: {stderr}");
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let limit = finding_by_id(&report, "abigate.analysis-limit");
+    let evidence = limit["evidence"].as_str().unwrap_or_default();
+    assert!(
+        evidence.contains("cet_ss") && evidence.contains("curated x86-64 mapping"),
+        "shadow stack must surface ANALYSIS_LIMIT via the curated-mapping path: {evidence}"
+    );
+}
+
+#[test]
+fn cet_ibt_does_not_mask_another_unmapped_instruction() {
+    // endbr64 (ignored CET_IBT) beside rdtscp (a genuine unmapped feature): the
+    // ignored marker must not suppress the rdtscp ANALYSIS_LIMIT.
+    let (code, report, stderr) = run_json(&[
+        "check",
+        &cet_fixture("endbr_plus_rdtscp"),
+        "--target",
+        "cpu:x86-64-v1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(2), "stderr was: {stderr}");
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    let limit = finding_by_id(&report, "abigate.analysis-limit");
+    let evidence = limit["evidence"].as_str().unwrap_or_default();
+    assert!(
+        evidence.contains("rdtscp"),
+        "the genuine unmapped rdtscp feature must still surface: {evidence}"
+    );
+    assert_no_cet_ibt_visibility(&report);
+}
+
+#[test]
+fn cet_ibt_decision_is_report_invisible() {
+    // A pure CET_IBT artifact produces no CET-specific finding and no CET note:
+    // the compatibility-model correction is intentionally invisible in output.
+    let (code, report, _stderr) = run_json(&[
+        "check",
+        &cet_fixture("endbr_baseline"),
+        "--target",
+        "cpu:x86-64-v1",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, Some(0));
+    assert!(findings(&report).is_empty(), "no findings may appear");
+    assert_no_cet_ibt_visibility(&report);
+}

@@ -106,19 +106,25 @@ The gate earned its keep on its first run: 34 fixtures built, 290 checks, and
 52 expectation failures that were not abigate defects. The runner image at the
 time (ubuntu-26.04, gcc 15.2.0, glibc 2.43) carries three properties that a
 libc-linked fixture inherits and cannot escape, and one open product question.
-All four are recorded here because they shape the matrix and because the first
-three are candidates for their own product PRs.
+All four are recorded here because they shape the matrix and because each is a
+candidate for its own product PR (the headlining CET/IBT item is now fixed).
 
 1. **CET/IBT: `endbr64` maps to `CpuidFeature::CET_IBT`, which is outside the
    curated mapping in `src/cpu.rs`, so every distro-built artifact (static or
    dynamic) reports `ANALYSIS_LIMIT` and `INCOMPLETE` on every target.**
    `endbr64` is a documented NOP on CPUs without CET IBT, so this is
    over-conservative: mapping it to nothing would let distro binaries produce
-   real verdicts instead of honest-but-uninformative uncertainty. This is the
+   real verdicts instead of honest-but-uninformative uncertainty. This was the
    single biggest obstacle to exact PASS expectations for anything that links a
-   real libc, and it is **not fixed here** because changing the analysis model
-   is a contract-level decision that belongs in its own PR with its own test
-   and dataset impact review.
+   real libc. **Now fixed:** `src/cpu.rs` maps `CET_IBT` to nothing as the
+   first `NO_REQUIREMENT_FEATURES` member (a NOP-encoded marker, not a
+   requirement), so a CET-enabled distro binary no longer forces
+   `ANALYSIS_LIMIT`. This was scoped as a contract-level analysis-model change
+   with its own tests and documentation (the `NO_REQUIREMENT_FEATURES` addendum
+   in `docs/phase-0/dependency-decisions.md`). `CET_SS` (shadow stack) is
+   deliberately left unmapped and still reports `ANALYSIS_LIMIT`. The matrix
+   entries below were written to tolerate this fix (structural `verdict_any_of`
+   wherever CET mattered), so the qualification gate is unchanged by it.
 2. **The runner toolchain declares an ISA above baseline by default.** A plain
    dynamic C build with no `-march` reports `declared-isa-unsupported` against
    a v1 target, and a *statically* linked modern glibc is itself a v2+ artifact
@@ -227,32 +233,43 @@ libstdc++ — but the namespace and the class are the fact.
 
 Empirical measurement on the ubuntu-24.04 image (2026-12-05): every
 distro-built glibc artifact carries `endbr64` (Ubuntu builds glibc with CET, and
-`/bin/bash` in the ubuntu:24.04 image contains 2562 of them). iced-x86 reports
-`endbr64` with `CpuidFeature::CET_IBT`, which is outside the curated mapping in
-`src/cpu.rs`, so abigate reports `ANALYSIS_LIMIT` ("instruction uses CPU feature
-cet_ibt outside the curated mapping") and the verdict becomes `INCOMPLETE`.
+`/bin/bash` in the ubuntu:24.04 image contains 2562 of them). At the time of
+that measurement iced-x86 reported `endbr64` with `CpuidFeature::CET_IBT`, which
+was outside the curated mapping in `src/cpu.rs`, so abigate reported
+`ANALYSIS_LIMIT` ("instruction uses CPU feature cet_ibt outside the curated
+mapping") and the verdict became `INCOMPLETE`. **That is now fixed:** `src/cpu.rs`
+maps `CET_IBT` to nothing (a NOP-encoded marker that imposes no CPU
+requirement), so `endbr64` alone no longer forces `INCOMPLETE`.
 A *dynamically* linked fixture compiled with `-fcf-protection=none` contains no
 endbr64 at all (the CET PLT stubs are only emitted when cf-protection is on, and
 `-Wl,-z,noibt` is passed explicitly so no spec default can turn them back on),
-so its report can be a true `PASS`; a *statically* linked fixture links distro
-libc objects and cannot.
+so its report is unaffected; a *statically* linked fixture links distro libc
+objects that carry `endbr64`, which used to force `INCOMPLETE` and no longer
+does on that account.
 
 The fixtures pass `-fcf-protection=none` so the ISA expectations stay about the
 ISA levels under test rather than about a hardening flag. The freestanding
-artifacts additionally link no distro library at all, so they carry no
-`endbr64` and their reports can be true `PASS`/`FAIL`. The remaining dynamic
+artifacts additionally link no distro library at all, so their reports can be
+true `PASS`/`FAIL`. The remaining dynamic
 fixtures (`dynamic_default.elf`, `cxx_string.elf`, `rust_v3.elf`,
-`ifunc_resolver.elf`, `musl_dynamic.elf`) do link the runner's CET-enabled crt
-and libraries, so those entries assert the invariants that survive it (the
+`ifunc_resolver.elf`, `musl_dynamic.elf`) do link the runner's shared libraries
+and CET-enabled crt, so those entries assert the invariants that survive the
+ABI-side uncertainty (the
 finding class, the namespace set, no over-claim, no ISA requirement beyond the
 target) rather than a bare exact `PASS`.
 
-This is a **product finding, not an excuse**: `endbr64` is a `NOP` on any CPU
-without CET IBT, so mapping it to an unmapped requirement is over-conservative,
-and it currently makes every static glibc binary unresolvable to `PASS`. The
-right fix is in `src/cpu.rs` (map `CET_IBT` to nothing, like the baseline feature
-flags, or model IBT as a non-requirement). That is a product change and belongs
-to a product workstream, not to this qualification matrix.
+The `endbr64` over-conservatism was a **product finding, not an excuse**, and it
+is now resolved: `src/cpu.rs` maps `CET_IBT` to nothing (see the
+`NO_REQUIREMENT_FEATURES` addendum in `docs/phase-0/dependency-decisions.md`), a
+reasoned compatibility classification that makes no security claim. What still
+lets a dynamic fixture accept `INCOMPLETE` is unrelated to CET: glibc versioned
+imports inside the ABI ceiling are reported as `ANALYSIS_LIMIT` ("only its
+version requirement was checked") because per-symbol availability is not modeled,
+and a musl artifact's imports are unversioned (musl has no symbol-version ABI),
+which is likewise an `ANALYSIS_LIMIT` — unversioned musl imports therefore remain
+a separate remaining `ANALYSIS_LIMIT` cause. The entries use structural
+`verdict_any_of` precisely so neither this residual uncertainty nor the CET fix
+can turn a green gate red.
 
 ### Drift policy
 
