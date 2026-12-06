@@ -90,15 +90,18 @@ for consumers once a release is published — no GitHub token, no manual
 download. Until the first publish happens, the crate name is unreserved on
 crates.io.
 
-The real publish is gated by a manual prerequisite that has **not** been
-done yet: crates.io trusted publishing (OIDC) for this repository and this
-workflow filename must be configured on crates.io by a crates.io owner of
-the `abigate` crate, this job must be granted `id-token: write`, and the
-`CRATES_IO_PUBLISH` repository variable must be set to `true`. Do all
-three only when publishing is imminent — a trusted publisher that never
-gets used can expire (npm's analogous config lapses after 2 days; treat
-crates.io the same way), and configuring it early buys nothing. Until all
-three steps are done, the `publish-crates` job in `release.yml` runs only
+The real publish is gated by two manual prerequisites, neither of which has
+been done yet: crates.io trusted publishing (OIDC) for this repository and
+this workflow filename must be configured on crates.io by a crates.io
+owner of the `abigate` crate, and the `CRATES_IO_PUBLISH` repository
+variable must be set to `true`. (The `id-token: write` permission the OIDC
+exchange needs is already granted to the job; on its own it authenticates
+nothing — cargo finds no credentials without the registry-side
+configuration.) Do both only when publishing is imminent — a trusted
+publisher that never gets used can expire (npm's analogous config lapses
+after 2 days; treat crates.io the same way), and configuring it early buys
+nothing. Until both steps are done, the `publish-crates` job in
+`release.yml` runs only
 `cargo publish --dry-run` on every trigger (including PRs) and publishes
 nothing.
 
