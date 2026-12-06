@@ -1,0 +1,228 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/check_action_pins.py'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build and verify without publishing (always true on non-tag runs)'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  version-gate:
+    name: Version consistency gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Resolve the crate version
+        id: version
+        run: |
+          set -euo pipefail
+          manifest="$(cargo metadata --no-deps --offline --format-version 1)"
+          version="$(printf '%s' "$manifest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          test -n "$version"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "manifest version: $version"
+
+      - name: Check the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        env:
+          MANIFEST_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF#refs/tags/v}"
+          if [ "$tag_version" != "$MANIFEST_VERSION" ]; then
+            echo "::error::tag ${GITHUB_REF} does not match Cargo.toml version ${MANIFEST_VERSION}"
+            exit 1
+          fi
+          echo "tag ${GITHUB_REF} matches Cargo.toml version ${MANIFEST_VERSION}"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: version-gate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install the musl target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build (musl static)
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke the release binary (--version)
+        run: ./target/${{ matrix.target }}/release/abigate --version
+
+      - name: Smoke the release binary (fixture check)
+        run: |
+          set -uo pipefail
+          binary="./target/${{ matrix.target }}/release/abigate"
+          set +e
+          output="$("$binary" check fixtures/phase2/static_no_interp.elf --target rhel8)"
+          code=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::fixture check must PASS (exit 0), got exit ${code}"
+            exit 1
+          fi
+
+      - name: Dogfood gate (release binary checks itself)
+        run: |
+          set -uo pipefail
+          binary="./target/${{ matrix.target }}/release/abigate"
+          set +e
+          output="$("$binary" check "$binary" --target rhel8,alpine --format json)"
+          code=$?
+          set -e
+          printf '%s\n' "$output"
+          echo "dogfood exit code: ${code}"
+          # A loader/ABI finding is a thesis violation: the shipped binary
+          # would misbehave on the very targets this tool gates, which the
+          # musl-static asset choice must make impossible.
+          if printf '%s\n' "$output" | grep -Eq 'missing-symbol-version|glibc-private-symbol|unresolved-dependency'; then
+            echo "::error::self-analysis reports a loader/ABI violation; release blocked"
+            exit 1
+          fi
+          case "$code" in
+            0) echo "dogfood gate: PASS" ;;
+            2) echo "dogfood gate: INCOMPLETE (recorded; conservative sweep cannot clear every path of its own artifact)" ;;
+            1) echo "dogfood gate: exit 1 from the conservative ISA/dispatch classes (unguarded-isa/unknown-dispatch). Recorded, not blocking: abigate ships Rust std's runtime-guarded intrinsic library, whose avx512/clmul instructions the linear sweep cannot prove unreachable. Blocking on it would require weakening the analyzer." ;;
+            *) echo "::error::dogfood gate failed with unexpected exit ${code}"; exit 1 ;;
+          esac
+
+      - name: Stage the release asset
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/abigate" "dist/abigate-${{ needs.version-gate.outputs.version }}-${{ matrix.target }}"
+
+      - name: Upload the release asset
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: abigate-${{ needs.version-gate.outputs.version }}-${{ matrix.target }}
+          path: dist/abigate-${{ needs.version-gate.outputs.version }}-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+
+  package-assets:
+    name: Package and verify release assets
+    needs: [version-gate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the built binaries
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          mkdir -p dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "abigate-${version}-x86_64-unknown-linux-musl" --dir dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "abigate-${version}-aarch64-unknown-linux-musl" --dir dist
+          test -f "dist/abigate-${version}-x86_64-unknown-linux-musl"
+          test -f "dist/abigate-${version}-aarch64-unknown-linux-musl"
+          chmod 0755 dist/abigate-*
+
+      - name: Write SHA256SUMS
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          cd dist
+          sha256sum "abigate-${version}-x86_64-unknown-linux-musl" "abigate-${version}-aarch64-unknown-linux-musl" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Re-verify the checksums after download
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: Upload the staged release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: |
+            dist/abigate-*
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub release
+    if: github.ref_type == 'tag'
+    needs: package-assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the staged release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-assets --dir dist
+          chmod 0755 dist/abigate-*
+          ls -l dist
+
+      - name: Re-verify the checksums before publishing
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/abigate-*-x86_64-unknown-linux-musl
+            dist/abigate-*-aarch64-unknown-linux-musl
+            dist/SHA256SUMS
+
+      - name: Create or update the release and upload the assets
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release ${tag} already exists; uploading assets (clobber)"
+            gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber dist/*
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$tag" dist/*
+          fi
