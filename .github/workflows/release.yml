@@ -185,18 +185,35 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  publish-crates-dryrun:
+    # Rehearsal on every trigger, including PRs touching this workflow. No
+    # environment: a PR rehearsal must never wait on the release
+    # environment's approval rule - protection belongs on real publishes.
+    name: Rehearse crates.io publish (dry run)
+    needs: package-assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Verify the package and dry-run the publish
+        run: cargo publish --dry-run --locked
+
   publish-crates:
-    # crates.io publish rehearsal/publish. The real publish is still a NO-OP:
-    # although this job now holds `id-token: write` (the permission the OIDC
-    # exchange needs), authentication additionally requires (1) the trusted
-    # publisher to be configured on crates.io for this repository + workflow
-    # filename by a crates.io owner, and (2) the `CRATES_IO_PUBLISH`
-    # repository variable set to 'true'. Until both exist, cargo finds no
-    # credentials and the gated publish step does not run at all - the job is
-    # only ever `cargo publish --dry-run`. Do not set the variable before the
-    # trusted-publisher configuration exists.
+    # The only job that can publish to crates.io, and only on a tag. It runs
+    # in the protected `release` environment (required reviewer) and still
+    # does nothing unless a crates.io owner has configured the trusted
+    # publisher for this repository + workflow filename AND the
+    # CRATES_IO_PUBLISH repository variable is 'true' - with no credentials
+    # cargo authenticates against nothing. Do not set the variable before
+    # the trusted-publisher configuration exists.
     name: Publish to crates.io
     needs: package-assets
+    if: github.ref_type == 'tag' && vars.CRATES_IO_PUBLISH == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -208,11 +225,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Dry-run the crates.io publish
-        run: cargo publish --dry-run --locked
-
       - name: Publish to crates.io
-        if: github.ref_type == 'tag' && vars.CRATES_IO_PUBLISH == 'true'
         run: cargo publish --locked
 
   publish:
