@@ -294,6 +294,16 @@ this `include` list replaces.
 | 5 | npm: `abigate` root + `@abigate/linux-x64`, `@abigate/linux-arm64` platform packages; `optionalDependencies` exact-version; `os`/`cpu` fields; `next` dist-tag for prereleases; stage-only publish with human approval | `npm stage publish` rehearsed; root package installs the right platform binary; versions match the gate |
 | 6 | Close-out: README install section, `docs/phase-11/README.md` (pipeline + verification runbook), `WORKFLOW_STATE.md` phase-11 row, feature-map row | full gate + all smokes; post-release consumer verification recorded |
 
+Status (2026-12-06): PR 2 landed with the dry-run gate — `publish = false`
+removed, explicit `include` list (fixtures/docs/workflows excluded),
+`repository`/`documentation`/`readme` metadata, a
+`check_package_include.py` gate wired into `scripts/check.py` and the CI
+`release-smoke` job, and a `publish-crates` job in `release.yml` that runs
+only `cargo publish --dry-run` on every trigger. The crates.io
+trusted-publisher configuration (plus `id-token: write` on the job and the
+`CRATES_IO_PUBLISH=true` repository variable) remains a manual prerequisite
+that has NOT been done; no `cargo publish` has run.
+
 Sequencing constraints:
 
 - PR 0 first; PR 1 before everything (it creates the artifact everything else
