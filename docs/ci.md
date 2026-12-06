@@ -10,6 +10,7 @@ branch/PR process itself.
 |---|---|---|
 | `.github/workflows/ci.yml` | push/PR to `main` | `build`, `msrv`, `release-smoke` |
 | `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `fuzz`, `report` |
+| `.github/workflows/release.yml` | `v*` tags, PRs touching the pipeline, manual dispatch | `version-gate`, `build`, `package-assets` (+ `publish` on tags only) |
 
 The `build` job id is part of the branch-protection required-check
 configuration; do not rename it without updating protection rules.
@@ -61,6 +62,49 @@ by default, so the workflow passes no `-artifact_prefix` override. `report`
 `issues: write`. The fuzz job hunts panics, timeouts, and OOM only — it does
 not check verdict correctness, which stays with the malformed-input gate,
 the golden file, and the property tests; see `docs/phase-10/fuzz-log.md`.
+
+### release (Phase 11 distribution pipeline)
+
+`release.yml` is the tag-triggered distribution pipeline
+(`docs/phase-11/README.md` is the operator-facing runbook). The shape is
+deliberately asymmetric: **every trigger rehearses the whole build-and-verify
+chain, and only a `v*` tag push publishes.**
+
+- `version-gate` — the triggering tag must equal `Cargo.toml`'s `version`
+  exactly; a mismatch fails before anything builds.
+- `build` — a two-entry matrix (`fail-fast: false`) over musl-static targets:
+  `x86_64-unknown-linux-musl` on `ubuntu-latest` and
+  `aarch64-unknown-linux-musl` on the arm64 hosted runner. If the arm64 leg
+  cannot run, the job fails loudly; there is no skip path, because a silently
+  missing aarch64 asset would make `npx abigate` work on one architecture and
+  not the other. Each leg runs the release binary: a `--version` smoke, one
+  `check` on a committed fixture (asserted PASS), and the **dogfood gate** —
+  the binary checked against itself on `rhel8,alpine`. A musl-static binary
+  passing its own gate is the project's thesis applied to itself; a glibc
+  build would fail here, which is why gnu assets were dropped.
+- `package-assets` — fetches both binaries with the preinstalled `gh` CLI
+  (no third-party download action), writes `SHA256SUMS`, and verifies the
+  sums after writing; it runs on every trigger, so PR rehearsals exercise
+  the download-and-checksum path too.
+- `publish` (tags only) — runs in the protected `release` environment and is
+  the only job anywhere with `contents: write`, `id-token: write`, or
+  `attestations: write`. It attests the assets with
+  `actions/attest-build-provenance` (SHA256SUMS proves integrity-in-transit
+  only; attestation is the layer that ties an asset to this repository's
+  workflow run) and creates or updates the GitHub release with the `gh` CLI —
+  no third-party release action.
+
+`release.yml` is added to `scripts/check_action_pins.py`'s workflow set: the
+pin philosophy covers the release workflow most of all, since it is the one
+workflow that can publish. The one new allowlisted pin is
+`actions/attest-build-provenance@v4.2.2`; registry credential handling (OIDC
+trusted publishing) arrives with PR 2-5 and is a no-long-lived-tokens model
+by design.
+
+PR runs that touch `release.yml` (or `check_action_pins.py`) execute
+`version-gate`, `build`, and `package-assets` in full. That dry-run is the
+pipeline's rehearsal, and it is what proves the arm64 label assumption and
+the musl link before any tag exists.
 When a newer nightly breaks the pinned `cargo-fuzz` install graph, the
 remediation is to move the version pin forward with `--locked` kept on,
 never to drop the lock; the first such failure (2026-12-06, cargo-fuzz
@@ -68,10 +112,12 @@ never to drop the lock; the first such failure (2026-12-06, cargo-fuzz
 
 ## Permissions and timeouts
 
-Every job declares `timeout-minutes` (build 45, msrv 30, release-smoke 20,
-nightly verify 60, nightly fuzz 25, nightly report 10). A hung verification — including a
-pathological artifact that stalls analysis (see the known gap below) — is
-therefore bounded by the workflow runner, not by an internal tool deadline.
+Every job declares `timeout-minutes` (ci build 45, ci msrv 30, ci
+release-smoke 20, nightly verify 60, nightly fuzz 25, nightly report 10,
+release version-check 5, release build 45, release package-assets 15,
+release publish 15). A hung verification — including a pathological artifact
+that stalls analysis (see the known gap below) — is therefore bounded by the
+workflow runner, not by an internal tool deadline.
 
 Permissions are least-privilege: both workflows set `contents: read` at the
 top level, and the nightly `report` job alone adds `issues: write`. No job

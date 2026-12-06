@@ -22,14 +22,17 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = (
     ROOT / ".github" / "workflows" / "ci.yml",
     ROOT / ".github" / "workflows" / "nightly.yml",
+    ROOT / ".github" / "workflows" / "release.yml",
 )
 
 ALLOWED_PINS = {
     "actions/checkout@11d5960a326750d5838078e36cf38b85af677262": "v4.4.0",
     "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02": "v4",
     "actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b": "v7",
+    "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8": "v4.2.2",
     "dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca": "stable",
     "dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc": "master",
+
 }
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
