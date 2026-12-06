@@ -10,6 +10,7 @@ branch/PR process itself.
 |---|---|---|
 | `.github/workflows/ci.yml` | push/PR to `main` | `build`, `msrv`, `release-smoke` |
 | `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `fuzz`, `report` |
+| `.github/workflows/release.yml` | `v*` tags, PRs touching `release.yml`, manual dispatch | `version-check`, `build` (+ `package-assets`, `publish` on tags only) |
 
 The `build` job id is part of the branch-protection required-check
 configuration; do not rename it without updating protection rules.
@@ -61,6 +62,55 @@ by default, so the workflow passes no `-artifact_prefix` override. `report`
 `issues: write`. The fuzz job hunts panics, timeouts, and OOM only — it does
 not check verdict correctness, which stays with the malformed-input gate,
 the golden file, and the property tests; see `docs/phase-10/fuzz-log.md`.
+
+### release (Phase 11 distribution pipeline)
+
+`release.yml` is the tag-triggered distribution pipeline
+(`docs/phase-11/README.md` is the operator-facing runbook). The shape is
+deliberately asymmetric: **every trigger rehearses the whole build-and-verify
+chain, and only a `v*` tag push publishes.**
+
+- `version-check` — the triggering tag must equal `Cargo.toml`'s `version`
+  exactly; a mismatch fails before anything builds.
+- `build` — a two-entry matrix (`fail-fast: false`) over musl-static targets:
+  `x86_64-unknown-linux-musl` on `ubuntu-latest` and
+  `aarch64-unknown-linux-musl` on the arm64 hosted runner. If the arm64 leg
+  cannot run, the job fails loudly; there is no skip path, because a silently
+  missing aarch64 asset would make `npx abigate` work on one architecture and
+  not the other. Each leg runs the release binary: a `--version` smoke, one
+  `check` on a committed fixture (asserted PASS), and the **dogfood gate** —
+  the binary checked against itself on `rhel8,alpine`. A musl-static binary
+  passing its own gate is the project's thesis applied to itself; a glibc
+  build would fail here, which is why gnu assets were dropped.
+- `package-assets` — tag pushes only. Fetches both binaries with the
+  preinstalled `gh` CLI (`gh run download`; no third-party download action),
+  writes `SHA256SUMS` over the two `abigate-<version>-<target-triple>`
+  assets, and re-verifies the checksums after download. It re-uploads the
+  verified set as a `release-assets` artifact for the publish job.
+- `publish` — tag pushes only. Runs in the protected `release` environment
+  and is the only job anywhere with `contents: write`, `id-token: write`, or
+  `attestations: write`. It re-verifies `SHA256SUMS` once more, attests the
+  assets with `actions/attest-build-provenance` (SHA256SUMS proves
+  integrity-in-transit only; attestation is the layer that ties an asset to
+  this repository's workflow run), and creates or updates the GitHub release
+  with the `gh` CLI — no third-party release action.
+
+`release.yml` is added to `scripts/check_action_pins.py`'s workflow set: the
+pin philosophy covers the release workflow most of all, since it is the one
+workflow that can publish. The one new allowlisted pin is
+`actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2`
+(resolved from the `v4.2.2` tag; `v4` currently points there); registry
+credential handling (OIDC trusted publishing) arrives with PR 2-5 and is a
+no-long-lived-tokens model by design.
+
+PRs that touch `release.yml` (and manual dispatches, which default to
+dry-run) execute `version-check` and `build` in full — both musl builds,
+both `--version` and fixture smokes, and the dogfood gate — and publish
+nothing. `package-assets` and `publish` never run on PRs. That dry-run is
+the pipeline's rehearsal, and it is what proves the arm64 label assumption
+and the musl link before any tag exists. `workflow_dispatch` accepts a
+`dry_run` boolean (default true); setting it to false on a tag ref is the
+explicit, opt-in way to publish from a dispatch.
 When a newer nightly breaks the pinned `cargo-fuzz` install graph, the
 remediation is to move the version pin forward with `--locked` kept on,
 never to drop the lock; the first such failure (2026-12-06, cargo-fuzz
@@ -68,23 +118,30 @@ never to drop the lock; the first such failure (2026-12-06, cargo-fuzz
 
 ## Permissions and timeouts
 
-Every job declares `timeout-minutes` (build 45, msrv 30, release-smoke 20,
-nightly verify 60, nightly fuzz 25, nightly report 10). A hung verification — including a
-pathological artifact that stalls analysis (see the known gap below) — is
-therefore bounded by the workflow runner, not by an internal tool deadline.
+Every job declares `timeout-minutes` (ci build 45, ci msrv 30, ci
+release-smoke 20, nightly verify 60, nightly fuzz 25, nightly report 10,
+release version-check 5, release build 45, release package-assets 20,
+release publish 20). A hung verification — including a pathological artifact
+that stalls analysis (see the known gap below) — is therefore bounded by the
+workflow runner, not by an internal tool deadline.
 
-Permissions are least-privilege: both workflows set `contents: read` at the
-top level, and the nightly `report` job alone adds `issues: write`. No job
-uses the token for anything else, and no workflow publishes artifacts
-outside job logs and the nightly log artifact.
+Permissions are least-privilege: all three workflows set `contents: read` at
+the top level. The nightly `report` job alone adds `issues: write`. The
+release `publish` job alone adds `contents: write`, `id-token: write`, and
+`attestations: write`. The release `package-assets` and `publish` jobs also
+hold a read-only `actions: read`: the `gh` CLI downloads same-run artifacts
+through the Actions API, and the pin gate deliberately does not allowlist a
+third-party download action. No other job gains any scope, and the only
+artifacts published outside job logs are the nightly log artifact and — on
+tags — the release assets published by the `publish` job.
 
 Third-party actions are referenced by **commit SHA with a version comment**
 (`actions/checkout@11d5960… # v4.4.0`,
 `dtolnay/rust-toolchain@3900882… # stable`, and so on). A tag or branch
 reference is mutable — the action code that ran yesterday is not the code that
 runs today — and that is not acceptable for a release gate.
-`scripts/check_action_pins.py` (part of `python scripts/check.py`) parses both
-workflows, requires every third-party `uses:` reference to be an
+`scripts/check_action_pins.py` (part of `python scripts/check.py`) parses the
+three workflows, requires every third-party `uses:` reference to be an
 `owner/repo@<40-hex-sha>` with a version comment, and requires the SHA to be on
 the allowlist committed in that script, so every pin is a reviewed, visible
 decision.
