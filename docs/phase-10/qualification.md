@@ -111,14 +111,21 @@ three are candidates for their own product PRs.
 
 1. **CET/IBT: `endbr64` maps to `CpuidFeature::CET_IBT`, which is outside the
    curated mapping in `src/cpu.rs`, so every distro-built artifact (static or
-   dynamic) reports `ANALYSIS_LIMIT` and `INCOMPLETE` on every target.**
-   `endbr64` is a documented NOP on CPUs without CET IBT, so this is
-   over-conservative: mapping it to nothing would let distro binaries produce
-   real verdicts instead of honest-but-uninformative uncertainty. This is the
-   single biggest obstacle to exact PASS expectations for anything that links a
-   real libc, and it is **not fixed here** because changing the analysis model
-   is a contract-level decision that belongs in its own PR with its own test
-   and dataset impact review.
+   dynamic) reported `ANALYSIS_LIMIT` and `INCOMPLETE` on every target.**
+   `endbr64` is a documented NOP on CPUs without CET IBT, so this was
+   over-conservative: it was the single biggest obstacle to exact PASS
+   expectations for anything that links a real libc. **Fixed in its own
+   workstream** (`fix-cet-ibt-model`): `src/cpu.rs` now carries a
+   `NON_REQUIREMENT_IGNORED` list — distinct from `BASELINE_IGNORED`, because
+   CET IBT is not present on every x86-64 CPU — that maps `CET_IBT` to nothing,
+   since iced-x86 reports it only for `endbr64`/`endbr32`, both NOPs unless IBT
+   is enforced. The correction changes no dataset vocabulary, so the dataset
+   impact is nil; `CET_SS` and the shadow-stack instructions remain unmapped
+   and still report `ANALYSIS_LIMIT`. This matrix is deliberately unchanged by
+   that fix: every entry affected by the old `ANALYSIS_LIMIT` already accepted
+   both `PASS` and `INCOMPLETE`, so the gate stays green either way and
+   tightening those entries into exact expectations remains a separate matrix
+   change.
 2. **The runner toolchain declares an ISA above baseline by default.** A plain
    dynamic C build with no `-march` reports `declared-isa-unsupported` against
    a v1 target, and a *statically* linked modern glibc is itself a v2+ artifact
@@ -227,15 +234,17 @@ libstdc++ — but the namespace and the class are the fact.
 
 Empirical measurement on the ubuntu-24.04 image (2026-12-05): every
 distro-built glibc artifact carries `endbr64` (Ubuntu builds glibc with CET, and
-`/bin/bash` in the ubuntu:24.04 image contains 2562 of them). iced-x86 reports
-`endbr64` with `CpuidFeature::CET_IBT`, which is outside the curated mapping in
-`src/cpu.rs`, so abigate reports `ANALYSIS_LIMIT` ("instruction uses CPU feature
-cet_ibt outside the curated mapping") and the verdict becomes `INCOMPLETE`.
-A *dynamically* linked fixture compiled with `-fcf-protection=none` contains no
+`/bin/bash` in the ubuntu:24.04 image contains 2562 of them). At the time,
+iced-x86 reported `endbr64` with `CpuidFeature::CET_IBT`, which was outside the
+curated mapping in `src/cpu.rs`, so abigate reported `ANALYSIS_LIMIT`
+("instruction uses CPU feature cet_ibt outside the curated mapping") and the
+verdict became `INCOMPLETE`. That is corrected: CET IBT markers now map to no
+requirement (runner finding 1). A *dynamically* linked fixture compiled with
+`-fcf-protection=none` contains no
 endbr64 at all (the CET PLT stubs are only emitted when cf-protection is on, and
 `-Wl,-z,noibt` is passed explicitly so no spec default can turn them back on),
-so its report can be a true `PASS`; a *statically* linked fixture links distro
-libc objects and cannot.
+so its report can always be a true `PASS`; a *statically* linked fixture links
+distro libc objects and, before the correction, could not.
 
 The fixtures pass `-fcf-protection=none` so the ISA expectations stay about the
 ISA levels under test rather than about a hardening flag. The freestanding
@@ -243,16 +252,21 @@ artifacts additionally link no distro library at all, so they carry no
 `endbr64` and their reports can be true `PASS`/`FAIL`. The remaining dynamic
 fixtures (`dynamic_default.elf`, `cxx_string.elf`, `rust_v3.elf`,
 `ifunc_resolver.elf`, `musl_dynamic.elf`) do link the runner's CET-enabled crt
-and libraries, so those entries assert the invariants that survive it (the
-finding class, the namespace set, no over-claim, no ISA requirement beyond the
-target) rather than a bare exact `PASS`.
+and libraries; their entries assert the invariants that survive a changing
+runner (the finding class, the namespace set, no over-claim, no ISA requirement
+beyond the target) rather than a bare exact `PASS`, which also leaves the
+matrix indifferent to the CET correction below.
 
-This is a **product finding, not an excuse**: `endbr64` is a `NOP` on any CPU
-without CET IBT, so mapping it to an unmapped requirement is over-conservative,
-and it currently makes every static glibc binary unresolvable to `PASS`. The
-right fix is in `src/cpu.rs` (map `CET_IBT` to nothing, like the baseline feature
-flags, or model IBT as a non-requirement). That is a product change and belongs
-to a product workstream, not to this qualification matrix.
+This was a **product finding, not an excuse**: `endbr64` is a `NOP` on any CPU
+without CET IBT, so mapping it to an unmapped requirement was over-conservative
+and made every static glibc binary unresolvable to `PASS`. The fix landed in
+`src/cpu.rs`: `CpuidFeature::CET_IBT` maps to nothing in a
+`NON_REQUIREMENT_IGNORED` list — a non-requirement model, not a baseline claim,
+because CET IBT is not present on every x86-64 CPU (runner finding 1). This
+matrix was left unchanged, so the qualification job exercises the corrected
+model without a new expectation being authored here; the follow-up that turns
+the formerly `ANALYSIS_LIMIT`-tolerant entries into exact `PASS` expectations is
+a matrix change and is tracked in `WORKFLOW_STATE.md`.
 
 ### Drift policy
 

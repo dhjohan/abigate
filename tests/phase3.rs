@@ -246,6 +246,57 @@ fn evidence_points_at_the_unsupported_instruction_not_the_first_mapped_one() {
 }
 
 #[test]
+fn endbr_is_not_a_cpu_requirement() {
+    for target in ["cpu:x86-64-v1", "rhel8"] {
+        let (code, report, _stderr) =
+            check_json(&["check", &fixture("cet_ibt_text.elf"), "--target", target]);
+        assert_eq!(code, Some(0), "target {target}");
+        assert_eq!(report["verdict"], "PASS", "target {target}");
+        assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+        assert_eq!(report["coverage"]["unknown_instructions"], 0);
+    }
+}
+
+#[test]
+fn endbr_does_not_mask_a_real_isa_requirement() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("endbr64_with_avx2.elf"),
+        "--target",
+        "cpu:x86-64-v2,cpu:x86-64-v3",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(target_verdict(&report, "cpu:x86-64-v2")["verdict"], "FAIL");
+    assert_eq!(target_verdict(&report, "cpu:x86-64-v3")["verdict"], "PASS");
+    let has_curated_limit = report["findings"].as_array().unwrap().iter().any(|f| {
+        f["class"] == "ANALYSIS_LIMIT"
+            && f["evidence"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("curated x86-64 mapping")
+    });
+    assert!(
+        !has_curated_limit,
+        "the ignored CET IBT marker must stay out of the report"
+    );
+
+    let finding = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["class"] == "UNGUARDED_ISA")
+        .expect("UNGUARDED_ISA finding");
+    let evidence = finding["evidence"].as_str().unwrap().to_lowercase();
+    assert!(
+        evidence.contains("vpbroadcastd"),
+        "evidence must name the AVX2 instruction: {evidence}"
+    );
+    // AVX2 starts at 0x400000 + 5 (baseline) + 4 (endbr64).
+    assert_eq!(finding["location"]["virtual_address"], 0x40_0009);
+    assert_eq!(finding["location"]["file_offset"], 64 + 9);
+}
+
+#[test]
 fn phase3_output_is_deterministic() {
     let args = [
         "check",

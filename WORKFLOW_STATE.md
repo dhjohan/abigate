@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-04**
+Last updated: **2026-12-05**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -41,6 +41,8 @@ This file is the single living source for phase status and next actions; `AGENTS
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
+In flight: `fix-cet-ibt-model` — the atomic CET_IBT compatibility-model correction (Phase 10 product finding). Landed locally with a green `python scripts/check.py`; awaiting PR/merge, after which it moves to the table above.
+
 Merged: `cs-medium-low-fixes` (#57) closed the review's medium/low findings and integrated the CI improvements above: RustSec advisories, pinned MSRV 1.88.0, release smoke, job timeouts, least-privilege permissions, the dataset/fixture reproducibility gate, exact-package-name dependency purity audit, host-independent generator output, `LICENSE-MIT`/`LICENSE-APACHE`, and the documented internal-analysis-deadline release gate. `cs-residual-low-fixes` (#58) closed the remaining low-severity correctness and documentation items.
 
 ## Current capability snapshot
@@ -69,7 +71,7 @@ Implemented:
 - a recorded ruzstd performance envelope (`spikes/ruzstd-bench/BENCHMARKS.md`): 593-763 MiB/s streaming decode for compressible payloads under the production byte budget, a 512 MiB bomb bounded to the 256 MiB archive budget in 0.34 s, and the documented position that the C backend stays banned by the purity audit — which is what justifies the 60 s deadline default;
 - a std-only performance harness (`spikes/perf-bench`): the whole committed fixture corpus analyzes in ~0.5 s, one deliberate gzip-bomb fixture is ~99% of that, every realistic artifact is sub-millisecond, and the deadline's checkpoint overhead is 0.00% at the median per-case ratio;
 - a seeded malformed-input gate (`scripts/mutate_fixtures.py`, `scripts/check_malformed.py`, `scripts/minimize_case.py`) with a committed golden-verdict file: every adversarial corpus case must end in {0,1,2}, a verdict recomputed from the findings, and no panic or hang; seed bytes are git-blob bytes so the corpus is host-independent;
-- a real-toolchain qualification gate (release-blocking CI job): 13 artifacts built from 11 committed sources by gcc 15 / g++ / rustc / musl-gcc, 32 hand-authored expectations with the toolchain fact behind each, freestanding builds for the ISA-exact fixtures, and four runner/product findings recorded (headline: `endbr64` maps to the unmapped `cet_ibt` feature, making every distro-built artifact honestly `INCOMPLETE`);
+- a real-toolchain qualification gate (release-blocking CI job): 13 artifacts built from 11 committed sources by gcc 15 / g++ / rustc / musl-gcc, 32 hand-authored expectations with the toolchain fact behind each, freestanding builds for the ISA-exact fixtures, and four runner/product findings recorded (headline: `endbr64` mapped to the unmapped `cet_ibt` feature, making every distro-built artifact honestly `INCOMPLETE` — corrected in the analysis model by `fix-cet-ibt-model`);
 - CI supply-chain pinning: all ten third-party action references pinned to allowlisted commit SHAs, enforced by `scripts/check_action_pins.py` in the unified gate;
 - `.abigate.toml` policy files (default targets/format, CWD-only discovery, fail-closed, policy echo with SHA-256 and waiver accounting), narrow waivers with per-class required discriminators, scoped `[[acknowledged_incomplete]]` entries for audited `UNKNOWN_DISPATCH` sites, and SARIF 2.1.0 / self-contained HTML side-channel reports;
 - per-target `PASS` / `FAIL` / `INCOMPLETE`;
@@ -87,14 +89,16 @@ Not implemented yet:
 ## Latest verification
 
 On `main` (Phase 10 merged), locally with Rust `1.100.1` on 2026-12-05,
-`python scripts/check.py` passes with:
+`python scripts/check.py` passed with the Phase 10 counts recorded below the
+table. On `fix-cet-ibt-model` (CET_IBT model correction) the same command was
+re-run on 2026-12-05 with Rust `1.100.1` and passes with:
 
 ```text
-195 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, src/scan.rs, src/policy.rs, src/sarif.rs, src/html.rs, and src/deadline.rs units)
+200 library tests (including src/archive.rs, src/deps.rs, src/package.rs, src/ehframe.rs, src/scan.rs, src/cpu.rs, src/policy.rs, src/sarif.rs, src/html.rs, and src/deadline.rs units)
 0 binary unittests
 20 generic CLI tests
 20 Phase 2 integration tests
-9 Phase 3 integration tests
+11 Phase 3 integration tests
 19 Phase 4 integration tests
 7 Phase 5 integration tests
 18 Phase 6 integration tests
@@ -107,7 +111,7 @@ On `main` (Phase 10 merged), locally with Rust `1.100.1` on 2026-12-05,
 0 failures
 dependency purity audit: 38 Linux-target packages, no forbidden native build dependencies
 policy parity gate: 7 accepted policies match tomllib, 10 rejected policies rejected
-malformed input gate: 256 adversarial cases, 0 violations (outcome mix 137 INCOMPLETE / 80 controlled errors / 33 FAIL / 6 PASS)
+malformed input gate: 256 adversarial cases, 0 violations (outcome mix 129 INCOMPLETE / 81 controlled errors / 40 FAIL / 6 PASS)
 dataset provenance gate: 23 profiles, 15 verified, 8 provisional
 action pin gate: 12 third-party action references pinned to allowlisted commit SHAs
 ```
@@ -139,6 +143,25 @@ cargo run -- check fixtures/phase8/docker_whiteout.tar --target rhel8,x86-64-v2
 verdict FAIL, exit 1
 ```
 
+Added on `fix-cet-ibt-model` (2026-12-05, Rust `1.100.1`), with the four smokes
+above re-run on the branch and unchanged:
+
+```text
+cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8
+verdict PASS, exit 0
+
+cargo run -- check fixtures/phase3/cet_ibt_text.elf --target rhel8
+verdict PASS, exit 0: endbr64/endbr32 map to no CPU requirement (the old
+behavior was INCOMPLETE, exit 2, with the cet_ibt ANALYSIS_LIMIT); the JSON
+report carries an empty findings array
+
+cargo run -- check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+verdict INCOMPLETE, exit 2 (unchanged: symbol-presence ANALYSIS_LIMIT)
+
+cargo run -- check fixtures/phase3/endbr64_with_avx2.elf --target cpu:x86-64-v2
+verdict FAIL, exit 1: UNGUARDED_ISA on vpbroadcastd, no cet_ibt ANALYSIS_LIMIT
+```
+
 CI: `.github/workflows/ci.yml` runs the unified gate (which now includes the dataset/fixture reproducibility gate, the exact-package-name dependency purity audit, the policy TOML parity gate, the dataset provenance gate, and the GitHub Action pin gate) plus `cargo deny check advisories bans licenses sources` on push and PR to `main`; a pinned `msrv` job checks and tests the workspace on Rust 1.88.0 (the locked-graph MSRV; see release gates) with `--locked`; a `release-smoke` job builds `--release --locked` and runs `abigate --version` without publishing. `.github/workflows/nightly.yml` reports scheduled regressions. Jobs have `timeout-minutes` budgets and least-privilege permissions (`contents: read`; only the nightly issue job has `issues: write`). All third-party actions are pinned to allowlisted commit SHAs; rotation is documented in `docs/ci.md`. Details and rationale: `docs/ci.md`.
 
 Linux-target dependency purity audit: `cargo tree --locked --all-features --target x86_64-unknown-linux-gnu -e normal,build` matched against exact package names — no `cc`, `cmake`, `pkg-config`, `bindgen`, `nasm-rs`, `vcpkg`, `capstone`, `zstd-sys`, or `libc`. Production deps: `clap`, `serde`, `serde_json`, `object 0.41` (compression disabled), `iced-x86 1.22` (+`lazy_static`), `gimli 0.34` (+`stable_deref_trait`), `flate2` (pure-Rust `miniz_oxide` backend), `ruzstd` (+`twox-hash`).
@@ -164,10 +187,17 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 ## Next action
 
 Phase 10 (hardening and release qualification) is complete and merged; see
-`docs/phase-10/README.md`. Phase 11 is distribution: cargo-dist binaries, uvx
+`docs/phase-10/README.md`. The first follow-up is the atomic CET_IBT
+compatibility-model correction on `fix-cet-ibt-model` (not a phase scope: a
+product finding from the qualification gate); the matrix tightening it enables
+(`ifunc_resolver_v3`, `rust_v3_passes_v3`, the `cxx_string` entries) is its own
+change and stays after it. Phase 11 is distribution: cargo-dist binaries, uvx
 and npx wrappers, the GitHub Action, and checksums.
 
 ```sh
+# the CET_IBT correction is implemented on fix-cet-ibt-model:
+git push -u origin fix-cet-ibt-model
+# after it merges:
 git switch main
 git pull --ff-only origin main
 git switch -c phase-11-distribution
@@ -182,7 +212,7 @@ python scripts/check.py
 ## Open risks / release gates
 
 - The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
-- Phase 10 product finding, scoped for its own PR: `endbr64` maps to the unmapped `cet_ibt` CPUID feature, so every distro-built glibc artifact (static or dynamic) reports `ANALYSIS_LIMIT` and `INCOMPLETE` on every target. Over-conservative — `endbr64` is a NOP without CET IBT — and it is the single biggest obstacle to real verdicts on modern distro binaries. Recorded in `docs/phase-10/qualification.md`; the fix changes the analysis model and needs test and dataset impact review.
+- Phase 10 product finding **resolved**: `endbr64` mapped to the unmapped `cet_ibt` CPUID feature, so every distro-built glibc artifact (static or dynamic) reported `ANALYSIS_LIMIT` and `INCOMPLETE` on every target. `fix-cet-ibt-model` corrects the analysis model — `CpuidFeature::CET_IBT` now maps to no requirement (`NON_REQUIREMENT_IGNORED` in `src/cpu.rs`, distinct from `BASELINE_IGNORED`), because iced-x86 reports it only for `endbr64`/`endbr32`, both NOPs unless CET IBT is enforced; `CET_SS` and the shadow-stack instructions stay unmapped. Dataset impact: none (no dataset vocabulary changed); test impact: 5 library tests (including decoded shadow-stack encodings), 2 phase-3 integration tests, 2 fixtures, and a regenerated malformed-input golden. The remaining follow-up from the same finding is a qualification-matrix change: the entries that tolerated the old `ANALYSIS_LIMIT` (`ifunc_resolver_v3`, `rust_v3_passes_v3`, and the two `cxx_string` entries) can now be tightened to exact expectations, and belongs with the matrix, not with this correction.
 - Phase 10 workstream B (coverage-guided fuzz targets) was deferred, not dropped: the seeded malformed-input gate provides the local, clang-free invariant checker on this Windows machine, and the checker is the oracle a future `fuzz/` crate reuses. libFuzzer campaigns run clang-free only in CI.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
 - Wrapper downloads (Phase 11) must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.

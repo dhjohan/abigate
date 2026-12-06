@@ -13,6 +13,8 @@ or external downloads. They are never executed.
 | `rodata_avx2.elf` | baseline `.text`, AVX2 bytes in non-exec `.rodata` | scan must ignore non-executable bytes |
 | `rdtscp_text.elf` | baseline + `rdtscp` | unmapped feature → `ANALYSIS_LIMIT`, INCOMPLETE (never silent PASS) |
 | `sse_then_avx2.elf` | baseline + `movaps` (SSE) + `vpbroadcastd` (AVX2) | `UNGUARDED_ISA` evidence must cite the AVX2 instruction, not the baseline SSE one |
+| `cet_ibt_text.elf` | baseline + `endbr64` + `endbr32` | ENDBR are NOPs without IBT; no CPU requirement may be reported |
+| `endbr64_with_avx2.elf` | baseline + `endbr64` + `vpbroadcastd` (AVX2) | ENDBR64 NOP marker must not mask the real AVX2 requirement (level x86-64-v3) |
 
 Regenerate with:
 
