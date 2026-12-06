@@ -29,6 +29,8 @@ AVX512 = bytes([0x62, 0xF1, 0xFD, 0x48, 0x6F, 0xC1])    # vmovdqu64 zmm0, zmm1
 JUNK = bytes([0xFF, 0xFF])                               # undecodable
 RDTSCP = bytes([0x0F, 0x01, 0xF9])                       # rdtscp
 MOVAPS = bytes([0x0F, 0x28, 0xC1])                       # movaps xmm0, xmm1 (SSE)
+ENDBR64 = bytes([0xF3, 0x0F, 0x1E, 0xFA])                # endbr64 (CET IBT marker)
+ENDBR32 = bytes([0xF3, 0x0F, 0x1E, 0xFB])                # endbr32 (CET IBT marker)
 
 
 def align_up(value: int, alignment: int) -> int:

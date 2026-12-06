@@ -13,6 +13,10 @@ scanning has exact expectations:
 - rdtscp_text.elf: contains rdtscp (unmapped feature -> ANALYSIS_LIMIT)
 - sse_then_avx2.elf: movaps (SSE) before vpbroadcastd (AVX2); evidence must
   point at the AVX2 instruction, not the baseline SSE one
+- cet_ibt_text.elf: baseline plus endbr64/endbr32 (NOP without CET IBT, so no
+   CPU requirement may be reported)
+- endbr64_with_avx2.elf: endbr64 before vpbroadcastd (AVX2); the NOP marker
+   must not mask the real AVX2 requirement
 """
 
 import sys
@@ -20,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from elfgen import AVX2, AVX512, BASELINE, JUNK, MOVAPS, RDTSCP, build_text_elf
+from elfgen import AVX2, AVX512, BASELINE, ENDBR32, ENDBR64, JUNK, MOVAPS, RDTSCP, build_text_elf
 
 FIXTURES = {
     "baseline_v1.elf": build_text_elf(BASELINE),
@@ -30,6 +34,8 @@ FIXTURES = {
     "rodata_avx2.elf": build_text_elf(BASELINE, rodata=AVX2),
     "rdtscp_text.elf": build_text_elf(BASELINE + RDTSCP + b"\xC3"),
     "sse_then_avx2.elf": build_text_elf(BASELINE + MOVAPS + AVX2 + b"\xC3"),
+    "cet_ibt_text.elf": build_text_elf(BASELINE + ENDBR64 + ENDBR32 + b"\xC3"),
+    "endbr64_with_avx2.elf": build_text_elf(BASELINE + ENDBR64 + AVX2 + b"\xC3"),
 }
 
 

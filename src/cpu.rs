@@ -6,7 +6,9 @@
 //! `docs/phase-0/dependency-decisions.md`, `cpuid_features()` alone is not
 //! sufficient for final verdicts. Any `CpuidFeature` outside the curated
 //! mapping is preserved as a raw name and surfaced as `ANALYSIS_LIMIT`, never
-//! silently dropped.
+//! silently dropped. Two categories map to nothing instead, because neither
+//! imposes a CPU requirement: features present on every x86-64 CPU, and
+//! features whose only instructions are documented NOPs on CPUs without them.
 
 use std::collections::BTreeSet;
 
@@ -92,9 +94,17 @@ const BASELINE_IGNORED: &[CpuidFeature] = &[
     CpuidFeature::PAUSE,
 ];
 
+/// Features that impose no CPU requirement even on CPUs that lack them.
+/// `CET_IBT` is here because iced-x86 reports it only for `endbr64` and
+/// `endbr32`, and both are documented NOPs unless CET IBT is enforced. This is
+/// not a baseline claim: CET IBT is not present on every x86-64 CPU. The
+/// shadow-stack `CET_SS` instructions fault without CET and are not here.
+const NON_REQUIREMENT_IGNORED: &[CpuidFeature] = &[CpuidFeature::CET_IBT];
+
 /// Map one iced-x86 CPUID feature into the dataset feature vocabulary.
-/// Returns `Some(feature_name)` for curated features, `None` for baseline
-/// features, and leaves unmapped features to the caller via `unmapped`.
+/// Returns `Some(feature_name)` for curated features, `None` for features that
+/// carry no CPU requirement, and leaves unmapped features to the caller via
+/// `unmapped`.
 fn map_feature(feature: CpuidFeature, mapped: &mut BTreeSet<String>, unmapped: &mut Vec<String>) {
     let name = match feature {
         CpuidFeature::CMOV => Some("cmov"),
@@ -123,7 +133,9 @@ fn map_feature(feature: CpuidFeature, mapped: &mut BTreeSet<String>, unmapped: &
         CpuidFeature::AVX512CD => Some("avx512cd"),
         CpuidFeature::AVX512DQ => Some("avx512dq"),
         CpuidFeature::AVX512VL => Some("avx512vl"),
-        _ if BASELINE_IGNORED.contains(&feature) => None,
+        _ if BASELINE_IGNORED.contains(&feature) || NON_REQUIREMENT_IGNORED.contains(&feature) => {
+            None
+        }
         _ => {
             unmapped.push(format!("{feature:?}").to_lowercase());
             return;
@@ -213,6 +225,24 @@ mod tests {
         );
         assert!(mapped.is_empty());
         assert_eq!(unmapped, [] as [std::string::String; 0]);
+    }
+
+    #[test]
+    fn cet_ibt_carries_no_cpu_requirement() {
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(&[CpuidFeature::CET_IBT], &mut mapped, &mut unmapped);
+        assert!(mapped.is_empty());
+        assert_eq!(unmapped, [] as [std::string::String; 0]);
+    }
+
+    #[test]
+    fn cet_ss_is_not_covered_by_the_cet_ibt_decision() {
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        map_cpuid_features(&[CpuidFeature::CET_SS], &mut mapped, &mut unmapped);
+        assert!(mapped.is_empty());
+        assert_eq!(unmapped, vec!["cet_ss".to_string()]);
     }
 
     #[test]

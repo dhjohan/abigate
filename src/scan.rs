@@ -1143,4 +1143,42 @@ mod tests {
         assert!(scan.observed_features.contains("osxsave"));
         assert_eq!(scan.observed_level.as_deref(), Some("x86-64-v3"));
     }
+
+    #[test]
+    fn scan_carries_no_requirement_for_endbr() {
+        // endbr64; endbr32
+        let scan = scan_bytes(&[0xF3, 0x0F, 0x1E, 0xFA, 0xF3, 0x0F, 0x1E, 0xFB]);
+        assert!(scan.observed_features.is_empty());
+        assert_eq!(scan.unmapped_features, [] as [String; 0]);
+        assert_eq!(scan.unknown_instructions, 0);
+        assert_eq!(scan.instruction_count, 2);
+        assert_eq!(scan.observed_level.as_deref(), Some("x86-64-v1"));
+        assert_eq!(scan.samples.len(), 0);
+    }
+
+    #[test]
+    fn scan_endbr_does_not_mask_a_real_requirement() {
+        // endbr64; vpbroadcastd ymm0, xmm0
+        let scan = scan_bytes(&[0xF3, 0x0F, 0x1E, 0xFA, 0xC4, 0xE2, 0x7D, 0x58, 0xC0]);
+        assert!(!scan.observed_features.contains("cet_ibt"));
+        assert!(scan.observed_features.contains("avx2"));
+        assert_eq!(scan.unmapped_features, [] as [String; 0]);
+        assert_eq!(scan.observed_level.as_deref(), Some("x86-64-v3"));
+    }
+
+    #[test]
+    fn scan_cet_ss_instructions_still_require_the_feature() {
+        // wrssd [disp32], esi; rdsspd eax; incsspd eax; clrssbsy [disp32]
+        let bytes = [
+            0x0F, 0x38, 0xF6, 0x35, 0x00, 0x00, 0x00, 0x00, // wrssd
+            0xF3, 0x0F, 0x1E, 0xC8, // rdsspd eax
+            0xF3, 0x0F, 0xAE, 0xE8, // incsspd eax
+            0xF3, 0x0F, 0xAE, 0x35, 0x00, 0x00, 0x00, 0x00, // clrssbsy
+        ];
+        let scan = scan_bytes(&bytes);
+        assert!(scan.observed_features.is_empty());
+        assert_eq!(scan.unmapped_features, ["cet_ss".to_string()]);
+        assert_eq!(scan.unknown_instructions, 0);
+        assert_eq!(scan.instruction_count, 4);
+    }
 }

@@ -54,6 +54,27 @@ iced-x86: decoded 3 instructions; AVX2 detected
 ruzstd: 4096 bytes -> 90 compressed bytes -> 4096 bytes
 ```
 
+## Non-requirement CPU features
+
+`iced-x86` feature metadata maps into abigate’s curated x86-64 model in two
+no-requirement categories, plus one loud-unknown category:
+
+- **Baseline ignored** features are present on every x86-64 CPU, such as the
+  legacy 8086–486 flags and `X64`.
+- **Non-requirement ignored** features impose no compatibility requirement even
+  on CPUs that lack them because their instructions degrade safely. The first
+  member is `CET_IBT`: iced-x86 reports it only for `endbr64` and `endbr32`,
+  both documented NOPs unless CET IBT is enforced. This is distinct from the
+  baseline category because CET IBT is not universal.
+- **Unmapped** features remain exactly that. They are preserved raw and force
+  `ANALYSIS_LIMIT` rather than becoming a silent PASS.
+
+`CET_SS` is intentionally *not* ignored: shadow-stack instructions such as
+`WRSSD`, `RDSSP*`, `INCSSP*`, and `CLRSSBSY` fault on non-CET hardware and are
+real requirements. This classification says nothing about CET security or
+universal runtime safety; it only removes a nonexistent compatibility
+requirement.
+
 ## Known risks
 
 - `ruzstd` is slower than the C zstd implementation. That is acceptable for correctness-first v0.1; Phase 10 must benchmark it against real archives before any performance claim.

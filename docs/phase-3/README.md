@@ -54,6 +54,15 @@ narrows this. Never use “certain SIGILL” here.
   flags, CPUID, MSR, TSC, SYSCALL, SEP, CLFSH, MULTIBYTENOP, PAUSE)
   carry no requirement; RDTSCP is deliberately **not** baseline (not universal
   on older x86-64 CPUs) and is reported as unmapped;
+- `CET_IBT` carries no requirement for a different reason, and lives in its own
+  list (`NON_REQUIREMENT_IGNORED`) rather than in the baseline one: iced-x86
+  maps only `endbr64`/`endbr32` to it, and both are documented NOPs unless CET
+  IBT is enforced, so an artifact containing them runs on a CPU without CET.
+  Mapping it to an unmapped requirement made every distro-built glibc artifact
+  `INCOMPLETE`; the fix is the Phase 10 qualification finding of
+  `docs/phase-10/qualification.md`. `CET_SS` and the shadow-stack instructions
+  are not covered by that decision — they are real requirements and stay
+  unmapped;
 - anything else is preserved raw (lowercased debug name) in
   `unmapped_features` and reported as `ANALYSIS_LIMIT`, never silently dropped.
 
@@ -61,7 +70,8 @@ narrows this. Never use “certain SIGILL” here.
 
 - `fixtures/phase3/make_elf_fixtures.py` generates synthetic ELFs with known
   `.text` bytes (`baseline_v1`, `avx2_text`, `avx512_text`, `mixed_junk`,
-  `rodata_avx2`); fixtures are checked in.
+  `rodata_avx2`, `rdtscp_text`, `sse_then_avx2`, `cet_ibt_text`,
+  `endbr64_with_avx2`); fixtures are checked in.
 - Integration tests: `tests/phase3.rs`. Unit tests for the mapping, level
   derivation, resync, and caps live in `src/cpu.rs` / `src/elf.rs`.
 

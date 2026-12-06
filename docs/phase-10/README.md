@@ -77,8 +77,9 @@ Three design decisions carry most of the weight:
    in inline asm, exit via syscall). The artifact then contains only the
    fixture translation unit, so the ISA it requires is exactly what the flags
    asked for. The first full CI run proved why: the runner image
-   (ubuntu-26.04, glibc 2.43) carries CET/IBT (`endbr64` maps to the unmapped
-   `cet_ibt` feature → `ANALYSIS_LIMIT` on every target), declares an ISA above
+   (ubuntu-26.04, glibc 2.43) carried CET/IBT (`endbr64` mapped to the then
+   unmapped `cet_ibt` feature → `ANALYSIS_LIMIT` on every target, since
+   corrected in the analysis model), declares an ISA above
    baseline even without `-march`, and links a *statically* linked glibc that
    is itself a v2+ artifact.
 2. **Fixture `_start` exits without calling the payload.** A direct
@@ -93,9 +94,10 @@ Three design decisions carry most of the weight:
 
 Four runner/product findings are recorded in
 `docs/phase-10/qualification.md`, headlined by the `endbr64` over-conservatism
-(an analysis-model change that belongs in its own PR) and the observation that
-a gcc-15 build with `-fcf-protection=none` emits no GNU ISA property, so
-`-march` facts are asserted at the instruction level.
+(fixed in its own workstream: `src/cpu.rs` now maps `CET_IBT` to nothing because
+`endbr64`/`endbr32` are NOPs without IBT) and the observation that a gcc-15
+build with `-fcf-protection=none` emits no GNU ISA property, so `-march` facts
+are asserted at the instruction level.
 
 ## Release gate (b): dataset provenance
 
@@ -183,6 +185,8 @@ CI on the phase branch: build, msrv, release-smoke, qualification all green
 - Coverage-guided fuzz targets (workstream B) — deferred, not dropped; see
   above.
 - The `endbr64`/CET_IBT analysis-model change — a product finding from the
-  qualification gate, scoped for its own PR with test and dataset impact
-  review.
+  qualification gate, fixed in its own workstream (the CET IBT NOP semantics
+  now impose no CPU requirement). Tightening the qualification entries that
+  tolerated the old `ANALYSIS_LIMIT` into exact expectations is a follow-up
+  that belongs with the matrix, not with the model correction.
 - Phase 11 distribution: cargo-dist, uvx, npx, GitHub Action.
