@@ -5,7 +5,19 @@ edition = "2021"
 rust-version = "1.88"
 description = "Static pre-release compatibility gate for Linux binaries and packages"
 license = "MIT OR Apache-2.0"
-publish = false
+repository = "https://github.com/dhjohan/abigate"
+documentation = "https://docs.rs/abigate"
+readme = "README.md"
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/LICENSE",
+    "src/**/*",
+    "data/targets/dataset.json",
+]
 
 [lib]
 name = "abigate"

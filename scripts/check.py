@@ -211,6 +211,16 @@ def reproducibility_gate():
     return 0
 
 
+def package_include_gate():
+    """Assert the packaged .crate contains exactly the allowlisted files.
+
+    Delegates to scripts/check_package_include.py: any path outside the
+    allowlist (fixtures, docs, workflows, ...) or any missing required
+    path (dataset, lockfile, licenses) fails the gate.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "check_package_include.py")])
+
+
 def policy_parity_gate():
     """Differentially check the policy parser against Python's tomllib.
 
@@ -269,6 +279,8 @@ def main():
         if run([CARGO, "machete", *MACHETE_FLAGS], workdir=workdir) != 0:
             return 1
     if dependency_audit() != 0:
+        return 1
+    if package_include_gate() != 0:
         return 1
     if policy_parity_gate() != 0:
         return 1

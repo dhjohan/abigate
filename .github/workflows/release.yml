@@ -8,6 +8,9 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'scripts/check_action_pins.py'
+      - 'scripts/check_package_include.py'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -181,6 +184,34 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 1
+
+  publish-crates:
+    # crates.io publish rehearsal/publish. The real publish is a NO-OP today:
+    # crates.io trusted publishing (OIDC) has NOT been configured yet, so this
+    # job only ever runs `cargo publish --dry-run` unless a repository
+    # administrator (1) configures the trusted publisher on crates.io for this
+    # repository + workflow filename, (2) grants this job `id-token: write`,
+    # and (3) sets the `CRATES_IO_PUBLISH` repository variable to 'true'.
+    # Until then the dry-run step below is the whole job. Do not set the
+    # variable before the trusted-publisher configuration exists.
+    name: Publish to crates.io
+    needs: package-assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Dry-run the crates.io publish
+        run: cargo publish --dry-run --locked
+
+      - name: Publish to crates.io
+        if: github.ref_type == 'tag' && vars.CRATES_IO_PUBLISH == 'true'
+        run: cargo publish --locked
 
   publish:
     name: Publish GitHub release
