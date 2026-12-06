@@ -11,7 +11,7 @@ Modern CI runners usually have new CPUs and new system libraries. Compilers can 
 
 abigate inspects build outputs **without executing them** and produces a deterministic, evidence-backed verdict per target.
 
-> **Status:** alpha. Phases 2–8 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, observed CPU requirements, `.eh_frame` function recovery with startup-path classification, conservative dispatch reporting, archive packages (tar, tar.gz, tar.zst, zip) with `$ORIGIN` bundled-dependency resolution, wheel platform-tag consistency with bounded PEP 825 variant metadata, Node native package declarations, and docker/OCI container images resolved to their final visible filesystem with layer provenance.
+> **Status:** alpha. Phases 2–10 are implemented and merged. The analyzer supports raw x86-64 ELF ABI/linkage checks, declared-ISA properties, observed CPU requirements, `.eh_frame` function recovery with startup-path classification, conservative dispatch reporting, archive packages (tar, tar.gz, tar.zst, zip) with `$ORIGIN` bundled-dependency resolution, wheel platform-tag consistency with bounded PEP 825 variant metadata, Node native package declarations, docker/OCI container images resolved to their final visible filesystem with layer provenance, `.abigate.toml` policy files with narrow waivers, SARIF/HTML reports, and a tool-internal wall-clock analysis deadline.
 
 ## What it does today
 
@@ -39,14 +39,11 @@ abigate inspects build outputs **without executing them** and produces a determi
 
 - Proven dispatch-guard recognition (`SAFE_DISPATCHED`), indirect-edge following.
 - system-library provisioning for non-core `DT_NEEDED` outside packages.
-- `.abigate.toml` waivers.
-- SARIF or HTML reports.
 - AArch64 or Go `.gopclntab` support.
-- A tool-internal wall-clock analysis deadline; inputs are bounded by explicit byte/entry budgets, and CI job timeouts are currently the only backstop against a pathological input. Adding an internal deadline is a release-blocking follow-up (see `docs/ci.md`).
 
 ## Install / run
 
-The project is not published to crates/PyPI/npm yet. From a checkout:
+The project is not published to crates/PyPI/npm yet; Phase 11 distribution (release binaries, `uvx`, `npx`, GitHub Action, checksums) is being planned. From a checkout:
 
 ```sh
 cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
@@ -178,9 +175,9 @@ Fixtures and the target dataset:
 - **Phase 6:** streaming archives and `$ORIGIN` bundled-dependency resolution — **done**.
 - **Phase 7:** Python wheels and Node native packages — **done** (PEP 600 tag consistency, bounded PEP 825 variants, `package.json` platform declarations).
 - **Phase 8:** Docker/OCI image archives with whiteout-aware final filesystem — **done** (layer overlay resolution, `docker-image`/`oci-image` formats, layer provenance).
-- **Phase 9:** policy/waivers and SARIF/HTML reports.
-- **Phase 10:** hardening, fuzzing, benchmarks, release qualification.
-- **Phase 11:** cargo-dist binaries, `uvx`, `npx`, GitHub Action.
+- **Phase 9:** policy/waivers and SARIF/HTML reports — **done**.
+- **Phase 10:** hardening, fuzzing, benchmarks, release qualification — **done**.
+- **Phase 11:** release binaries, `uvx`, `npx`, GitHub Action, checksums.
 - **v0.2:** AArch64 and Go `.gopclntab`.
 
 See `WORKFLOW_STATE.md` for current progress, `AGENTS.md` for coding-agent rules, and `docs/git-workflow.md` for the phase-branch/PR process.

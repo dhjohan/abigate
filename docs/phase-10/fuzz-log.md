@@ -47,6 +47,8 @@ cd /path/to/abigate
 cargo +nightly fuzz run elf_parse -- -max_total_time=120 -max_len=4096
 ```
 
+A local `cargo fuzz run` writes new units into `fuzz/corpus/<target>/`; do not commit corpus growth from local runs — the committed corpus is a minimal seed set.
+
 Useful follow-ups once a crash reproduces:
 
 ```sh
