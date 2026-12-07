@@ -1,0 +1,115 @@
+name: Verify release
+
+# Consumer verification of a published release: never run by a publisher.
+# Downloads the public release assets and verifies them the way a consumer
+# would, then exercises crates.io/npm/PyPI installs of the same version.
+# npm/PyPI channels are inputs and default off: the platform packages and
+# wheels do not exist on those registries yet, so enabling them before they
+# are published would assert a red state rather than verify a real one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify (e.g. v0.1.0-alpha.1)"
+        required: true
+        type: string
+      verify_npm:
+        description: "Also verify the npm install (requires the platform packages to be published)"
+        type: boolean
+        default: false
+      verify_pypi:
+        description: "Also verify the uvx install (requires the wheels to be published)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Download the public release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.tag }}"
+          mkdir -p dist
+          gh release download "$tag" --dir dist
+          ls -l dist
+
+      - name: Verify SHA256SUMS over the downloaded assets
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+
+      - name: Verify build-provenance attestations (sigstore chain)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for asset in dist/abigate-*-x86_64-unknown-linux-musl dist/abigate-*-aarch64-unknown-linux-musl; do
+            gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY"
+          done
+
+      - name: Run the x86_64 release binary on all three fixture classes
+        run: |
+          set -euo pipefail
+          bin="$(ls dist/abigate-*-x86_64-unknown-linux-musl)"
+          chmod +x "$bin"
+          "$bin" --version
+          set +e
+          "$bin" check fixtures/phase2/static_no_interp.elf --target rhel8
+          pass=$?
+          "$bin" check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl --target rhel8
+          fail=$?
+          "$bin" check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+          incomplete=$?
+          set -e
+          [ "$pass" -eq 0 ] || { echo "PASS fixture did not exit 0"; exit 1; }
+          [ "$fail" -eq 1 ] || { echo "FAIL fixture did not exit 1"; exit 1; }
+          [ "$incomplete" -eq 2 ] || { echo "INCOMPLETE fixture did not exit 2"; exit 1; }
+
+      - name: Verify cargo install from crates.io
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          cargo install "abigate" --version "$version" --locked
+          "$HOME/.cargo/bin/abigate" --version
+          "$HOME/.cargo/bin/abigate" check fixtures/phase2/static_no_interp.elf --target rhel8
+
+      - name: Verify npm install (only when the platform packages are published)
+        if: ${{ inputs.verify_npm }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          npm install --global --silent npm@11.21.0
+          version="${TAG#v}"
+          npm install --global --no-audit --no-fund "abigate@${version}"
+          abigate --version
+          abigate check fixtures/phase2/static_no_interp.elf --target rhel8
+
+      - name: Verify uvx install (only when the wheels are published)
+        if: ${{ inputs.verify_pypi }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Pinned like twine/npm: a registry install, never `curl | sh`.
+          pip install --quiet uv==0.13.13
+          version="${TAG#v}"
+          uvx "abigate@${version}" --version
+          uvx "abigate@${version}" check fixtures/phase2/static_no_interp.elf --target rhel8
