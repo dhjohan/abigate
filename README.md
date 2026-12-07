@@ -43,7 +43,7 @@ abigate inspects build outputs **without executing them** and produces a determi
 
 ## Install / run
 
-The project is not published to crates/PyPI/npm yet; Phase 11 distribution (release binaries, `uvx`, `npx`, GitHub Action, checksums) is being planned. From a checkout:
+The project is not published to crates/PyPI/npm yet: the release pipeline, the `uvx`/`npx` wrappers, and the GitHub Action are built and rehearsed (`docs/phase-11/README.md`), and the first release awaits the manual registry configuration. From a checkout:
 
 ```sh
 cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04
@@ -177,7 +177,7 @@ Fixtures and the target dataset:
 - **Phase 8:** Docker/OCI image archives with whiteout-aware final filesystem — **done** (layer overlay resolution, `docker-image`/`oci-image` formats, layer provenance).
 - **Phase 9:** policy/waivers and SARIF/HTML reports — **done**.
 - **Phase 10:** hardening, fuzzing, benchmarks, release qualification — **done**.
-- **Phase 11:** release binaries, `uvx`, `npx`, GitHub Action, checksums.
+- **Phase 11:** release binaries, `uvx`, `npx`, GitHub Action, checksums — pipeline and wrappers merged; first release pending manual registry setup.
 - **v0.2:** AArch64 and Go `.gopclntab`.
 
 See `WORKFLOW_STATE.md` for current progress, `AGENTS.md` for coding-agent rules, and `docs/git-workflow.md` for the phase-branch/PR process.
