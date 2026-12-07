@@ -395,3 +395,135 @@ jobs:
 
       - name: Publish all wheel files via trusted publishing
         run: twine upload --repository pypi dist/abigate-*-py3-none-*.whl
+
+  build-npm:
+    # npm package rehearsal: packs the root launcher and both platform
+    # packages from the release binaries, installs them as tarballs, and runs
+    # the launcher on every trigger. No environment: a rehearsal never waits
+    # for the release environment's approval rule.
+    name: Build and rehearse npm packages
+    needs: [version-gate, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Verify the version agrees
+        run: |
+          set -euo pipefail
+          cargo="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          npm_root="$(python3 -c 'import json; print(json.load(open("npm/package.json"))["version"])')"
+          if [ "$cargo" != "$npm_root" ]; then
+            echo "::error::Cargo.toml ${cargo} != npm/package.json ${npm_root}"
+            exit 1
+          fi
+
+      - name: Download both built binaries
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          mkdir -p stage
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "abigate-${version}-${target}" --dir stage
+          done
+          chmod 0755 stage/abigate-*
+
+      - name: Stage the binaries into the platform packages
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          install -D -m 0755 "stage/abigate-${version}-x86_64-unknown-linux-musl" npm/platform/linux-x64/bin/abigate
+          install -D -m 0755 "stage/abigate-${version}-aarch64-unknown-linux-musl" npm/platform/linux-aarch64/bin/abigate
+
+      - name: Pack all three packages
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for pkg in npm/platform/linux-x64 npm/platform/linux-aarch64 npm; do
+            (cd "$pkg" && npm pack --pack-destination "$GITHUB_WORKSPACE/dist")
+          done
+          ls -l dist
+
+      - name: Install the tarballs and run the launcher
+        run: |
+          set -euo pipefail
+          root="$(ls dist/abigate-*.tgz | grep -Ev 'linux-(x64|aarch64)' | head -1)"
+          platform="$(ls dist/abigate-linux-x64-*.tgz | head -1)"
+          test -n "$root" && test -n "$platform"
+          rm -rf /tmp/npmtest && mkdir -p /tmp/npmtest
+          (cd /tmp/npmtest && npm init --yes --silent >/dev/null 2>&1)
+          # Absolute tarball paths are file specs; only the root and the
+          # matching platform package are installed (the other platform
+          # package is os/cpu-gated by design and must not install here).
+          (cd /tmp/npmtest && npm install --no-audit --no-fund --no-package-lock \
+            "$GITHUB_WORKSPACE/$root" "$GITHUB_WORKSPACE/$platform")
+          test -x /tmp/npmtest/node_modules/.bin/abigate || { echo "launcher not linked"; exit 1; }
+          set +e
+          /tmp/npmtest/node_modules/.bin/abigate check fixtures/phase2/static_no_interp.elf --target rhel8
+          pass=$?
+          /tmp/npmtest/node_modules/.bin/abigate check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl --target rhel8
+          fail=$?
+          /tmp/npmtest/node_modules/.bin/abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+          incomplete=$?
+          set -e
+          [ "$pass" -eq 0 ] || { echo "PASS fixture did not exit 0"; exit 1; }
+          [ "$fail" -eq 1 ] || { echo "FAIL fixture did not exit 1"; exit 1; }
+          [ "$incomplete" -eq 2 ] || { echo "INCOMPLETE fixture did not exit 2"; exit 1; }
+
+      - name: Upload the packed tarballs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: abigate-npm-packages
+          path: dist/abigate-*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-npm:
+    # The only job that can stage npm packages, and only on a tag: protected
+    # release environment (required reviewer) + NPM_PUBLISH=true + trusted
+    # publishers configured for all three packages by the npm owner (OIDC; no
+    # long-lived token). Publishing is STAGED: the packages land in npm
+    # staging and a human promotes them with a second factor. Prereleases
+    # stage under the `next` dist-tag.
+    name: Stage npm packages for review
+    needs: [version-gate, build-npm]
+    if: github.ref_type == 'tag' && vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download the staged tarballs
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name abigate-npm-packages --dir dist
+          ls -l dist
+
+      # Pinned like cargo-fuzz and twine: move the pin forward when npm's
+      # trusted-publishing support or policy requires it, never drop it.
+      # Trusted publishing and provenance require npm CLI >= 11.5.1.
+      - name: Install pinned npm CLI
+        run: npm install --global --silent npm@11.21.0
+
+      - name: Stage all packages for human approval
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          tag_flag=""
+          case "$version" in
+            *-*) tag_flag="--tag next" ;;
+          esac
+          for pkg in dist/abigate-linux-x64-*.tgz dist/abigate-linux-aarch64-*.tgz dist/abigate-0*.tgz; do
+            npm stage publish "$pkg" $tag_flag
+          done
+          echo "Packages are staged; a human must approve promotion with 2FA (npm stage approve)."

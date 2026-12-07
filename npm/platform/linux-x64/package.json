@@ -1,0 +1,22 @@
+{
+  "name": "@abigate/linux-x64",
+  "version": "0.1.0-alpha.1",
+  "description": "Linux x64 binary for abigate (musl-static)",
+  "license": "MIT OR Apache-2.0",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "bin": {
+    "abigate": "bin/abigate"
+  },
+  "files": [
+    "bin/abigate"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dhjohan/abigate.git"
+  }
+}
