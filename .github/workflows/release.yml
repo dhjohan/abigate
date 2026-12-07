@@ -272,3 +272,126 @@ jobs:
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$tag" dist/*
           fi
+
+  build-wheels:
+    # PyPI wheel rehearsal: builds both tag families per architecture from the
+    # release binaries and runs the packaged launcher on every trigger,
+    # including PRs. No environment: a rehearsal never waits for approval.
+    name: Build PyPI wheels (${{ matrix.target }})
+    needs: [version-gate, build]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch: x86_64
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            arch: aarch64
+            os: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Verify the versions agree
+        run: |
+          set -euo pipefail
+          cargo="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          wheel="$(python3 -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("python/abigate/__init__.py",encoding="utf-8").read()).group(1))')"
+          if [ "$cargo" != "$wheel" ]; then
+            echo "::error::Cargo.toml ${cargo} != python/abigate/__init__.py ${wheel}"
+            exit 1
+          fi
+
+      - name: Download the built binary
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          mkdir -p stage
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "abigate-${version}-${{ matrix.target }}" --dir stage
+          chmod 0755 "stage/abigate-${version}-${{ matrix.target }}"
+
+      - name: Build both wheel tag families
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          mkdir -p dist
+          python3 python/make_wheels.py --bin "${{ matrix.arch }}:stage/abigate-${version}-${{ matrix.target }}" --out dist
+          ls -l dist
+
+      - name: Verify the packaged binary matches the release asset
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          asset="stage/abigate-${version}-${{ matrix.target }}"
+          for wheel in dist/abigate-*-py3-none-*.whl; do
+            unzip -p "$wheel" abigate/_bin/abigate > /tmp/extracted
+            cmp /tmp/extracted "$asset"
+          done
+
+      - name: Run the packaged launcher (exit-code passthrough)
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/wheeltest && mkdir -p /tmp/wheeltest
+          wheel="$(ls dist/abigate-*-py3-none-*.whl | head -1)"
+          unzip -q "$wheel" -d /tmp/wheeltest
+          set +e
+          PYTHONPATH=/tmp/wheeltest python3 -m abigate check fixtures/phase2/static_no_interp.elf --target rhel8
+          pass=$?
+          PYTHONPATH=/tmp/wheeltest python3 -m abigate check fixtures/phase7/wheelpkg_lie-1.2.3-cp311-cp311-manylinux_2_17_x86_64.whl --target rhel8
+          fail=$?
+          PYTHONPATH=/tmp/wheeltest python3 -m abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+          incomplete=$?
+          set -e
+          [ "$pass" -eq 0 ] || { echo "PASS fixture did not exit 0"; exit 1; }
+          [ "$fail" -eq 1 ] || { echo "FAIL fixture did not exit 1"; exit 1; }
+          [ "$incomplete" -eq 2 ] || { echo "INCOMPLETE fixture did not exit 2"; exit 1; }
+
+      - name: Upload the wheels
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: abigate-wheels-${{ matrix.target }}
+          path: dist/abigate-*-py3-none-*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-wheels:
+    # The only job that can publish to PyPI, and only on a tag: protected
+    # release environment (required reviewer) + PYPI_PUBLISH=true + a
+    # PyPI trusted publisher configured by a PyPI owner (OIDC; no long-lived
+    # token). Until the trusted publisher exists there are no credentials,
+    # so this job must not run: the gate below keeps it tag-only.
+    name: Publish wheels to PyPI
+    needs: [version-gate, build-wheels]
+    if: github.ref_type == 'tag' && vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download all wheels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "abigate-wheels-${target}" --dir dist
+          done
+          ls -l dist
+
+      # Pinned like cargo-fuzz: move the pin forward when PyPI's trusted
+      # publishing support or twine's policy requires it, never drop it.
+      - name: Install pinned twine
+        run: pip install --quiet twine==6.1.0
+
+      - name: Publish all wheel files via trusted publishing
+        run: twine upload --repository pypi dist/abigate-*-py3-none-*.whl
