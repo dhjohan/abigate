@@ -1,0 +1,30 @@
+{
+  "name": "abigate",
+  "version": "0.1.0-alpha.1",
+  "description": "Static pre-release compatibility gate for Linux artifacts",
+  "license": "MIT OR Apache-2.0",
+  "os": [
+    "linux"
+  ],
+  "bin": {
+    "abigate": "bin/abigate.js"
+  },
+  "files": [
+    "bin/abigate.js"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@abigate/linux-x64": "0.1.0-alpha.1",
+    "@abigate/linux-aarch64": "0.1.0-alpha.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dhjohan/abigate.git"
+  },
+  "homepage": "https://github.com/dhjohan/abigate#readme",
+  "bugs": {
+    "url": "https://github.com/dhjohan/abigate/issues"
+  }
+}
