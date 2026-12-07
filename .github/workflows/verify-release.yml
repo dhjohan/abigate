@@ -14,6 +14,10 @@ on:
         description: "Release tag to verify (e.g. v0.1.0-alpha.1)"
         required: true
         type: string
+      crates_version:
+        description: "Crate version actually published on crates.io; defaults to the tag version (channels can legitimately be on different versions while publishing is manual)"
+        required: false
+        type: string
       verify_npm:
         description: "Also verify the npm install (requires the platform packages to be published)"
         type: boolean
@@ -83,9 +87,11 @@ jobs:
       - name: Verify cargo install from crates.io
         env:
           TAG: ${{ inputs.tag }}
+          CRATES_VERSION: ${{ inputs.crates_version }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
+          version="${CRATES_VERSION:-${TAG#v}}"
+          version="${version#v}"
           cargo install "abigate" --version "$version" --locked
           "$HOME/.cargo/bin/abigate" --version
           "$HOME/.cargo/bin/abigate" check fixtures/phase2/static_no_interp.elf --target rhel8
