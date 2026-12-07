@@ -1,6 +1,6 @@
 [package]
 name = "abigate"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition = "2021"
 rust-version = "1.88"
 description = "Static pre-release compatibility gate for Linux binaries and packages"
