@@ -30,6 +30,21 @@ MANIFEST = Path(__file__).resolve().parents[1] / "Cargo.toml"
 TAG_FAMILIES = ("manylinux_2_17", "musllinux_1_2")
 
 
+def pep440(version: str) -> str:
+    """Normalize a semver prerelease to the PEP 440 spelling.
+
+    Wheel filenames split on '-', so a raw ``0.1.0-alpha.2`` produces an
+    invalid filename and PyPI rejects the upload with HTTP 400. PEP 440
+    spells the same release ``0.1.0a2``.
+    """
+    match = re.match(r"^(\d+\.\d+\.\d+)-(alpha|beta|rc)\.(\d+)$", version)
+    if not match:
+        return version
+    base, label, number = match.groups()
+    prefix = {"alpha": "a", "beta": "b", "rc": "rc"}[label]
+    return f"{base}{prefix}{number}"
+
+
 def cargo_version() -> str:
     text = MANIFEST.read_text(encoding="utf-8")
     match = re.search(r'^version = "([^"]+)"', text, re.MULTILINE)
@@ -51,7 +66,8 @@ def record_line(name: str, data: bytes) -> str:
     return f"{name},sha256={digest.decode('ascii')},{len(data)}\n"
 
 
-def build_wheel(version: str, arch: str, tag: str, binary: Path, out_dir: Path) -> Path:
+def build_wheel(raw_version: str, arch: str, tag: str, binary: Path, out_dir: Path) -> Path:
+    version = pep440(raw_version)
     dist_tag = f"{tag}_{arch}"
     filename = f"abigate-{version}-py3-none-{dist_tag}.whl"
     wheel_path = out_dir / filename
