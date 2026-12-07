@@ -1,6 +1,6 @@
 {
   "name": "abigate",
-  "version": "0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
   "description": "Static pre-release compatibility gate for Linux artifacts",
   "license": "MIT OR Apache-2.0",
   "os": [
@@ -16,8 +16,8 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@abigate/linux-x64": "0.1.0-alpha.2",
-    "@abigate/linux-aarch64": "0.1.0-alpha.2"
+    "@abigate/linux-x64": "0.1.0-alpha.3",
+    "@abigate/linux-aarch64": "0.1.0-alpha.3"
   },
   "repository": {
     "type": "git",
