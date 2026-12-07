@@ -1,0 +1,59 @@
+name: abigate
+description: >-
+  Run the abigate pre-release compatibility gate on your release artifacts,
+  using the official abigate release binary. Verification happens in this
+  order: (1) the versioned asset and its SHA256SUMS are downloaded into
+  $RUNNER_TEMP (never the workspace, never overwriting user files);
+  (2) the asset's SHA256 is verified against SHA256SUMS BEFORE the binary is
+  made executable or run (verify-then-execute) — this layer proves integrity
+  in transit only; (3) if a GitHub token is present in the environment
+  (GITHUB_TOKEN or GH_TOKEN), the asset's build-provenance attestation is
+  verified with `gh attestation verify` — the layer that ties the asset to
+  this repository's workflow run (repository, workflow, commit, runner);
+  (4) the binary runs and its 0/1/2 exit code is propagated untouched:
+  0 = PASS, 1 = FAIL (the tool found a violation), 2 = INCOMPLETE/error in
+  strict mode (a hard failure by the tool's definition; pass
+  `extra-args: --allow-incomplete` to opt out). Unsupported operating systems
+  or architectures fail fast with a diagnostic; nothing is downloaded for
+  them. No silent fallbacks, no source builds, no credentials required.
+inputs:
+  version:
+    description: 'abigate release version to use, e.g. 0.1.0-alpha.1. Required; there is no "latest" default.'
+    required: true
+  targets:
+    description: 'Comma-separated abigate target IDs passed to --target.'
+    required: false
+    default: rhel8
+  artifact:
+    description: 'Artifact path(s) to check, one per line. Blank lines are ignored; paths with spaces are kept verbatim.'
+    required: true
+  checks:
+    description: 'abigate subcommand to run.'
+    required: false
+    default: check
+  extra-args:
+    description: 'Extra arguments appended after the artifact paths. Whitespace-split; never evaluated by a shell.'
+    required: false
+    default: ''
+  download-base-url:
+    description: >-
+      Base URL the release assets are downloaded from. Defaults to the
+      canonical GitHub release. https is required; plain http is accepted
+      only for loopback addresses (the CI rehearsal). Overriding this URL
+      trusts the new host for both the binary and SHA256SUMS (the checksum
+      is same-origin) — set GITHUB_TOKEN so the attestation layer still
+      protects you.
+    required: false
+    default: https://github.com/dhjohan/abigate/releases/download
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash "${{ github.action_path }}/action.sh"
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_TARGETS: ${{ inputs.targets }}
+        INPUT_ARTIFACT: ${{ inputs.artifact }}
+        INPUT_CHECKS: ${{ inputs.checks }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+        INPUT_DOWNLOAD_BASE_URL: ${{ inputs.download-base-url }}
