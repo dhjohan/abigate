@@ -8,6 +8,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/dhjohan/abigate"
 documentation = "https://docs.rs/abigate"
 readme = "README.md"
+keywords = ["compatibility", "linux", "elf", "glibc", "musl"]
+categories = ["command-line-utilities", "development-tools"]
 include = [
     "/Cargo.toml",
     "/Cargo.lock",
