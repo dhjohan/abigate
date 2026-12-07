@@ -42,6 +42,22 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 10+ | `phase-10-qualification-tighten` | [#72](https://github.com/dhjohan/abigate/pull/72) | merged | `rust_v3_passes_v3` and `ifunc_resolver_v3` exact PASS; musl stays structural for unversioned imports |
 | 10+ | `phase-10-property-generators-v2` | [#73](https://github.com/dhjohan/abigate/pull/73) | merged | deterministic grammar-aware proptest generators, 12 property tests |
 | 10+ | `phase-10-libfuzzer-nightly` | [#74](https://github.com/dhjohan/abigate/pull/74) | merged | fuzz/ detached workspace, five targets, nightly fuzz job 120 s/target, artifacts on failure |
+| 11 | `phase-11-distribution-plan` | [#81](https://github.com/dhjohan/abigate/pull/81) | merged | Phase 11 acceptance record (plan + spike) |
+| 11+ | `phase-11-release-pipeline-v2` | [#82](https://github.com/dhjohan/abigate/pull/82) | merged | tag-triggered release pipeline: musl x86_64/aarch64 builds, dogfood gate, SHA256SUMS, attestation, dry-run rehearsal |
+| 11+ | `phase-11-crates-io` | [#85](https://github.com/dhjohan/abigate/pull/85) | merged | crates.io readiness: 31-file crate, package-include gate, dry-run publish |
+| 11+ | `crates-oidc-token` | [#86](https://github.com/dhjohan/abigate/pull/86) | merged | publish-crates `id-token: write` (OIDC ready state) |
+| 11+ | `split-dryrun-publish` | [#87](https://github.com/dhjohan/abigate/pull/87) | merged | dry-run/publish split: PR rehearsals never wait on the release environment |
+| 11+ | `phase-11-uvx` | [#88](https://github.com/dhjohan/abigate/pull/88) | merged | uvx platform wheels (manylinux + musllinux) with exit-passthrough rehearsal |
+| 11+ | `phase-11-action` | [#89](https://github.com/dhjohan/abigate/pull/89) | merged | consumer GitHub Action: pinned download, checksum-then-attestation, exit passthrough |
+| 11+ | `phase-11-npx` | [#90](https://github.com/dhjohan/abigate/pull/90) | merged | npx platform packages (optionalDependencies), staged publish, exit passthrough |
+| 11 | `phase-11-distribution-plan` | [#81](https://github.com/dhjohan/abigate/pull/81) | merged | Phase 11 acceptance record (plan + spike) |
+| 11+ | `phase-11-release-pipeline-v2` | [#82](https://github.com/dhjohan/abigate/pull/82) | merged | tag-triggered release pipeline: musl x86_64/aarch64 builds, dogfood gate, SHA256SUMS, attestation, dry-run rehearsal |
+| 11+ | `phase-11-crates-io` | [#85](https://github.com/dhjohan/abigate/pull/85) | merged | crates.io readiness: 31-file crate, package-include gate, dry-run publish |
+| 11+ | `crates-oidc-token` | [#86](https://github.com/dhjohan/abigate/pull/86) | merged | publish-crates `id-token: write` (OIDC ready state) |
+| 11+ | `split-dryrun-publish` | [#87](https://github.com/dhjohan/abigate/pull/87) | merged | dry-run/publish split: PR rehearsals never wait on the release environment |
+| 11+ | `phase-11-uvx` | [#88](https://github.com/dhjohan/abigate/pull/88) | merged | uvx platform wheels (manylinux + musllinux) with exit-passthrough rehearsal |
+| 11+ | `phase-11-action` | [#89](https://github.com/dhjohan/abigate/pull/89) | merged | consumer GitHub Action: pinned download, checksum-then-attestation, exit passthrough |
+| 11+ | `phase-11-npx` | [#90](https://github.com/dhjohan/abigate/pull/90) | merged | npx platform packages (optionalDependencies), staged publish, exit passthrough |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -86,12 +102,11 @@ Not implemented yet:
 - proven dispatch-guard recognition (`SAFE_DISPATCHED`); indirect-edge following (GOT/PLT); tail-call edges;
 - system-library provisioning for non-core `DT_NEEDED` outside packages;
 - AArch64 and Go `.gopclntab`;
-- release wrappers: cargo-dist binaries, `uvx`, `npx`, GitHub Action.
+- publishing: the release pipeline, the consumers' wrappers, and their verification gates are built and rehearsed, but no registry trusted publisher is configured and no release has been cut (manual prerequisites and runbook: `docs/phase-11/README.md`).
 
 ## Latest verification
 
-On `main` at fbd6240 (Phase 10 merged, plus the post-Phase-10 follow-ups #70,
-#72, #73, and #74), locally with Rust `1.100.1` on 2026-12-06,
+On `main` at 24bb4d2 (Phase 10 merged, the post-Phase-10 follow-ups #70–#74, and Phase 11 PRs #81–#90), locally with Rust `1.100.1` on 2026-12-07,
 `python scripts/check.py` passed with:
 
 ```text
@@ -114,7 +129,7 @@ dependency purity audit: 38 Linux-target packages, no forbidden native build dep
 policy parity gate: 7 accepted policies match tomllib, 10 rejected policies rejected
 malformed input gate: 256 adversarial cases, 0 violations (outcome mix 129 INCOMPLETE / 81 controlled errors / 40 FAIL / 6 PASS)
 dataset provenance gate: 23 profiles, 15 verified, 8 provisional
-action pin gate: 15 action references pinned to allowlisted commit SHAs
+action pin gate: 33 action references pinned to allowlisted commit SHAs
 ```
 
 CI on the Phase 10 branch also ran the release-blocking `qualification` job:
@@ -148,6 +163,10 @@ verdict FAIL, exit 1: UNGUARDED_ISA on vpbroadcastd, no cet_ibt ANALYSIS_LIMIT
 
 CI: `.github/workflows/ci.yml` runs the unified gate (which now includes the dataset/fixture reproducibility gate, the exact-package-name dependency purity audit, the policy TOML parity gate, the dataset provenance gate, and the GitHub Action pin gate) plus `cargo deny check advisories bans licenses sources` on push and PR to `main`; a pinned `msrv` job checks and tests the workspace on Rust 1.88.0 (the locked-graph MSRV; see release gates) with `--locked`; a `release-smoke` job builds `--release --locked` and runs `abigate --version` without publishing. `.github/workflows/nightly.yml` reports scheduled regressions. Jobs have `timeout-minutes` budgets and least-privilege permissions (`contents: read`; only the nightly issue job has `issues: write`). All third-party actions are pinned to allowlisted commit SHAs; rotation is documented in `docs/ci.md`. Details and rationale: `docs/ci.md`.
 
+Release rehearsal (PR #90's branch, both workflows green): the tag-gated pipeline rehearsed end to end — x86_64 and aarch64 musl builds with the dogfood gate, SHA256SUMS packaging and re-verification, PyPI wheels on both arches, npm packages installed from tarballs with the launcher returning 0/1/2 on PASS/FAIL/INCOMPLETE fixtures, and the crates.io dry-run (the 31-file crate compiled from the packaged copy). Publish jobs stayed tag-only and skipped, as designed.
+
+Release rehearsal (PR #90's branch, both workflows green): the tag-gated pipeline rehearsed end to end — x86_64 and aarch64 musl builds with the dogfood gate, SHA256SUMS packaging and re-verification, PyPI wheels on both arches, npm packages installed from tarballs with the launcher returning 0/1/2 on PASS/FAIL/INCOMPLETE fixtures, and the crates.io dry-run (the 31-file crate compiled from the packaged copy). Publish jobs stayed tag-only and skipped, as designed.
+
 Linux-target dependency purity audit: `cargo tree --locked --all-features --target x86_64-unknown-linux-gnu -e normal,build` matched against exact package names — no `cc`, `cmake`, `pkg-config`, `bindgen`, `nasm-rs`, `vcpkg`, `capstone`, `zstd-sys`, or `libc`. Production deps: `clap`, `serde`, `serde_json`, `object 0.41` (compression disabled), `iced-x86 1.22` (+`lazy_static`), `gimli 0.34` (+`stable_deref_trait`), `flate2` (pure-Rust `miniz_oxide` backend), `ruzstd` (+`twox-hash`).
 
 ## Phase plan status
@@ -165,16 +184,20 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
 | 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
-| 11 — distribution | not started | cargo-dist, uvx, npx, GitHub Action, checksums |
+| 11 — distribution | in progress | release pipeline, crates.io readiness, consumer Action, uvx/npx packages merged (#81–#90); registry trusted publishing (manual) and the first release cut remain |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 10 follow-ups are merged (#70 CET_IBT model correction, #72 qualification
-tightening, #73 property generators, #74 libFuzzer nightly). Next is the first
-nightly libFuzzer campaign (manually dispatched, run 47619648376) and Phase 11
-distribution planning (`docs/phase-11/plan.md`, being prepared in a separate
-PR).
+Phase 10 follow-ups are merged (#70, #72, #73, #74), the libFuzzer campaign
+has run clean (47624080977; see the fuzz log), and Phase 11's machinery is
+merged (#81–#90: release pipeline, crates.io readiness, consumer Action, uvx
+wheels, npx packages). What remains before a release exists is manual and
+yours: configure the registry trusted publishers per
+`docs/phase-11/README.md` (crates.io first; npm's config expires unused after 48
+hours), set `CRATES_IO_PUBLISH`/`NPM_PUBLISH`/`PYPI_PUBLISH`, cut `v0.1.0`, and
+run the consumer verification. Then v0.2 (AArch64 + Go), which also resolves
+the aarch64 half of issue #84.
 
 Run before every PR:
 
@@ -186,6 +209,8 @@ python scripts/check.py
 
 - The declared `rust-version = "1.88"` now matches the verified locked-graph MSRV (`ruzstd 0.9.1` needs 1.87; `gimli 0.34.0` and dev-dep `proptest 1.12.0` need 1.88). The CI `msrv` job verifies 1.88.0.
 - Phase 10 product finding **resolved**: `endbr64` mapped to the unmapped `cet_ibt` CPUID feature, so every distro-built glibc artifact (static or dynamic) reported `ANALYSIS_LIMIT` and `INCOMPLETE` on every target. `fix-cet-ibt-model` corrects the analysis model — `CpuidFeature::CET_IBT` now maps to no requirement (`NON_REQUIREMENT_IGNORED` in `src/cpu.rs`, distinct from `BASELINE_IGNORED`), because iced-x86 reports it only for `endbr64`/`endbr32`, both NOPs unless CET IBT is enforced; `CET_SS` and the shadow-stack instructions stay unmapped. Dataset impact: none (no dataset vocabulary changed); test impact: 5 library tests (including decoded shadow-stack encodings), 2 phase-3 integration tests, 2 fixtures, and a regenerated malformed-input golden. The follow-up qualification-matrix change landed in #72: `rust_v3_passes_v3` and `ifunc_resolver_v3` now expect exact PASS; musl stays structural for unversioned imports.
-- Phase 10 workstream B (coverage-guided fuzz targets): the infrastructure landed in #74 (`phase-10-libfuzzer-nightly`) — the `fuzz/` crate and nightly `fuzz` job are in place; the malformed-input gate remains the local, clang-free invariant checker, and libFuzzer campaigns run only in CI (no local Windows toolchain). The first campaign result is pending — the first run happens on a scheduled nightly or a manual dispatch; no campaign outcome is claimed yet.
+- Phase 10 workstream B (coverage-guided fuzz targets): the infrastructure landed in #74 (`phase-10-libfuzzer-nightly`) — the `fuzz/` crate and nightly `fuzz` job are in place; the malformed-input gate remains the local, clang-free invariant checker, and libFuzzer campaigns run only in CI (no local Windows toolchain). The first campaign (manual dispatch 47624080977) ran all five targets at 120 s each (~37M executions) with no crash, timeout, or OOM — recorded in `docs/phase-10/fuzz-log.md` and explicitly not a crash-freedom claim; scheduled nights since have been green, and the two earlier dispatch failures (the cargo-fuzz pin, then the manifest marker) are closed with their triage in #75.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
+- Release-gate deviation, recorded not silent: the dogfood gate in `release.yml` cannot assert `PASS` on abigate's own binary. The x86_64 leg ships Rust's runtime-guarded `std::arch` intrinsic library, whose avx512/clmul instructions the conservative sweep cannot prove unreachable; the aarch64 leg is `INCOMPLETE` because the analyzer does not support AArch64 yet (`non_x86_elf`, v0.2 scope). The gate therefore blocks only on loader/ABI findings and signal/panic exits, and records the conservative-ISA verdicts. The residual risk — that the gate cannot audit dispatch-guarded paths of the binary it ships — is tracked as issue #84 with candidate analyzer-side fixes, and the revision is recorded in `docs/phase-11/plan.md`.
+- Release-gate deviation, recorded not silent: the dogfood gate in `release.yml` cannot assert `PASS` on abigate's own binary. The x86_64 leg ships Rust's runtime-guarded `std::arch` intrinsic library, whose avx512/clmul instructions the conservative sweep cannot prove unreachable; the aarch64 leg is `INCOMPLETE` because the analyzer does not support AArch64 yet (`non_x86_elf`, v0.2 scope). The gate therefore blocks only on loader/ABI findings and signal/panic exits, and records the conservative-ISA verdicts. The residual risk — that the gate cannot audit dispatch-guarded paths of the binary it ships — is tracked as issue #84 with candidate analyzer-side fixes, and the revision is recorded in `docs/phase-11/plan.md`.
 - Wrapper downloads (Phase 11) must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.

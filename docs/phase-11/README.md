@@ -57,7 +57,10 @@ scanner. The gate therefore **blocks the release only on loader/ABI findings**
 `unresolved-dependency` — the thesis violation the musl-static choice makes
 impossible), on any unexpected exit code (signal/panic/abort), and records
 everything else as operational evidence. `INCOMPLETE` (`exit 2`) and
-conservative-class `FAIL` (`exit 1`) are printed in the build log per run.
+conservative-class `FAIL` (`exit 1`) are printed in the build log per run. On
+aarch64 the `INCOMPLETE` is the analyzer's not-yet-supported-architecture
+answer (`non_x86_elf`, v0.2 scope), not the sweep's conservatism — the two
+legs' reasons are different and the log names them.
 Full reasoning and the revision record: `docs/phase-11/plan.md`.
 
 ## Release runbook

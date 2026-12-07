@@ -151,7 +151,11 @@ Revised gate semantics (what actually blocks a release):
 - and otherwise the verdict is recorded as operational evidence. `INCOMPLETE`
   (`exit 2`) and `FAIL` from the conservative ISA/dispatch classes are the
   tool's honest answer about a nontrivial Rust binary and do not block, so the
-  gate can never pressure someone into weakening the analyzer to ship.
+  gate can never pressure someone into weakening the analyzer to ship. The
+  aarch64 leg's `INCOMPLETE` is a different, simpler reason: the analyzer does
+  not support AArch64 at all yet (`non_x86_elf`, v0.2 scope), so it is
+  honest-incomplete rather than a sweep limitation — recorded here so a log
+  reader does not confuse the two legs.
 
 This
 is the project's own thesis applied to itself: a compatibility gate that
