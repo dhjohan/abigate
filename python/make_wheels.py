@@ -27,6 +27,7 @@ from pathlib import Path
 
 PKG = Path(__file__).resolve().parent / "abigate"
 MANIFEST = Path(__file__).resolve().parents[1] / "Cargo.toml"
+README = Path(__file__).resolve().parents[1] / "README.md"
 TAG_FAMILIES = ("manylinux_2_17", "musllinux_1_2")
 
 
@@ -82,6 +83,10 @@ def build_wheel(raw_version: str, arch: str, tag: str, binary: Path, out_dir: Pa
     entries = [e for e in entries if e[0] != binary_name]
     entries.append((binary_name, binary.read_bytes()))
 
+    readme = README.read_text(encoding="utf-8")
+    if not readme.strip():
+        raise SystemExit(f"repository README is empty: {README} - PyPI would render a blank description")
+
     metadata = (
         "Metadata-Version: 2.1\n"
         "Name: abigate\n"
@@ -89,6 +94,9 @@ def build_wheel(raw_version: str, arch: str, tag: str, binary: Path, out_dir: Pa
         "Summary: Static pre-release compatibility gate for Linux artifacts\n"
         "Requires-Python: >=3.8\n"
         "License: MIT OR Apache-2.0\n"
+        "Description-Content-Type: text/markdown; charset=UTF-8\n"
+        "\n"
+        f"{readme}"
     )
     wheel_meta = (
         "Wheel-Version: 1.0\n"

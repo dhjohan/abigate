@@ -334,6 +334,30 @@ jobs:
             cmp /tmp/extracted "$asset"
           done
 
+      # Regression guard: PyPI renders an empty project page when the wheel
+      # METADATA carries no long description. 0.1.0a4 shipped that way.
+      - name: Verify wheel METADATA carries the README description
+        run: |
+          set -euo pipefail
+          readme_len=$(python3 -c "print(len(open('README.md', encoding='utf-8').read()))")
+          for wheel in dist/abigate-*-py3-none-*.whl; do
+            dist_info="$(unzip -Z1 "$wheel" | grep '\.dist-info/METADATA$' | head -1)"
+            if [ -z "$dist_info" ]; then
+              echo "no dist-info METADATA in $wheel" >&2
+              exit 1
+            fi
+            unzip -p "$wheel" "$dist_info" > /tmp/metadata
+            grep -q "^Description-Content-Type: text/markdown" /tmp/metadata
+            # The embedded description is the METADATA body; compare with the
+            # README read through the same universal-newline reader the wheel
+            # builder uses so host line endings cannot skew the check.
+            body_len=$(python3 -c "d=open('/tmp/metadata','rb').read().decode('utf-8'); print(len(d.split('\n\n',1)[1]))")
+            if [ "$body_len" -ne "$readme_len" ]; then
+              echo "embedded description $body_len bytes differs from the $readme_len-byte README" >&2
+              exit 1
+            fi
+          done
+
       - name: Run the packaged launcher (exit-code passthrough)
         run: |
           set -euo pipefail
