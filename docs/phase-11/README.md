@@ -141,3 +141,40 @@ and re-release per the half-publish runbook above.
   publishing.
 - Every layer is additive; none replaces another, and none of them is
   claimed to be more than it is.
+
+## GitHub Action
+
+```yaml
+- uses: dhjohan/abigate@v1   # v1 is a moving tag; pin the full commit SHA instead
+  with:
+    version: 0.1.0-alpha.1   # required; there is no `latest` default
+    targets: rhel8           # optional, comma-separated
+    artifact: dist/myapp     # one path per line
+  env:
+    GITHUB_TOKEN: ${{ github.token }}   # optional but recommended
+```
+
+In order, the action: maps `runner.os`/`runner.arch` to the release asset
+(`x86_64`/`aarch64` musl builds; anything else fails fast before any
+download); downloads the versioned asset and `SHA256SUMS` into `$RUNNER_TEMP`
+(never the workspace); verifies the SHA256 **before** the binary is made
+executable or run; then runs it and passes its exit code through untouched
+(`0` PASS, `1` FAIL, `2` INCOMPLETE/error in strict mode — a hard failure;
+pass `extra-args: --allow-incomplete` to opt out). It ships no credentials.
+
+What each verification layer proves — and does not prove:
+
+- **SHA256SUMS** (always verified): the asset arrived intact. Integrity in
+  transit only — it ships in the same release, so a compromised release could
+  ship both. It is not provenance.
+- **Attestation** (`gh attestation verify`, with a token in the environment):
+  ties the asset to this repository's workflow run (repository, workflow,
+  commit, runner) — the only layer that speaks to provenance, which is why
+  `GITHUB_TOKEN` is recommended above. Without a token the action says so and
+  continues on the checksum layer alone.
+
+No release exists yet, so the action has not downloaded a real release
+asset; the `action-check` CI job rehearses the full path (download, checksum
+gate, execution, tamper rejection) against a locally built binary over
+loopback HTTP. First real consumer verification happens after the first `v*`
+release.

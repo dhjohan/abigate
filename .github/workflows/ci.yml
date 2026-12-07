@@ -85,3 +85,119 @@ jobs:
 
       - name: Verify expectations
         run: python3 scripts/verify_qualification.py --fixtures fixtures/phase10/qualification --built "$RUNNER_TEMP/qualification" --binary target/debug/abigate
+
+  # Self-contained rehearsal of the repo-root composite action (action.yml).
+  # No release exists yet, so the job builds a release binary, stages it as a
+  # local "release" payload (binary + SHA256SUMS), serves it over loopback
+  # HTTP, and drives the action's entrypoint (action.sh) with the same
+  # INPUT_* environment contract the composite action sets. The `./` local
+  # action reference cannot be used here: scripts/check_action_pins.py rejects
+  # local `uses: ./` references in this workflow, so this job exercises the
+  # identical code path rather than duplicating it. Asserts: (a) the action
+  # runs the tool and exits 0 on a PASS fixture, (b) a tampered checksum is
+  # rejected before execution, (c) an artifact input containing shell
+  # metacharacters is passed through as an argument, never evaluated.
+  action-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Build the release binary
+        run: cargo build --release --locked
+
+      - name: Stage a local release payload and serve it over loopback HTTP
+        id: payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --no-deps --offline --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+          # Layout mirrors the release-download URL shape: <base>/v<version>/<asset>
+          dist="$RUNNER_TEMP/dist/v${version}"
+          mkdir -p "$dist"
+          # The workspace builds a glibc binary on this runner; it stands in
+          # for the musl release asset, which does not exist until the first
+          # tagged release. The download/verify/exec path is identical.
+          cp target/release/abigate "$dist/abigate-${version}-x86_64-unknown-linux-musl"
+          chmod 0755 "$dist/abigate-${version}-x86_64-unknown-linux-musl"
+          (cd "$dist" && sha256sum "abigate-${version}-x86_64-unknown-linux-musl" > SHA256SUMS)
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          nohup python3 -m http.server "$port" --bind 127.0.0.1 --directory "$RUNNER_TEMP/dist" >"$RUNNER_TEMP/http.log" 2>&1 &
+          echo "pid=$!" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 50); do
+            curl -fsS "http://127.0.0.1:${port}/v${version}/SHA256SUMS" >/dev/null && break
+            sleep 0.2
+          done
+          curl -fsS "http://127.0.0.1:${port}/v${version}/SHA256SUMS" >/dev/null
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "port=$port" >> "$GITHUB_OUTPUT"
+          echo "staged abigate-${version}-x86_64-unknown-linux-musl and SHA256SUMS; serving on 127.0.0.1:${port}"
+
+      - name: The action passes on a PASS fixture
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ steps.payload.outputs.version }}
+          INPUT_TARGETS: rhel8
+          INPUT_ARTIFACT: fixtures/phase2/static_no_interp.elf
+          INPUT_CHECKS: check
+          INPUT_EXTRA_ARGS: ''
+          INPUT_DOWNLOAD_BASE_URL: http://127.0.0.1:${{ steps.payload.outputs.port }}
+          GITHUB_TOKEN: ''
+        run: |
+          set -o pipefail
+          bash ./action.sh 2>&1 | tee "$RUNNER_TEMP/action-pass.log"
+          grep -qi 'PASS' "$RUNNER_TEMP/action-pass.log"
+
+      - name: Shell metacharacters in an input are passed through, not evaluated
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ steps.payload.outputs.version }}
+          INPUT_TARGETS: rhel8
+          INPUT_ARTIFACT: '$(touch $RUNNER_TEMP/abigate-pwned)'
+          INPUT_CHECKS: check
+          INPUT_EXTRA_ARGS: ''
+          INPUT_DOWNLOAD_BASE_URL: http://127.0.0.1:${{ steps.payload.outputs.port }}
+          GITHUB_TOKEN: ''
+        run: |
+          set +e
+          bash ./action.sh; code=$?
+          set -e
+          echo "action exit code: ${code}"
+          test "$code" -ne 0
+          test ! -e "$RUNNER_TEMP/abigate-pwned"
+          test ! -e ./abigate-pwned
+          echo "metacharacter input was treated as a literal path; nothing was executed"
+
+      - name: A tampered SHA256SUMS fails the action before the binary runs
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ steps.payload.outputs.version }}
+          INPUT_TARGETS: rhel8
+          INPUT_ARTIFACT: fixtures/phase2/static_no_interp.elf
+          INPUT_CHECKS: check
+          INPUT_EXTRA_ARGS: ''
+          INPUT_DOWNLOAD_BASE_URL: http://127.0.0.1:${{ steps.payload.outputs.port }}
+          GITHUB_TOKEN: ''
+        run: |
+          set -euo pipefail
+          sums="$RUNNER_TEMP/dist/v${{ steps.payload.outputs.version }}/SHA256SUMS"
+          cp "$sums" "$sums.orig"
+          trap 'cp "$sums.orig" "$sums"' EXIT
+          python3 -c "import pathlib; p = pathlib.Path('$sums'); t = p.read_text(); p.write_text('x' + t[1:])"
+          set +e
+          out="$(bash ./action.sh 2>&1)"
+          code=$?
+          set -e
+          printf '%s\n' "$out"
+          cp "$sums.orig" "$sums"
+          trap - EXIT
+          test "$code" -ne 0
+          printf '%s' "$out" | grep -qi 'SHA256'
+          echo "tampered checksum rejected before execution, as required"
+
+      - name: Stop the local release server
+        if: always()
+        shell: bash
+        run: pkill -f "http.server ${{ steps.payload.outputs.port }}" || true
