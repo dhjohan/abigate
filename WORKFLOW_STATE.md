@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-06**
+Last updated: **2026-12-08**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -50,6 +50,14 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 11+ | `phase-11-uvx` | [#88](https://github.com/dhjohan/abigate/pull/88) | merged | uvx platform wheels (manylinux + musllinux) with exit-passthrough rehearsal |
 | 11+ | `phase-11-action` | [#89](https://github.com/dhjohan/abigate/pull/89) | merged | consumer GitHub Action: pinned download, checksum-then-attestation, exit passthrough |
 | 11+ | `phase-11-npx` | [#90](https://github.com/dhjohan/abigate/pull/90) | merged | npx platform packages (optionalDependencies), staged publish, exit passthrough |
+| 11+ | `wheel-description` | [#99](https://github.com/dhjohan/abigate/pull/99) | merged | wheel METADATA embeds the repository README as the PyPI long description; rehearsal asserts embedded/README byte equality |
+| 11+ | `readme-rewrite` | [#100](https://github.com/dhjohan/abigate/pull/100) | merged | README rewrite: problem-first positioning, install routes, verdicts, honest limits |
+| 11+ | `phase11-state` | [#101](https://github.com/dhjohan/abigate/pull/101) | merged | workflow-state dedupe and release reconciliation |
+| 11+ | `alpha5` | [#102](https://github.com/dhjohan/abigate/pull/102) | merged | release bump to `0.1.0-alpha.5`; first description-bearing PyPI release |
+| docs | `readme-version-fix` | [#103](https://github.com/dhjohan/abigate/pull/103) | merged | README pins and Action example corrected to a real release tag |
+| 11+ | `phase-11-alpha6` | [#104](https://github.com/dhjohan/abigate/pull/104) | merged | release-version gate for crate/lockfiles/Python/npm/README; bump to `0.1.0-alpha.6`; required Action `version` documented |
+| docs | `readme-usage-guide` | [#105](https://github.com/dhjohan/abigate/pull/105) | merged | full README command/input/target/exit-code guide plus CLI-vs-README consistency test; adjacent user-facing docs drift fixed |
+| CI | `fix-verify-npm` | [#106](https://github.com/dhjohan/abigate/pull/106) | merged | consumer verifier exercises the documented `npx` path instead of replacing the runner's npm |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -177,22 +185,32 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
 | 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
-| 11 — distribution | in progress | pipeline, consumers, release-version gate, and README usage guide merged (#81–#104 plus follow-ups). `v0.1.0-alpha.6` tagged from `3b712c6`; release run 47972773598 published attested GitHub assets and PyPI `0.1.0a6` with the tagged README embedded. crates.io still has alpha.4 live (alpha.1 yanked for the serde_json advisory) pending manual alpha.6 publish; npm has alpha.4 platform packages and the root pending its hold plus manual alpha.6 publish. |
+| 11 — distribution | done | `v0.1.0-alpha.6` closed on all four channels. GitHub release assets/attestations, crates.io `0.1.0-alpha.6`, PyPI `0.1.0a6`, and npm root/platform `0.1.0-alpha.6` are live. Final consumer verification `48014698860` passed assets, SHA256SUMS, sigstore, cargo install, npx, and uvx on PASS/FAIL/INCOMPLETE fixtures. crates.io alpha.1 remains yanked for the serde_json advisories. Follow-ups for the next release: ship the npm root README and align crates/PyPI metadata with the GitHub README. |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 10 follow-ups are merged (#70, #72, #73, #74), the libFuzzer campaign
-has run clean (47624080977; see the fuzz log), and Phase 11's machinery is
-merged (#81–#90) and now released through `v0.1.0-alpha.6` (tag `3b712c6`,
-release run 47972773598: GitHub assets/attestations and PyPI `0.1.0a6` green).
-The remaining manual steps are: `cargo publish --locked` for alpha.6 from the
-tag checkout, then publish the three alpha.6 npm tarballs after npm's
-unpublished-name hold clears at 2026-12-08 05:54:44 UTC, then dispatch
-`verify-release.yml` for `v0.1.0-alpha.6` with `crates_version=0.1.0-alpha.6`,
-`verify_pypi=true`, and `verify_npm=true`. Only after that four-channel green
-run should this row flip to done. Then v0.2 (AArch64 + Go), which also resolves
-the aarch64 half of issue #84.
+Phase 11 is closed: `v0.1.0-alpha.4`'s registry work and `v0.1.0-alpha.6`
+completed distribution across GitHub, crates.io, PyPI, and npm, and the final
+consumer verification run `48014698860` is green on all four channels. The
+remaining known metadata deltas are intentionally deferred to the next release:
+include the npm root `README.md`, and carry the current GitHub README into a
+new crates/PyPI release because those metadata artifacts are immutable.
+
+The highest-value next feature is Phase 12: bounded direct-branch dispatch-guard
+proof. Start from updated `main` with a focused branch and implement only the
+conservatively recognized direct-branch CPUID subset described in the accepted
+assessment; all IFUNC, global-memory, indirect, unrecovered, truncated, or
+interprocedural dispatch remains `UNKNOWN_DISPATCH`. Do not weaken issue #84's
+dogfood gate to make that work look complete. After that feature passes all
+gates, prepare `v0.1.0-alpha.7` separately through the release-version gate,
+rehearsal, tag, four-channel publish, and consumer verification.
+
+Run before every PR:
+
+```sh
+python scripts/check.py
+```
 
 Run before every PR:
 
