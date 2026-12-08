@@ -194,6 +194,45 @@
       "structural": false
     },
     {
+      "name": "guarded_dispatch_nonstartup_v2",
+      "artifact": "guarded_dispatch_nonstartup.elf",
+      "source": "dispatch_guard_avx2.c",
+      "targets": [
+        "cpu:x86-64-v2"
+      ],
+      "expect": {
+        "verdict_any_of": [
+          "PASS",
+          "FAIL"
+        ],
+        "forbid_violations": true,
+        "forbid_findings": [
+          "abigate.startup-isa-unsupported"
+        ]
+      },
+      "fact": "The dispatch guard sits in an ordinary function that _start never calls, so the guarded AVX2 body is not startup-reachable. A PASS is only reachable when abigate proved the guard, because an unproven site would force INCOMPLETE; a FAIL means the proof did not fire and every AVX2 use stayed reported. Either branch is honest, so the invariant is that the object is never startup-classified and never reports an unguarded AVX2 use.",
+      "structural": false,
+      "note": "The verdict is drift-tolerant on purpose: a real gcc -O2 build produces the idiom, but whether the bounded proof accepts it depends on the emitted control flow, and a gate must never over-claim. Tighten to verdict PASS with require_findings abigate.safe-dispatched once a CI run records the branch this build takes."
+    },
+    {
+      "name": "guarded_dispatch_nonstartup_v3",
+      "artifact": "guarded_dispatch_nonstartup.elf",
+      "source": "dispatch_guard_avx2.c",
+      "targets": [
+        "cpu:x86-64-v3"
+      ],
+      "expect": {
+        "verdict": "PASS",
+        "forbid_violations": true,
+        "forbid_findings": [
+          "abigate.safe-dispatched",
+          "abigate.unknown-dispatch"
+        ]
+      },
+      "fact": "The v3 baseline contains avx2, so the guarded AVX2 body imposes no requirement beyond the target and the dispatch idiom no longer applies to any finding.",
+      "structural": false
+    },
+    {
       "name": "startup_avx2_fails_v2",
       "artifact": "startup_avx2.elf",
       "source": "startup_avx2.c",

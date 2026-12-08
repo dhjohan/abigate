@@ -54,6 +54,8 @@ PHASES = (
     "phase7",
     "phase8",
     "phase9",
+    "phase10",
+    "phase12",
 )
 # Untracked build byproducts that a filesystem walk would otherwise see: the
 # Python generators leave __pycache__, and the pure-Rust zstd packer leaves a

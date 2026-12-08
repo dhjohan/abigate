@@ -32,7 +32,7 @@ CPU analysis must keep these values separate:
 
 - **Declared requirement:** GNU properties, wheel variant declarations, and similar package metadata.
 - **Observed requirement:** all decoded instructions, including optimized implementations selected by dispatch.
-- **Effective unguarded requirement:** instructions not proven safe by a recognized dispatch guard or startup policy.
+- **Effective unguarded requirement:** instructions not proven safe by a recognized dispatch guard or startup policy. Phase 12 proves a bounded subset of direct-branch CPUID/XGETBV guards: a proof covers one site, never the whole artifact, and never applies to a startup path.
 
 Store architecture requirements as feature sets, not only as a single level string. Derive display levels such as `x86-64-v3` from the feature set. Do not collapse unrelated CPU features into a level without preserving the underlying set.
 
@@ -60,7 +60,7 @@ Static analysis cannot prove universal runtime safety. Reports must say:
 
 - “incompatible with target” for concrete loader/ABI/ISA requirements;
 - “may fault if executed” for unguarded instructions outside proven startup paths;
-- “safe dispatched” only for recognized and proven dispatch patterns;
+- “safe dispatched” only for the Phase 12 bounded direct-branch CPUID/XGETBV subset, and never for IFUNC, global-memory, interprocedural, indirect, startup, unrecovered, truncated, capped, or deadline-exhausted dispatch;
 - “analysis incomplete” when coverage or proof is insufficient.
 
 Do not use “certain SIGILL” for arbitrary unguarded functions.

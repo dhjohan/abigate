@@ -17,8 +17,14 @@ is what makes this a gate instead of a rubber stamp:
 * the report verdict must equal the expected verdict, or be one of
   ``verdict_any_of`` when the fact is drift-tolerant;
 * required rule ids must be present and forbidden rule ids absent — every entry
-  that exercises a dispatch idiom forbids ``abigate.safe-dispatched``, because
-  abigate must never claim a dispatch guard it cannot prove;
+  that exercises an *unprovable* dispatch idiom forbids ``abigate.safe-dispatched``,
+  because abigate must never claim a dispatch guard it cannot prove. Entries that
+  exercise the Phase 12 bounded proof instead assert the opposite invariant:
+  ``guarded_dispatch_nonstartup_v2`` accepts only ``PASS`` or ``FAIL`` and
+  ``guarded_dispatch_nonstartup_v3`` accepts only ``PASS``, where a ``PASS`` is
+  reachable only when a proof was actually made, while both forbid the startup
+  classification and any unguarded AVX2 use. An entry that claims a proof therefore
+  has to have earned it;
 * optional structural checks: a finding field (for example a
   ``requirement.namespace`` of ``GLIBCXX`` instead of a pinned version that would
   drift with the runner image) and ``coverage.functions_recovered``.

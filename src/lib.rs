@@ -6,6 +6,7 @@ pub mod cli;
 pub mod cpu;
 pub mod deadline;
 pub mod deps;
+pub mod dispatch;
 pub mod ehframe;
 pub mod elf;
 pub mod error;

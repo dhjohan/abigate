@@ -1,0 +1,1369 @@
+//! Phase 12 bounded direct-branch dispatch-guard proof.
+//!
+//! Phase 5 reports every CPUID/XGETBV or IFUNC dispatch idiom as
+//! `UNKNOWN_DISPATCH`, which is honest but forces ordinary runtime dispatch
+//! code into `INCOMPLETE`. This module proves the subset of dispatch where a
+//! conditional branch on a CPUID or XGETBV result gates every
+//! requirement-bearing instruction of a recovered function, so the evaluator
+//! can show `SAFE_DISPATCHED` evidence for exactly those sites.
+//!
+//! The proof is deliberately narrow and fails closed. It requires recovered
+//! function boundaries, a fully decodable function, direct control flow only,
+//! no unresolved indirect edge anywhere in the object, a recognized
+//! CPUID/XGETBV predicate whose proven feature set covers every
+//! requirement-bearing instruction inside the guarded region, an OS-state
+//! predicate for the AVX feature family, and no alternate entry into the
+//! guarded region. Anything else returns `None`, and the site keeps its
+//! `UNKNOWN_DISPATCH` finding. A proof never claims an artifact is safe on a
+//! target lacking the features; it proves those instructions are unreachable
+//! without the predicate. IFUNC resolvers, global-memory dispatch,
+//! interprocedural and indirect dispatch, startup-path guards, and every
+//! unrecovered, truncated, capped, or deadline-exhausted case stay unproven
+//! by construction.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+
+use crate::cpu;
+use crate::deadline::Deadline;
+use crate::input::{
+    MAX_GUARD_BLOCKS, MAX_GUARD_BYTES, MAX_GUARD_HYPOTHESES, MAX_GUARD_INSTRUCTIONS,
+    MAX_GUARD_PREDICATES, MAX_PREDICATE_WINDOW,
+};
+
+/// One proven dispatch-guard site, emitted as informational evidence only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardProof {
+    pub function: Option<String>,
+    pub guard_va: u64,
+    pub predicate: String,
+    pub covered_features: Vec<String>,
+    pub guarded_ranges: Vec<(u64, u64)>,
+}
+
+/// The function bytes a proof is attempted on, kept free of ELF types so the
+/// proof stays testable in isolation.
+pub struct GuardUnit<'a> {
+    pub data: &'a [u8],
+    pub base_ip: u64,
+    pub function: Option<String>,
+}
+
+/// Object-wide entry analysis that rejects a guarded region with an alternate
+/// entry which bypasses the predicate.
+pub struct GuardContext<'a> {
+    pub call_edges: &'a [(u64, u64)],
+    pub function_starts: &'a BTreeSet<u64>,
+    pub indirect_edges: u32,
+    pub deadline: &'a Deadline,
+}
+
+/// Features every x86-64 CPU provides. An instruction carrying only these is
+/// not requirement-bearing, so it needs no guard proof.
+const BASELINE_FEATURES: &[&str] = &["cmov", "cx8", "fxsr", "mmx", "sse", "sse2"];
+
+const LEAF_1_ECX_BITS: &[(u32, &str)] = &[
+    (0, "sse3"),
+    (9, "ssse3"),
+    (12, "fma"),
+    (13, "cx16"),
+    (19, "sse4_1"),
+    (20, "sse4_2"),
+    (22, "movbe"),
+    (23, "popcnt"),
+    (26, "xsave"),
+    (27, "osxsave"),
+    (28, "avx"),
+    (29, "f16c"),
+];
+
+const LEAF_7_EBX_BITS: &[(u32, &str)] = &[
+    (3, "bmi1"),
+    (5, "avx2"),
+    (8, "bmi2"),
+    (16, "avx512f"),
+    (17, "avx512dq"),
+    (28, "avx512cd"),
+    (30, "avx512bw"),
+    (31, "avx512vl"),
+];
+
+const LEAF_80000001_ECX_BITS: &[(u32, &str)] = &[(0, "lahf_lm"), (5, "lzcnt")];
+
+const XCR0_AVX_STATE: u32 = 0b0110;
+const XCR0_AVX512_STATE: u32 = 0b1110_0000;
+const XCR0_AVX_FAMILY: u32 = XCR0_AVX_STATE | XCR0_AVX512_STATE;
+
+/// The XCR0 state a feature needs from the OS before its instructions can
+/// execute, or `None` when the CPU capability alone is sufficient.
+fn os_state_requirement(feature: &str) -> Option<u32> {
+    match feature {
+        "avx" | "avx2" | "fma" | "f16c" => Some(XCR0_AVX_STATE),
+        "avx512f" | "avx512bw" | "avx512cd" | "avx512dq" | "avx512vl" => Some(XCR0_AVX_FAMILY),
+        _ => None,
+    }
+}
+
+/// Features a proven feature implies, so guarded code may use those too.
+fn implication_closure(feature: &str) -> Vec<String> {
+    let mut names = vec![feature.to_string()];
+    if matches!(
+        feature,
+        "avx2" | "avx512f" | "avx512bw" | "avx512cd" | "avx512dq" | "avx512vl"
+    ) {
+        names.push("avx".to_string());
+    }
+    if matches!(
+        feature,
+        "avx512f" | "avx512bw" | "avx512cd" | "avx512dq" | "avx512vl"
+    ) {
+        names.push("avx512f".to_string());
+    }
+    // The OS can only set CR4.OSXSAVE when the CPU supports XSAVE, so a proven
+    // OSXSAVE also proves the capability the canonical `XGETBV` idiom needs.
+    if feature == "osxsave" {
+        names.push("xsave".to_string());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Map a CPUID leaf, output register and bit mask onto dataset feature names.
+/// `None` when any set bit is outside the curated table, because an uncurated
+/// bit is evidence for no feature.
+fn lookup_bit_features(bits: &[(u32, &str)], mask: u32) -> Option<Vec<String>> {
+    if mask == 0 {
+        return None;
+    }
+    let mut names = Vec::new();
+    for (bit, name) in bits {
+        if mask & (1u32 << *bit) != 0 {
+            names.push((*name).to_string());
+        }
+    }
+    if u32::try_from(names.len()).ok()? != mask.count_ones() {
+        return None;
+    }
+    Some(names)
+}
+
+fn register_name(register: Register) -> &'static str {
+    match register {
+        Register::EAX => "eax",
+        Register::EBX => "ebx",
+        Register::ECX => "ecx",
+        Register::EDX => "edx",
+        _ => "register",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegOriginKind {
+    Cpuid,
+    Xgetbv,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RegOrigin {
+    kind: RegOriginKind,
+    event: usize,
+    register: Register,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CpuEvent {
+    leaf: Option<u64>,
+    subleaf: Option<u64>,
+}
+
+enum PredicateProven {
+    Cpu(Vec<String>),
+    Os(u32),
+}
+
+/// What one recognized predicate proves: CPU capability, or OS state.
+fn predicate_evidence(
+    origin: RegOrigin,
+    tested: Register,
+    bit_mask: u32,
+    events: &[CpuEvent],
+) -> Option<PredicateProven> {
+    if origin.register != tested || bit_mask == 0 {
+        return None;
+    }
+    let event = events.get(origin.event)?;
+    match origin.kind {
+        RegOriginKind::Cpuid => {
+            let leaf = event.leaf?;
+            // Only leaf 7 is subleaf-indexed in the curated table; leaves 1 and
+            // 0x8000_0001 ignore ECX, so a missing subleaf is not evidence.
+            if leaf == 7 && event.subleaf != Some(0) {
+                return None;
+            }
+            let names = if leaf == 1 && tested == Register::ECX {
+                lookup_bit_features(LEAF_1_ECX_BITS, bit_mask)?
+            } else if leaf == 7 && tested == Register::EBX {
+                lookup_bit_features(LEAF_7_EBX_BITS, bit_mask)?
+            } else if leaf == 0x8000_0001 && tested == Register::ECX {
+                lookup_bit_features(LEAF_80000001_ECX_BITS, bit_mask)?
+            } else {
+                return None;
+            };
+            Some(PredicateProven::Cpu(names))
+        }
+        RegOriginKind::Xgetbv => {
+            let mut mapped = 0u32;
+            if bit_mask & XCR0_AVX_STATE == XCR0_AVX_STATE {
+                mapped |= XCR0_AVX_STATE;
+            }
+            if bit_mask & XCR0_AVX512_STATE == XCR0_AVX512_STATE {
+                mapped |= XCR0_AVX512_STATE;
+            }
+            if mapped != bit_mask {
+                return None;
+            }
+            Some(PredicateProven::Os(bit_mask))
+        }
+    }
+}
+
+struct DecodedInstruction {
+    ip: u64,
+    next: u64,
+    flow: FlowControl,
+    target: u64,
+    mnemonic: Mnemonic,
+    kind: [OpKind; 2],
+    register: [Register; 2],
+    immediate: [u64; 2],
+    features: Vec<String>,
+}
+
+fn is_requirement_bearing(instruction: &DecodedInstruction) -> bool {
+    instruction
+        .features
+        .iter()
+        .any(|feature| !BASELINE_FEATURES.contains(&feature.as_str()))
+}
+
+fn immediate_kind(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Immediate8
+            | OpKind::Immediate8_2nd
+            | OpKind::Immediate16
+            | OpKind::Immediate32
+            | OpKind::Immediate64
+            | OpKind::Immediate8to16
+            | OpKind::Immediate8to32
+            | OpKind::Immediate8to64
+            | OpKind::Immediate32to64
+    )
+}
+
+fn register_operand(instruction: &DecodedInstruction, operand: usize) -> Option<Register> {
+    if instruction.kind.get(operand).copied()? != OpKind::Register {
+        return None;
+    }
+    instruction.register.get(operand).copied()
+}
+
+fn immediate_operand(instruction: &DecodedInstruction, operand: usize) -> Option<u64> {
+    if !immediate_kind(instruction.kind.get(operand).copied()?) {
+        return None;
+    }
+    instruction.immediate.get(operand).copied()
+}
+
+fn mask_operand(instruction: &DecodedInstruction, operand: usize) -> Option<u32> {
+    u32::try_from(immediate_operand(instruction, operand)?).ok()
+}
+
+fn conditional_branch(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::Je
+            | Mnemonic::Jne
+            | Mnemonic::Jg
+            | Mnemonic::Jge
+            | Mnemonic::Jl
+            | Mnemonic::Jle
+            | Mnemonic::Ja
+            | Mnemonic::Jae
+            | Mnemonic::Jb
+            | Mnemonic::Jbe
+            | Mnemonic::Jo
+            | Mnemonic::Jno
+            | Mnemonic::Jp
+            | Mnemonic::Jnp
+            | Mnemonic::Js
+            | Mnemonic::Jns
+    )
+}
+
+fn terminal_flow(flow: FlowControl) -> bool {
+    matches!(
+        flow,
+        FlowControl::Return | FlowControl::Interrupt | FlowControl::Exception
+    )
+}
+
+fn decode_instructions(
+    unit: &GuardUnit<'_>,
+    deadline: &Deadline,
+) -> Option<Vec<DecodedInstruction>> {
+    if u64::try_from(unit.data.len()).ok()? > MAX_GUARD_BYTES {
+        return None;
+    }
+    let mut reader = Decoder::with_ip(64, unit.data, unit.base_ip, DecoderOptions::NONE);
+    let mut decoded: Vec<DecodedInstruction> = Vec::new();
+    let mut instruction = Instruction::default();
+    let mut position = 0usize;
+    while position < unit.data.len() {
+        if u64::try_from(decoded.len()).ok()? >= MAX_GUARD_INSTRUCTIONS || deadline.expired() {
+            return None;
+        }
+        if reader.set_position(position).is_err() {
+            return None;
+        }
+        reader.set_ip(unit.base_ip + position as u64);
+        reader.decode_out(&mut instruction);
+        let length = u64::try_from(instruction.len()).ok()?;
+        if instruction.is_invalid() || length == 0 {
+            return None;
+        }
+        let flow = instruction.flow_control();
+        if matches!(
+            flow,
+            FlowControl::IndirectBranch | FlowControl::IndirectCall
+        ) {
+            return None;
+        }
+        let ip = instruction.ip();
+        let next = ip.checked_add(length)?;
+        let mut mapped = BTreeSet::new();
+        let mut unmapped = Vec::new();
+        cpu::map_cpuid_features(instruction.cpuid_features(), &mut mapped, &mut unmapped);
+        cpu::map_mnemonic_features(instruction.mnemonic(), &mut mapped);
+        let mut kind = [OpKind::Register; 2];
+        let mut register = [Register::None; 2];
+        let mut immediate = [0u64; 2];
+        for index in 0..2u32 {
+            let operand = usize::try_from(index).ok()?;
+            let operand_kind = instruction.op_kind(index);
+            *kind.get_mut(operand)? = operand_kind;
+            if operand_kind == OpKind::Register {
+                *register.get_mut(operand)? = instruction.op_register(index);
+            }
+            if immediate_kind(operand_kind) {
+                *immediate.get_mut(operand)? = instruction.immediate(index);
+            }
+        }
+        decoded.push(DecodedInstruction {
+            ip,
+            next,
+            flow,
+            target: instruction.near_branch_target(),
+            mnemonic: instruction.mnemonic(),
+            kind,
+            register,
+            immediate,
+            features: mapped.into_iter().collect(),
+        });
+        position += usize::try_from(length).ok()?;
+    }
+    Some(decoded)
+}
+
+struct BlockGraph {
+    leaders: BTreeMap<u64, usize>,
+    block_of_instruction: Vec<usize>,
+    block_start: Vec<u64>,
+    block_end: Vec<u64>,
+    successor: Vec<Vec<usize>>,
+    entry: usize,
+}
+
+fn build_graph(decoded: &[DecodedInstruction]) -> Option<BlockGraph> {
+    let first = decoded.first()?;
+    let mut ip_to_index: BTreeMap<u64, usize> = BTreeMap::new();
+    for (index, instruction) in decoded.iter().enumerate() {
+        if ip_to_index.insert(instruction.ip, index).is_some() {
+            return None;
+        }
+    }
+    let mut leaders: BTreeSet<u64> = BTreeSet::new();
+    leaders.insert(first.ip);
+    for (index, instruction) in decoded.iter().enumerate() {
+        let branches = matches!(
+            instruction.flow,
+            FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
+        );
+        if branches {
+            if !ip_to_index.contains_key(&instruction.target) {
+                return None;
+            }
+            leaders.insert(instruction.target);
+        }
+        if branches || terminal_flow(instruction.flow) {
+            if let Some(next) = decoded.get(index + 1) {
+                leaders.insert(next.ip);
+            }
+        }
+    }
+    if leaders.len() > MAX_GUARD_BLOCKS {
+        return None;
+    }
+    let leaders: BTreeMap<u64, usize> = leaders
+        .iter()
+        .enumerate()
+        .map(|(position, address)| (*address, position))
+        .collect();
+    let count = leaders.len();
+    let mut block_of_instruction = vec![0usize; decoded.len()];
+    let mut block_start = Vec::with_capacity(count);
+    let mut block_end = Vec::with_capacity(count);
+    let mut current = 0usize;
+    let mut cursor = first.ip;
+    for (index, instruction) in decoded.iter().enumerate() {
+        if let Some(position) = leaders.get(&instruction.ip) {
+            if *position != current {
+                block_start.push(cursor);
+                block_end.push(instruction.ip);
+                current = *position;
+                cursor = instruction.ip;
+            }
+        }
+        *block_of_instruction.get_mut(index)? = current;
+    }
+    block_start.push(cursor);
+    block_end.push(decoded.last()?.next);
+    let mut successor: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (position, instruction) in decoded.iter().enumerate() {
+        let block = *block_of_instruction.get(position)?;
+        if block_end.get(block) != Some(&instruction.next) {
+            continue;
+        }
+        let targets = successor.get_mut(block)?;
+        match instruction.flow {
+            FlowControl::UnconditionalBranch => {
+                let target = *leaders.get(&instruction.target)?;
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+            FlowControl::ConditionalBranch => {
+                let target = *leaders.get(&instruction.target)?;
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+                if let Some(fallthrough) = block_of_instruction.get(position + 1) {
+                    if !targets.contains(fallthrough) {
+                        targets.push(*fallthrough);
+                    }
+                }
+            }
+            flow if !terminal_flow(flow) => {
+                if let Some(fallthrough) = block_of_instruction.get(position + 1) {
+                    if !targets.contains(fallthrough) {
+                        targets.push(*fallthrough);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(BlockGraph {
+        entry: *leaders.get(&first.ip)?,
+        successor,
+        block_start,
+        block_end,
+        block_of_instruction,
+        leaders,
+    })
+}
+
+/// Blocks reachable from the entry when one control-flow edge is removed.
+/// `removed` of `None` yields every reachable block.
+fn reachable_without_edge(graph: &BlockGraph, removed: Option<(usize, usize)>) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::new();
+    let mut queue = vec![graph.entry];
+    seen.insert(graph.entry);
+    while let Some(node) = queue.pop() {
+        for target in graph.successor.get(node).into_iter().flatten() {
+            if removed == Some((node, *target)) {
+                continue;
+            }
+            if seen.insert(*target) {
+                queue.push(*target);
+            }
+        }
+    }
+    seen
+}
+
+#[derive(Clone)]
+struct RegisterState {
+    values: BTreeMap<Register, RegOrigin>,
+    eax_immediate: Option<u64>,
+    ecx_immediate: Option<u64>,
+}
+
+fn advance_register_state(
+    state: &mut RegisterState,
+    instruction: &DecodedInstruction,
+    event: usize,
+) {
+    match instruction.mnemonic {
+        Mnemonic::Mov => {
+            if let (Some(destination), Some(source)) = (
+                register_operand(instruction, 0),
+                register_operand(instruction, 1),
+            ) {
+                if let Some(origin) = state.values.get(&source).copied() {
+                    state.values.insert(destination, origin);
+                } else {
+                    state.values.remove(&destination);
+                }
+            }
+        }
+        Mnemonic::Push => {}
+        _ => {
+            if let Some(destination) = register_operand(instruction, 0) {
+                state.values.remove(&destination);
+            }
+            if instruction.mnemonic == Mnemonic::Xor
+                && register_operand(instruction, 0) == register_operand(instruction, 1)
+            {
+                match register_operand(instruction, 0) {
+                    Some(Register::EAX) => state.eax_immediate = Some(0),
+                    Some(Register::ECX) => state.ecx_immediate = Some(0),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if instruction.mnemonic == Mnemonic::Mov {
+        match (
+            register_operand(instruction, 0),
+            immediate_operand(instruction, 1),
+        ) {
+            (Some(Register::EAX), Some(value)) => state.eax_immediate = Some(value),
+            (Some(Register::ECX), Some(value)) => state.ecx_immediate = Some(value),
+            _ => {}
+        }
+    }
+    if instruction.mnemonic == Mnemonic::Cpuid {
+        state.values = BTreeMap::new();
+        for register in [Register::EAX, Register::EBX, Register::ECX, Register::EDX] {
+            state.values.insert(
+                register,
+                RegOrigin {
+                    kind: RegOriginKind::Cpuid,
+                    event,
+                    register,
+                },
+            );
+        }
+        state.eax_immediate = None;
+        state.ecx_immediate = None;
+    }
+    if instruction.mnemonic == Mnemonic::Xgetbv {
+        state.values = BTreeMap::new();
+        for register in [Register::EAX, Register::EDX] {
+            state.values.insert(
+                register,
+                RegOrigin {
+                    kind: RegOriginKind::Xgetbv,
+                    event,
+                    register,
+                },
+            );
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PredicateSite {
+    branch_index: usize,
+    origin: RegOrigin,
+    bit_mask: u32,
+}
+
+impl PredicateSite {
+    fn describe(&self, events: &[CpuEvent]) -> String {
+        let event = events.get(self.origin.event);
+        let leaf = event.and_then(|event| event.leaf).unwrap_or(0);
+        let subleaf = event.and_then(|event| event.subleaf);
+        let tested = register_name(self.origin.register);
+        let leaf_text = match (leaf, subleaf) {
+            (7, Some(0)) => "cpuid leaf 7 subleaf 0".to_string(),
+            (leaf, _) => format!("cpuid leaf {leaf}"),
+        };
+        match self.origin.kind {
+            RegOriginKind::Cpuid => {
+                format!("{leaf_text} {tested} bits {:#x}", self.bit_mask)
+            }
+            RegOriginKind::Xgetbv => {
+                format!("xgetbv ecx 0 {tested} bits {:#x}", self.bit_mask)
+            }
+        }
+    }
+}
+
+fn predicate_site(
+    decoded: &[DecodedInstruction],
+    branch_index: usize,
+    states: &[RegisterState],
+    events: &[CpuEvent],
+) -> Option<PredicateSite> {
+    let branch = decoded.get(branch_index)?;
+    if !conditional_branch(branch.mnemonic) || branch.flow != FlowControl::ConditionalBranch {
+        return None;
+    }
+    let window = MAX_PREDICATE_WINDOW.min(u64::try_from(branch_index).ok()?);
+    let first = branch_index - usize::try_from(window).ok()?;
+    // iced-x86 exposes ZF-testing branches only as `Je`/`Jne`; the opcodes for
+    // JZ/JNZ and JE/JNE are identical.
+    let tests_zero = matches!(branch.mnemonic, Mnemonic::Je | Mnemonic::Jne);
+    let tests_equality = tests_zero;
+
+    let site = |origin: RegOrigin, bit_mask: u32| PredicateSite {
+        branch_index,
+        origin,
+        bit_mask,
+    };
+
+    for anchor in (first..branch_index).rev() {
+        let instruction = decoded.get(anchor)?;
+        let state = states.get(anchor)?;
+        if anchor + 1 == branch_index {
+            if instruction.mnemonic == Mnemonic::Bt {
+                // `bt reg, imm` carries the bit index, not a mask.
+                if let Some(tested) = register_operand(instruction, 0) {
+                    if let Some(bit) = mask_operand(instruction, 1) {
+                        if bit < 32 {
+                            let mask = 1u32 << bit;
+                            if let Some(origin) = state.values.get(&tested).copied() {
+                                if predicate_evidence(origin, tested, mask, events).is_some() {
+                                    return Some(site(origin, mask));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if tests_zero && instruction.mnemonic == Mnemonic::Test {
+                if let (Some(tested), Some(mask)) = (
+                    register_operand(instruction, 0),
+                    mask_operand(instruction, 1),
+                ) {
+                    if mask != 0 && mask.is_power_of_two() {
+                        if let Some(origin) = state.values.get(&tested).copied() {
+                            if predicate_evidence(origin, tested, mask, events).is_some() {
+                                return Some(site(origin, mask));
+                            }
+                        }
+                    }
+                }
+            }
+            if tests_zero
+                && instruction.mnemonic == Mnemonic::Test
+                && immediate_operand(instruction, 1) == Some(1)
+                && anchor > 0
+            {
+                if let Some(tested) = register_operand(instruction, 0) {
+                    if let Some(shifted) = decoded.get(anchor - 1) {
+                        if shifted.mnemonic == Mnemonic::Shr
+                            && register_operand(shifted, 0) == Some(tested)
+                        {
+                            if let Some(bit) = mask_operand(shifted, 1) {
+                                if bit < 32 {
+                                    // The register still holds the CPUID result
+                                    // before the shift consumes it.
+                                    if let Some(origin) =
+                                        states.get(anchor - 1)?.values.get(&tested).copied()
+                                    {
+                                        let mask = 1u32 << bit;
+                                        if predicate_evidence(origin, tested, mask, events)
+                                            .is_some()
+                                        {
+                                            return Some(site(origin, mask));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if anchor + 2 == branch_index && tests_equality {
+            let compare = decoded.get(anchor + 1)?;
+            if compare.mnemonic == Mnemonic::Cmp
+                && matches!(instruction.mnemonic, Mnemonic::And | Mnemonic::Test)
+            {
+                let mask = mask_operand(instruction, 1);
+                let compared = mask_operand(compare, 1);
+                let tested = register_operand(instruction, 0);
+                if let (Some(mask), Some(compared), Some(tested)) = (mask, compared, tested) {
+                    if mask == compared && register_operand(compare, 0) == Some(tested) {
+                        if let Some(origin) = state.values.get(&tested).copied() {
+                            if predicate_evidence(origin, tested, mask, events).is_some() {
+                                return Some(site(origin, mask));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_predicates(
+    decoded: &[DecodedInstruction],
+    states: &[RegisterState],
+    events: &[CpuEvent],
+) -> Vec<PredicateSite> {
+    let mut predicates = Vec::new();
+    for index in 0..decoded.len() {
+        if let Some(found) = predicate_site(decoded, index, states, events) {
+            predicates.push(found);
+            if predicates.len() >= MAX_GUARD_PREDICATES {
+                break;
+            }
+        }
+    }
+    predicates
+}
+
+fn branch_edge(
+    decoded: &[DecodedInstruction],
+    graph: &BlockGraph,
+    site: &PredicateSite,
+    taken: bool,
+) -> Option<(usize, usize)> {
+    let from = *graph.block_of_instruction.get(site.branch_index)?;
+    let target = *graph.leaders.get(&decoded.get(site.branch_index)?.target)?;
+    if taken {
+        Some((from, target))
+    } else {
+        let fallthrough = *graph.block_of_instruction.get(site.branch_index + 1)?;
+        Some((from, fallthrough))
+    }
+}
+
+/// Feature set a conjunction of CPU-capability and OS-state predicates proves
+/// is available. The XCR0 masks may come from any member of the conjunction.
+fn conjunction_covered(cpu_features: &BTreeSet<String>, os_masks: &[u32]) -> BTreeSet<String> {
+    let mut closure: BTreeSet<String> = BTreeSet::new();
+    for feature in cpu_features {
+        closure.extend(implication_closure(feature));
+    }
+    closure
+        .into_iter()
+        .filter(|feature| match os_state_requirement(feature) {
+            None => true,
+            Some(required) => os_masks.iter().any(|mask| mask & required == required),
+        })
+        .collect()
+}
+
+/// Split a conjunction into the CPU capabilities and the OS-state masks it
+/// proves.
+fn conjunction_evidence(
+    chain: &[PredicateSite],
+    events: &[CpuEvent],
+) -> Option<(BTreeSet<String>, Vec<u32>)> {
+    if chain.is_empty() {
+        return None;
+    }
+    let mut cpu_features: BTreeSet<String> = BTreeSet::new();
+    let mut os_masks: Vec<u32> = Vec::new();
+    for site in chain {
+        match predicate_evidence(site.origin, site.origin.register, site.bit_mask, events)? {
+            PredicateProven::Cpu(names) => cpu_features.extend(names),
+            PredicateProven::Os(mask) => os_masks.push(mask),
+        }
+    }
+    Some((cpu_features, os_masks))
+}
+
+/// Feature set a conjunction of predicates proves is available.
+fn covered_features(chain: &[PredicateSite], events: &[CpuEvent]) -> Option<Vec<String>> {
+    let (cpu_features, os_masks) = conjunction_evidence(chain, events)?;
+    let covered = conjunction_covered(&cpu_features, &os_masks);
+    if covered.is_empty() {
+        return None;
+    }
+    Some(covered.into_iter().collect())
+}
+
+/// True when every path from the function entry to `block` traverses every one
+/// of `edges`.
+fn requires_all_edges(graph: &BlockGraph, block: usize, edges: &[(usize, usize)]) -> bool {
+    edges
+        .iter()
+        .all(|edge| !reachable_without_edge(graph, Some(*edge)).contains(&block))
+}
+
+/// The pass edges of a conjunction hypothesis, one per predicate.
+fn hypothesis_edges(
+    decoded: &[DecodedInstruction],
+    graph: &BlockGraph,
+    chain: &[PredicateSite],
+    taken: &[bool],
+) -> Option<Vec<(usize, usize)>> {
+    let mut edges = Vec::with_capacity(chain.len());
+    for (site, is_taken) in chain.iter().zip(taken.iter()) {
+        edges.push(branch_edge(decoded, graph, site, *is_taken)?);
+    }
+    Some(edges)
+}
+
+/// Every non-empty predicate subset of a chain, shortest first, so the search is
+/// deterministic and prefers the smallest proving conjunction.
+fn chain_subsets(chain_len: usize) -> Vec<Vec<usize>> {
+    let mut subsets = Vec::new();
+    for size in 1..=chain_len {
+        let mut current: Vec<usize> = (0..size).collect();
+        loop {
+            subsets.push(current.clone());
+            let mut position = size;
+            let mut advanced = false;
+            while position > 0 {
+                position -= 1;
+                let next = current.get(position).copied().unwrap_or(0) + 1;
+                if next + (size - 1 - position) < chain_len {
+                    if let Some(slot) = current.get_mut(position) {
+                        *slot = next;
+                    }
+                    for offset in position + 1..size {
+                        let previous = current.get(offset - 1).copied().unwrap_or(0) + 1;
+                        if let Some(slot) = current.get_mut(offset) {
+                            *slot = previous;
+                        }
+                    }
+                    advanced = true;
+                    break;
+                }
+            }
+            if !advanced {
+                break;
+            }
+        }
+    }
+    subsets
+}
+
+struct Hypothesis {
+    chain: Vec<PredicateSite>,
+    taken: Vec<bool>,
+    covered: Vec<String>,
+    proven_blocks: BTreeSet<usize>,
+}
+
+impl Hypothesis {
+    fn ranges(&self, graph: &BlockGraph) -> Vec<(u64, u64)> {
+        let mut ranges: Vec<(u64, u64)> = self
+            .proven_blocks
+            .iter()
+            .filter_map(|block| {
+                let start = graph.block_start.get(*block).copied()?;
+                let end = graph.block_end.get(*block).copied()?;
+                Some((start, end))
+            })
+            .collect();
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in ranges {
+            match merged.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ => merged.push((start, end)),
+            }
+        }
+        merged
+    }
+
+    fn better_than(&self, current: &Hypothesis) -> bool {
+        (self.chain.len(), self.taken.iter().filter(|t| **t).count())
+            < (
+                current.chain.len(),
+                current.taken.iter().filter(|t| **t).count(),
+            )
+    }
+}
+
+/// Evaluate one conjunction hypothesis: a predicate chain plus the polarity of
+/// each predicate's pass edge. Every requirement-bearing instruction must be
+/// reachable only through a subset of those predicates whose conjunction proves
+/// that instruction's features.
+fn evaluate_hypothesis(
+    decoded: &[DecodedInstruction],
+    graph: &BlockGraph,
+    chain: &[PredicateSite],
+    taken: &[bool],
+    events: &[CpuEvent],
+    context: &GuardContext<'_>,
+) -> Option<Hypothesis> {
+    let edges = hypothesis_edges(decoded, graph, chain, taken)?;
+    let covered = covered_features(chain, events)?;
+    let covered_set: BTreeSet<&String> = covered.iter().collect();
+    let subsets = chain_subsets(chain.len());
+
+    let mut proven_blocks: BTreeSet<usize> = BTreeSet::new();
+    let mut proven_uses = 0usize;
+    for (index, instruction) in decoded.iter().enumerate() {
+        if !is_requirement_bearing(instruction) {
+            continue;
+        }
+        let block = *graph.block_of_instruction.get(index)?;
+        let mut proven = false;
+        for subset in &subsets {
+            let chosen: Vec<PredicateSite> = subset
+                .iter()
+                .filter_map(|position| chain.get(*position).cloned())
+                .collect();
+            if chosen.len() != subset.len() {
+                continue;
+            }
+            let subset_edges: Vec<(usize, usize)> = subset
+                .iter()
+                .filter_map(|position| edges.get(*position).copied())
+                .collect();
+            if subset_edges.len() != subset.len() {
+                continue;
+            }
+            let (cpu_features, os_masks) = conjunction_evidence(&chosen, events)?;
+            let subset_covered = conjunction_covered(&cpu_features, &os_masks);
+            if !instruction
+                .features
+                .iter()
+                .all(|feature| subset_covered.contains(feature))
+            {
+                continue;
+            }
+            if !requires_all_edges(graph, block, &subset_edges) {
+                continue;
+            }
+            proven = true;
+            break;
+        }
+        if !proven {
+            return None;
+        }
+        proven_blocks.insert(block);
+        proven_uses += 1;
+    }
+    if proven_uses == 0 {
+        return None;
+    }
+    let _ = covered_set;
+    if alternate_entry(graph, &proven_blocks, context) {
+        return None;
+    }
+    Some(Hypothesis {
+        chain: chain.to_vec(),
+        taken: taken.to_vec(),
+        covered,
+        proven_blocks,
+    })
+}
+
+fn block_of_address(graph: &BlockGraph, address: u64) -> Option<usize> {
+    let position = graph
+        .block_start
+        .binary_search_by(|start| start.cmp(&address))
+        .ok()?;
+    let block = position;
+    let end = *graph.block_end.get(block)?;
+    if address < end {
+        Some(block)
+    } else {
+        None
+    }
+}
+
+/// True when the guarded region can be entered without a predicate: the object
+/// has an unresolved indirect edge, a block starts another recovered function,
+/// or a direct call from outside the guarded region targets it.
+fn alternate_entry(
+    graph: &BlockGraph,
+    guarded: &BTreeSet<usize>,
+    context: &GuardContext<'_>,
+) -> bool {
+    if context.indirect_edges != 0 {
+        return true;
+    }
+    for block in guarded {
+        let Some(start) = graph.block_start.get(*block).copied() else {
+            return true;
+        };
+        if context.function_starts.contains(&start) {
+            return true;
+        }
+        for (caller, target) in context.call_edges {
+            if target != &start {
+                continue;
+            }
+            let inside = block_of_address(graph, *caller)
+                .is_some_and(|caller_block| guarded.contains(&caller_block));
+            if !inside {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Every predicate subset in increasing size, then lexicographic order, so the
+/// search order is deterministic on every host.
+fn predicate_subsets(count: usize) -> Vec<Vec<usize>> {
+    let limit = count.min(MAX_GUARD_PREDICATES);
+    let mut subsets: Vec<Vec<usize>> = Vec::new();
+    for size in 1..=limit {
+        let mut current: Vec<usize> = (0..size).collect();
+        loop {
+            subsets.push(current.clone());
+            let mut position = size;
+            let mut advanced = false;
+            while position > 0 {
+                position -= 1;
+                let next = current.get(position).copied().unwrap_or(0) + 1;
+                if next + (size - 1 - position) < count {
+                    if let Some(slot) = current.get_mut(position) {
+                        *slot = next;
+                    }
+                    for offset in position + 1..size {
+                        let previous = current.get(offset - 1).copied().unwrap_or(0) + 1;
+                        if let Some(slot) = current.get_mut(offset) {
+                            *slot = previous;
+                        }
+                    }
+                    advanced = true;
+                    break;
+                }
+            }
+            if !advanced {
+                break;
+            }
+        }
+    }
+    subsets
+}
+
+#[must_use]
+pub fn prove_guard(unit: &GuardUnit<'_>, context: &GuardContext<'_>) -> Option<GuardProof> {
+    let decoded = decode_instructions(unit, context.deadline)?;
+    if decoded.len() < 2 {
+        return None;
+    }
+    let graph = build_graph(&decoded)?;
+
+    let mut state = RegisterState {
+        values: BTreeMap::new(),
+        eax_immediate: None,
+        ecx_immediate: None,
+    };
+    let mut events: Vec<CpuEvent> = Vec::new();
+    let mut states: Vec<RegisterState> = Vec::with_capacity(decoded.len());
+    for instruction in &decoded {
+        if matches!(instruction.mnemonic, Mnemonic::Cpuid | Mnemonic::Xgetbv) {
+            events.push(CpuEvent {
+                leaf: state.eax_immediate,
+                subleaf: state.ecx_immediate,
+            });
+        }
+        let event = events.len().saturating_sub(1);
+        // The state is captured before the instruction runs, so a predicate on
+        // a register an intermediate `and` clobbers still sees the CPUID origin
+        // that produced it.
+        states.push(state.clone());
+        advance_register_state(&mut state, instruction, event);
+    }
+
+    let predicates = collect_predicates(&decoded, &states, &events);
+    let mut best: Option<Hypothesis> = None;
+    let mut evaluated = 0u64;
+    'subsets: for subset in predicate_subsets(predicates.len()) {
+        let chosen: Vec<PredicateSite> = subset
+            .iter()
+            .filter_map(|index| predicates.get(*index).cloned())
+            .collect();
+        if chosen.len() != subset.len() {
+            continue;
+        }
+        for polarities in 0..(1u32 << chosen.len()) {
+            evaluated += 1;
+            if evaluated > MAX_GUARD_HYPOTHESES {
+                break 'subsets;
+            }
+            let taken: Vec<bool> = (0..chosen.len())
+                .map(|position| polarities & (1u32 << position) != 0)
+                .collect();
+            if let Some(hypothesis) =
+                evaluate_hypothesis(&decoded, &graph, &chosen, &taken, &events, context)
+            {
+                let replace = match &best {
+                    None => true,
+                    Some(current) => hypothesis.better_than(current),
+                };
+                if replace {
+                    best = Some(hypothesis);
+                }
+            }
+        }
+    }
+
+    let hypothesis = best?;
+    let first = hypothesis.chain.first()?;
+    let ranges = hypothesis.ranges(&graph);
+    Some(GuardProof {
+        function: unit.function.clone(),
+        guard_va: decoded.get(first.branch_index)?.ip,
+        predicate: hypothesis
+            .chain
+            .iter()
+            .map(|site| site.describe(&events))
+            .collect::<Vec<_>>()
+            .join(" and "),
+        covered_features: hypothesis.covered,
+        guarded_ranges: ranges,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn instruction_of(mnemonic: Mnemonic) -> DecodedInstruction {
+        DecodedInstruction {
+            ip: 0,
+            next: 0,
+            flow: FlowControl::Next,
+            target: 0,
+            mnemonic,
+            kind: [OpKind::Register; 2],
+            register: [Register::None; 2],
+            immediate: [0; 2],
+            features: Vec::new(),
+        }
+    }
+
+    fn context_for<'a>(
+        function_starts: &'a BTreeSet<u64>,
+        deadline: &'a Deadline,
+        indirect_edges: u32,
+    ) -> GuardContext<'a> {
+        GuardContext {
+            call_edges: &[],
+            function_starts,
+            indirect_edges,
+            deadline,
+        }
+    }
+
+    #[test]
+    fn baseline_instructions_are_not_requirement_bearing() {
+        let mut instruction = instruction_of(Mnemonic::Mov);
+        instruction.features = vec!["sse2".to_string()];
+        assert!(!is_requirement_bearing(&instruction));
+        instruction.features = vec!["sse2".to_string(), "avx2".to_string()];
+        assert!(is_requirement_bearing(&instruction));
+        instruction.features = Vec::new();
+        assert!(!is_requirement_bearing(&instruction));
+    }
+
+    #[test]
+    fn implication_closure_only_lists_implied_features() {
+        assert_eq!(
+            implication_closure("avx2"),
+            vec!["avx".to_string(), "avx2".to_string()]
+        );
+        assert!(!implication_closure("avx2").contains(&"fma".to_string()));
+        assert_eq!(
+            implication_closure("avx512bw"),
+            vec![
+                "avx".to_string(),
+                "avx512bw".to_string(),
+                "avx512f".to_string()
+            ]
+        );
+        assert_eq!(implication_closure("bmi1"), vec!["bmi1".to_string()]);
+    }
+
+    #[test]
+    fn predicate_masks_with_uncurated_bits_prove_nothing() {
+        assert!(lookup_bit_features(LEAF_7_EBX_BITS, 1 << 5).is_some());
+        assert!(lookup_bit_features(LEAF_7_EBX_BITS, 0).is_none());
+        assert!(lookup_bit_features(LEAF_7_EBX_BITS, 1 << 4).is_none());
+        assert!(lookup_bit_features(LEAF_7_EBX_BITS, (1 << 5) | (1 << 4)).is_none());
+    }
+
+    #[test]
+    fn cpuid_predicates_need_the_curated_leaf_and_output_register() {
+        let origin = RegOrigin {
+            kind: RegOriginKind::Cpuid,
+            event: 0,
+            register: Register::EBX,
+        };
+        let events = [CpuEvent {
+            leaf: Some(7),
+            subleaf: Some(0),
+        }];
+        assert!(predicate_evidence(origin, Register::EBX, 1 << 5, &events).is_some());
+        assert!(predicate_evidence(origin, Register::EAX, 1 << 5, &events).is_none());
+        let wrong_leaf = [CpuEvent {
+            leaf: Some(1),
+            subleaf: Some(0),
+        }];
+        assert!(predicate_evidence(origin, Register::EBX, 1 << 5, &wrong_leaf).is_none());
+    }
+
+    #[test]
+    fn xgetbv_predicates_only_prove_mapped_state_bits() {
+        let origin = RegOrigin {
+            kind: RegOriginKind::Xgetbv,
+            event: 0,
+            register: Register::EAX,
+        };
+        let events = [CpuEvent {
+            leaf: None,
+            subleaf: Some(0),
+        }];
+        assert!(predicate_evidence(origin, Register::EAX, XCR0_AVX_STATE, &events).is_some());
+        assert!(predicate_evidence(origin, Register::EAX, 1, &events).is_none());
+        assert!(predicate_evidence(origin, Register::EAX, 0, &events).is_none());
+        assert!(predicate_evidence(origin, Register::EDX, XCR0_AVX_STATE, &events).is_none());
+    }
+
+    #[test]
+    fn avx_family_features_need_os_state_and_bmi_features_do_not() {
+        assert_eq!(os_state_requirement("avx2"), Some(XCR0_AVX_STATE));
+        assert_eq!(os_state_requirement("avx512f"), Some(XCR0_AVX_FAMILY));
+        assert_eq!(os_state_requirement("bmi2"), None);
+    }
+
+    #[test]
+    fn an_empty_function_is_never_proven() {
+        let starts: BTreeSet<u64> = BTreeSet::new();
+        let deadline = Deadline::disabled();
+        let context = context_for(&starts, &deadline, 0);
+        let unit = GuardUnit {
+            data: &[],
+            base_ip: 0x1000,
+            function: Some("fcn".to_string()),
+        };
+        assert!(prove_guard(&unit, &context).is_none());
+    }
+
+    #[test]
+    fn undecodable_function_bytes_are_refused() {
+        let starts: BTreeSet<u64> = BTreeSet::new();
+        let deadline = Deadline::disabled();
+        let context = context_for(&starts, &deadline, 0);
+        let unit = GuardUnit {
+            data: &[0xff, 0xff, 0xff, 0xff],
+            base_ip: 0x1000,
+            function: None,
+        };
+        assert!(prove_guard(&unit, &context).is_none());
+    }
+
+    #[test]
+    fn a_linear_nop_run_has_no_predicate() {
+        let starts: BTreeSet<u64> = BTreeSet::new();
+        let deadline = Deadline::disabled();
+        let context = context_for(&starts, &deadline, 0);
+        let unit = GuardUnit {
+            data: &[0x90; 32],
+            base_ip: 0x1000,
+            function: None,
+        };
+        assert!(prove_guard(&unit, &context).is_none());
+    }
+
+    #[test]
+    fn oversized_functions_are_refused_before_decoding() {
+        let data = vec![0x90u8; 0x90];
+        let starts: BTreeSet<u64> = BTreeSet::new();
+        let deadline = Deadline::disabled();
+        let context = context_for(&starts, &deadline, 0);
+        let unit = GuardUnit {
+            data: &data,
+            base_ip: 0x1000,
+            function: None,
+        };
+        assert!(prove_guard(&unit, &context).is_none());
+    }
+
+    #[test]
+    fn unresolved_indirect_flow_blocks_a_proof() {
+        let starts: BTreeSet<u64> = BTreeSet::new();
+        let deadline = Deadline::disabled();
+        let context = context_for(&starts, &deadline, 3);
+        let unit = GuardUnit {
+            data: &[0x90; 16],
+            base_ip: 0x1000,
+            function: None,
+        };
+        assert!(prove_guard(&unit, &context).is_none());
+    }
+
+    #[test]
+    fn conditional_branch_recognition_excludes_unconditional_flow() {
+        assert!(conditional_branch(Mnemonic::Je));
+        assert!(conditional_branch(Mnemonic::Jae));
+        assert!(!conditional_branch(Mnemonic::Jmp));
+        assert!(!conditional_branch(Mnemonic::Ret));
+        assert!(terminal_flow(FlowControl::Return));
+        assert!(!terminal_flow(FlowControl::Call));
+    }
+
+    #[test]
+    fn subsets_enumerate_every_size_up_to_the_cap() {
+        let subsets = predicate_subsets(0);
+        assert_eq!(subsets, Vec::<Vec<usize>>::new());
+        let subsets = predicate_subsets(2);
+        assert_eq!(subsets, vec![vec![0], vec![1], vec![0, 1]]);
+        let subsets = predicate_subsets(MAX_GUARD_PREDICATES);
+        assert_eq!(subsets.len(), 7);
+    }
+
+    #[test]
+    fn ranges_merge_only_contiguous_blocks() {
+        assert_eq!(
+            guarded_ranges_from(&[(0, 4), (4, 8), (12, 16)]),
+            vec![(0, 8), (12, 16)]
+        );
+    }
+
+    fn guarded_ranges_from(blocks: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let mut merged: Vec<(u64, u64)> = blocks.to_vec();
+        merged.sort_unstable();
+        let mut result: Vec<(u64, u64)> = Vec::new();
+        for (start, end) in merged {
+            match result.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ => result.push((start, end)),
+            }
+        }
+        result
+    }
+
+    #[test]
+    fn register_and_immediate_operand_helpers_are_strict() {
+        let mut instruction = instruction_of(Mnemonic::Bt);
+        instruction.kind = [OpKind::Register, OpKind::Immediate8];
+        instruction.register[0] = Register::EBX;
+        instruction.immediate[1] = 5;
+        assert_eq!(register_operand(&instruction, 0), Some(Register::EBX));
+        assert_eq!(mask_operand(&instruction, 1), Some(5));
+        assert_eq!(register_operand(&instruction, 1), None);
+        assert_eq!(register_operand(&instruction, 0), Some(Register::EBX));
+        assert_eq!(mask_operand(&instruction, 0), None);
+    }
+}

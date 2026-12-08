@@ -8,6 +8,7 @@ use object::{Endianness, SectionFlags};
 
 use crate::cpu;
 use crate::deadline::Deadline;
+use crate::dispatch;
 use crate::ehframe;
 use crate::error::elf_input_error as input_error;
 use crate::error::Result;
@@ -44,6 +45,10 @@ pub struct DispatchIdiom {
     pub start: u64,
     pub cpuid: bool,
     pub xgetbv: bool,
+    /// Phase 12 proof that the idiom's conditional branch gates every
+    /// requirement-bearing instruction of this function. `None` for every
+    /// unproven site, which keeps the `UNKNOWN_DISPATCH` finding.
+    pub proof: Option<crate::dispatch::GuardProof>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +106,10 @@ pub struct InstructionScan {
     pub call_edges: Vec<(u64, u64)>,
     pub unresolved_indirect_edges: u32,
     pub dispatch: Vec<DispatchIdiom>,
+    /// Features observed outside every recovered function range. Such an
+    /// instruction has no function provenance, so no guard proof can cover it
+    /// and the evaluator must keep its `UNGUARDED_ISA` finding.
+    pub linear_region_features: BTreeSet<String>,
     /// Function recovery stopped early because a limit was reached.
     pub functions_capped: bool,
     /// Direct call-edge collection stopped early because `MAX_CALL_EDGES`
@@ -189,6 +198,8 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
                 ));
             };
             function.features.extend(mapped.iter().cloned());
+        } else {
+            scan.linear_region_features.extend(mapped.iter().cloned());
         }
         for feature in &unmapped {
             if !scan.unmapped_features.contains(feature) {
@@ -222,6 +233,7 @@ fn scan_slice(unit: &ScanUnit<'_>, limits: &ScanLimits, scan: &mut InstructionSc
             start: unit.base_ip,
             cpuid: has_cpuid,
             xgetbv: has_xgetbv,
+            proof: None,
         });
     }
     Ok(())
@@ -815,6 +827,58 @@ pub(crate) fn scan_executable_regions<'data>(
             {
                 sample.startup = function.startup;
                 sample.startup_reason = function.startup_reason.clone();
+            }
+        }
+    }
+
+    // Phase 12: prove the dispatch guards. This runs last because a proof needs
+    // the completed direct call-edge set, the final startup classification, and
+    // a scan that stopped for no budget reason. Every disqualifying condition
+    // either skips the function or makes `prove_guard` return `None`, so a
+    // capped, truncated, deadline-exhausted, or unrecovered object keeps all of
+    // its `UNKNOWN_DISPATCH` findings.
+    if !scan.dispatch.is_empty()
+        && !deadline_stopped
+        && !scan.truncated
+        && !scan.functions_capped
+        && !scan.call_edges_capped
+    {
+        let call_edges = scan.call_edges.clone();
+        let function_starts: BTreeSet<u64> = scan.functions.iter().map(|f| f.start).collect();
+        let context = dispatch::GuardContext {
+            call_edges: &call_edges,
+            function_starts: &function_starts,
+            indirect_edges: scan.unresolved_indirect_edges,
+            deadline: &deadline,
+        };
+        for unit in &units {
+            if deadline.expired() {
+                break;
+            }
+            let Some(index) = unit.function_index else {
+                continue;
+            };
+            let Some(function) = scan.functions.get(index) else {
+                continue;
+            };
+            if function.startup
+                || scan.eh_frame_error.is_some()
+                || scan.eh_frame_truncated
+                || scan.duplicate_functions > 0
+            {
+                continue;
+            }
+            let candidate = dispatch::GuardUnit {
+                data: unit.data,
+                base_ip: unit.base_ip,
+                function: unit.function.clone(),
+            };
+            if let Some(proof) = dispatch::prove_guard(&candidate, &context) {
+                for idiom in &mut scan.dispatch {
+                    if idiom.start == unit.base_ip {
+                        idiom.proof = Some(proof.clone());
+                    }
+                }
             }
         }
     }
