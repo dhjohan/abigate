@@ -102,11 +102,12 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          npm install --global --silent npm@11.21.0
+          node --version
+          npm --version
+          npx --version
           version="${TAG#v}"
-          npm install --global --no-audit --no-fund "abigate@${version}"
-          abigate --version
-          abigate check fixtures/phase2/static_no_interp.elf --target rhel8
+          npx --yes "abigate@${version}" --version
+          npx --yes "abigate@${version}" check fixtures/phase2/static_no_interp.elf --target rhel8
 
       - name: Verify uvx install (only when the wheels are published)
         if: ${{ inputs.verify_pypi }}
