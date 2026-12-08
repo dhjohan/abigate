@@ -16,9 +16,9 @@ Static pre-release compatibility gate for Linux artifacts — evidence-backed `P
 ## Install
 
 ```sh
-cargo install abigate --version 0.1.0-alpha.4 --locked        # crates.io
-uvx abigate@0.1.0-alpha.4 --version                          # PyPI
-npx abigate@0.1.0-alpha.4 --version                          # npm
+cargo install abigate --version 0.1.0-alpha.5 --locked        # crates.io
+uvx abigate@0.1.0-alpha.5 --version                          # PyPI
+npx abigate@0.1.0-alpha.5 --version                          # npm
 ```
 
 Signed, checksummed binaries for x86_64 and aarch64 are attached to every GitHub release with build-provenance attestations.
@@ -46,13 +46,17 @@ Exit codes: `0` pass or allowed, `1` violation, `2` invalid input or strict inco
 ## In CI
 
 ```yaml
-- uses: dhjohan/abigate@v1
+- uses: dhjohan/abigate@v0.1.0-alpha.5
   with:
     artifact: ./dist/myapp.tar.gz
     targets: rhel8,debian12,x86-64-v2
 ```
 
-Downloads are pinned and checksum-verified before execution, and provenance is verified when a token is available. No `curl | sh`, anywhere.
+The version is pinned deliberately here, as everywhere else in this README:
+release tags are immutable, so a workflow can't be switched under your
+pipeline between runs. Downloads are pinned and checksum-verified before
+execution, and provenance is verified when a token is available. No
+`curl | sh`, anywhere.
 
 ## Honest limits
 
