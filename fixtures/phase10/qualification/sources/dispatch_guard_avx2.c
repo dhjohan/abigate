@@ -8,15 +8,27 @@
  * __builtin_cpu_supports: this artifact is freestanding, so libgcc's
  * __cpu_model does not exist, and global-memory dispatch is outside what abigate
  * analyzes. Everything around the guard - the bit tests, the branches, the
- * inlined AVX2 body, and the scalar fallback - is ordinary gcc output at -O2.
+ * inlined AVX body, and the scalar fallback - is ordinary gcc output at -O2.
  *
- * The AVX2 body is force-inlined into the guarded branch rather than kept in a
- * separate function, because a call would leave an unguarded AVX2 function
+ * The input is a static const array on purpose. An earlier revision built the
+ * payload array at runtime, and gcc -O2 vectorized that initialization into
+ * VEX-128 instructions that sit before the guard, which made the object
+ * unprovable for a reason that has nothing to do with dispatch. The payload is
+ * therefore read from immutable storage so the only feature-bearing
+ * instructions in the function are the guarded ones.
+ *
+ * The AVX body is force-inlined into the guarded branch rather than kept in a
+ * separate function, because a call would leave an unguarded AVX function
  * beside the guarded one and the guarded-only proof could not apply to the
  * whole object. */
 
 #include <immintrin.h>
 #include <stddef.h>
+
+static const float qualification_input[16] = {
+    0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  2.5f,  3.0f,  3.5f,
+    4.0f,  4.5f,  5.0f,  5.5f,  6.0f,  6.5f,  7.0f,  7.5f,
+};
 
 unsigned int qualification_dispatched_result;
 
@@ -41,7 +53,11 @@ __attribute__((naked, used)) void _start(void) {
 /* The three predicates a real dispatcher checks, in the canonical order:
  * CPU capability, then OS state, then the feature bit itself. */
 
-static inline unsigned int cpuid_leaf(unsigned int leaf, unsigned int subleaf, unsigned int register_index) {
+static inline unsigned int cpuid_leaf(
+    unsigned int leaf,
+    unsigned int subleaf,
+    unsigned int register_index
+) {
     unsigned int eax;
     unsigned int ebx;
     unsigned int ecx;
@@ -50,6 +66,7 @@ static inline unsigned int cpuid_leaf(unsigned int leaf, unsigned int subleaf, u
         "cpuid"
         : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
         : "a"(leaf), "c"(subleaf));
+    (void)ebx;
     (void)ecx;
     (void)edx;
     switch (register_index) {
@@ -95,18 +112,10 @@ static inline float sum_avx2(const float *restrict values, size_t count) {
 
 __attribute__((noinline, used))
 static void dispatched_payload(void) {
-    volatile float data[16];
-    for (int index = 0; index < 16; ++index) {
-        data[index] = (float)index * 0.5f;
-    }
     if (avx2_state_ready()) {
         qualification_dispatched_result =
-            (unsigned int)sum_avx2((const float *)data, 16) + 1u;
+            (unsigned int)sum_avx2(qualification_input, 16) + 1u;
         return;
     }
-    float total = 0.0f;
-    for (int index = 0; index < 16; ++index) {
-        total += data[index];
-    }
-    qualification_dispatched_result = (unsigned int)total + 2u;
+    qualification_dispatched_result = 0u;
 }

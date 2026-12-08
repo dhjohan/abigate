@@ -54,6 +54,7 @@ const PROVEN: &[&str] = &[
     "guard_multi_use_avx2.elf",
     "guard_extended_lzcnt.elf",
     "guard_with_baseline_neighbour.elf",
+    "guard_compiler_shapes.elf",
 ];
 
 /// Every object whose dispatch must stay unproven. Two fixtures are absent by

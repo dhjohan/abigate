@@ -407,6 +407,40 @@ def lzcnt_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
     return asm.assemble()
 
 
+
+def compiler_shaped_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """The De Morgan shape a real compiler emits: invert, then `and`/`test`.
+
+    gcc -O2 turns ``(ecx & mask) != mask`` into ``not ecx; and ecx, mask; jne``
+    and tests the low byte of the inverted XCR0 with ``test al, imm``. A plain
+    multi-bit ``and`` with ``jne`` is an "any bit set" test that proves nothing,
+    so the inversion is what makes the multi-bit mask sound here.
+    """
+    asm = Asm()
+    asm.emit("mov eax, 1", mov_eax(1))
+    asm.emit("cpuid leaf 1", cpuid())
+    asm.emit("not ecx", bytes([0xF7, 0xD1]))
+    asm.emit("and ecx, osxsave|avx", and_reg_imm32("ecx", 0x1800_0000))
+    asm.branch("jne skip os", bytes([0x0F, 0x85]), "skip")
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("xgetbv", xgetbv())
+    asm.emit("not eax", bytes([0xF7, 0xD0]))
+    asm.emit("test eax, xcr0 ymm", bytes([0xA9]) + struct.pack("<I", 6))
+    asm.branch("jne skip state", bytes([0x0F, 0x85]), "skip")
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("and ebx, avx2", and_reg_imm8("ebx", 0x20))
+    asm.branch("jne skip leaf7", bytes([0x0F, 0x85]), "skip")
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    asm.label("skip")
+    asm.emit("ret skip", RET)
+    return asm.assemble()
+
+
 def code(guard: tuple[bytes, dict[str, int]]) -> bytes:
     """The assembled bytes of a guard, dropping its label table."""
     return guard[0]
@@ -469,6 +503,20 @@ def main() -> int:
             [
                 ("dispatch_avx2", code(canonical_os_and_avx2_guard([AVX2]))),
                 ("plain", BASELINE_FUNCTION),
+            ],
+            entry=0,
+        ),
+    )
+    # Positive: the inverted `not`/`and`/`test` shapes a real compiler emits,
+    # including the multi-bit mask that an inversion is what makes sound.
+    write(
+        "guard_compiler_shapes.elf",
+        build_elf(
+            [
+                (
+                    "dispatch_compiler_shapes",
+                    code(compiler_shaped_guard([AVX2])),
+                )
             ],
             entry=0,
         ),

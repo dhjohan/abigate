@@ -159,6 +159,19 @@ fn register_name(register: Register) -> &'static str {
     }
 }
 
+/// The 32-bit register a byte or word operand aliases. A compiler is free to
+/// test the low byte of a register it just inverted, so an 8-bit or 16-bit
+/// operand must resolve to the same CPUID output register.
+fn widened_register(register: Register) -> Register {
+    match register {
+        Register::AL | Register::AX | Register::AH => Register::EAX,
+        Register::BL | Register::BX | Register::BH => Register::EBX,
+        Register::CL | Register::CX | Register::CH => Register::ECX,
+        Register::DL | Register::DX | Register::DH => Register::EDX,
+        other => other,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RegOriginKind {
     Cpuid,
@@ -529,7 +542,11 @@ fn advance_register_state(
                 }
             }
         }
-        Mnemonic::Push => {}
+        // `push` writes memory only, and `not` inverts a register without losing where
+        // it came from, so the inverted value still carries the CPUID origin and
+        // the following `and`/`test` can be read as a predicate over the
+        // original bits. Neither disturbs the value map.
+        Mnemonic::Push | Mnemonic::Not => {}
         _ => {
             if let Some(destination) = register_operand(instruction, 0) {
                 state.values.remove(&destination);
@@ -655,14 +672,34 @@ fn predicate_site(
                     }
                 }
             }
-            if tests_zero && instruction.mnemonic == Mnemonic::Test {
+            if tests_zero
+                && matches!(instruction.mnemonic, Mnemonic::And | Mnemonic::Test)
+                && !(instruction.mnemonic == Mnemonic::Test
+                    && immediate_operand(instruction, 1) == Some(1))
+            {
+                // `and`/`test` over a CPUID or XGETBV result. A single-bit mask
+                // is a plain bit test; a multi-bit mask only means "every bit is
+                // set" after a preceding `not`, because a plain `and reg, mask`
+                // with `jne` is an "any bit set" test that proves nothing.
                 if let (Some(tested), Some(mask)) = (
                     register_operand(instruction, 0),
                     mask_operand(instruction, 1),
                 ) {
-                    if mask != 0 && mask.is_power_of_two() {
-                        if let Some(origin) = state.values.get(&tested).copied() {
-                            if predicate_evidence(origin, tested, mask, events).is_some() {
+                    let widened = widened_register(tested);
+                    let inverted = anchor > 0
+                        && decoded.get(anchor - 1).is_some_and(|previous| {
+                            previous.mnemonic == Mnemonic::Not
+                                && register_operand(previous, 0)
+                                    .is_some_and(|register| widened_register(register) == widened)
+                        });
+                    let usable = if inverted {
+                        mask != 0
+                    } else {
+                        mask != 0 && mask.is_power_of_two()
+                    };
+                    if usable {
+                        if let Some(origin) = state.values.get(&widened).copied() {
+                            if predicate_evidence(origin, widened, mask, events).is_some() {
                                 return Some(site(origin, mask));
                             }
                         }
