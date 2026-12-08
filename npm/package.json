@@ -2,6 +2,14 @@
   "name": "abigate",
   "version": "0.1.0-alpha.6",
   "description": "Static pre-release compatibility gate for Linux artifacts",
+  "keywords": [
+    "compatibility",
+    "linux",
+    "elf",
+    "glibc",
+    "musl",
+    "ci"
+  ],
   "license": "MIT OR Apache-2.0",
   "os": [
     "linux"
@@ -10,7 +18,8 @@
     "abigate": "bin/abigate.js"
   },
   "files": [
-    "bin/abigate.js"
+    "bin/abigate.js",
+    "README.md"
   ],
   "engines": {
     "node": ">=18"
