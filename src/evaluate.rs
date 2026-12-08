@@ -1241,25 +1241,37 @@ fn evaluate_observed_isa(
     if affected_unguarded.is_empty() {
         return;
     }
-    let missing_set = missing_features(
-        profiles,
-        &affected_unguarded,
-        &scan.observed_features,
-        Some(startup_features),
-    );
-    let missing: Vec<String> = missing_set.iter().cloned().collect();
+    let proven = proven_guarded_features(scan);
     let effective_features: BTreeSet<String> = scan
         .observed_features
         .difference(startup_features)
+        .filter(|feature| !proven.contains(*feature))
         .cloned()
         .collect();
+    if effective_features.is_empty() {
+        return;
+    }
+    let missing_set = missing_features(
+        profiles,
+        &affected_unguarded,
+        &effective_features,
+        Some(startup_features),
+    );
+    if missing_set.is_empty() {
+        return;
+    }
+    let missing: Vec<String> = missing_set.iter().cloned().collect();
     let effective_level = cpu::observed_level_for(&effective_features).map(str::to_string);
     // Evidence must point at an instruction that is actually unsupported on an
-    // affected target, not merely the first feature-carrying instruction.
-    let sample = scan
-        .samples
-        .iter()
-        .find(|sample| !sample.startup && sample.features.iter().any(|f| missing_set.contains(f)));
+    // affected target, not merely the first feature-carrying instruction, and
+    // never at one inside a proven guarded range.
+    let sample = scan.samples.iter().find(|sample| {
+        !sample.startup
+            && sample
+                .features
+                .iter()
+                .any(|feature| missing_set.contains(feature))
+    });
     let (example, features_used, location) = match sample {
         Some(sample) => (
             format!(
@@ -1299,6 +1311,45 @@ fn evaluate_observed_isa(
             targets: affected_unguarded,
         },
     );
+}
+
+/// Features whose every observed use in this object is inside a proven
+/// dispatch guard. A feature stays unproven when any of its uses sits in a
+/// function without a proof, in a startup function, or outside every recovered
+/// function range, because a partial guard proves nothing about the whole
+/// object.
+fn proven_guarded_features(scan: &crate::scan::InstructionScan) -> BTreeSet<String> {
+    let mut proven: BTreeSet<String> = BTreeSet::new();
+    for idiom in &scan.dispatch {
+        let Some(proof) = idiom.proof.as_ref() else {
+            continue;
+        };
+        for feature in &proof.covered_features {
+            if proven.contains(feature)
+                || scan.startup_features.contains(feature)
+                || scan.linear_region_features.contains(feature)
+            {
+                continue;
+            }
+            let covered = scan.functions.iter().all(|function| {
+                if !function.features.contains(feature) {
+                    return true;
+                }
+                if function.startup {
+                    return false;
+                }
+                scan.dispatch.iter().any(|other| {
+                    other.proof.as_ref().is_some_and(|proof| {
+                        proof.covered_features.contains(feature) && other.start == function.start
+                    })
+                })
+            });
+            if covered {
+                proven.insert(feature.clone());
+            }
+        }
+    }
+    proven
 }
 
 fn evaluate_dispatch(
@@ -1341,6 +1392,32 @@ fn evaluate_dispatch(
             .function
             .clone()
             .unwrap_or_else(|| format!("{:#x}", idiom.start));
+        if let Some(proof) = idiom.proof.as_ref() {
+            push_finding_at(
+                findings,
+                paths,
+                FindingDraft {
+                    class: FindingClass::SafeDispatched,
+                    severity: Severity::Info,
+                    evidence: format!(
+                        "{kind} idiom in function {function} at {:#x} is guarded by {}; abigate proved every path to the guarded range {} only reaches it through that predicate, so [{}] cannot execute on a target lacking it (bounded proof: other dispatch in this object may still be unproven)",
+                        idiom.start,
+                        proof.predicate,
+                        describe_ranges(&proof.guarded_ranges),
+                        proof.covered_features.join(", ")
+                    ),
+                    requirement: None,
+                    location: Some(Location {
+                        file_offset: None,
+                        virtual_address: Some(proof.guard_va),
+                        section: None,
+                        symbol_or_function: proof.function.clone(),
+                    }),
+                    targets: affected.clone(),
+                },
+            );
+            continue;
+        }
         push_finding(
             findings,
             paths,
@@ -1354,6 +1431,14 @@ fn evaluate_dispatch(
             affected.clone(),
         );
     }
+}
+
+fn describe_ranges(ranges: &[(u64, u64)]) -> String {
+    ranges
+        .iter()
+        .map(|(start, end)| format!("{start:#x}-{end:#x}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn build_target_verdicts(

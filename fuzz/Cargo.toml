@@ -35,3 +35,7 @@ path = "fuzz_targets/ehframe_fde.rs"
 [[bin]]
 name = "package_meta"
 path = "fuzz_targets/package_meta.rs"
+
+[[bin]]
+name = "dispatch_guard"
+path = "fuzz_targets/dispatch_guard.rs"

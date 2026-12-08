@@ -207,7 +207,7 @@ The version is pinned deliberately here, as everywhere else in this README: rele
 ## Honest limits
 
 - **Analysis coverage is x86-64 ELF for now.** Release binaries run on x86_64 and aarch64 Linux hosts, but analyzing AArch64 artifacts and Go `.gopclntab` is the next milestone (v0.2); today those inputs are `INCOMPLETE`, not passes.
-- **Dispatch is conservative** by design: CPUID/IFUNC paths report `UNKNOWN_DISPATCH` rather than a fabricated "safe".
+- **Dispatch is conservative** by design: CPUID/IFUNC paths report `UNKNOWN_DISPATCH` rather than a fabricated "safe". abigate recognizes a bounded subset of direct-branch CPUID/XGETBV dispatch guards - where a conditional branch on a CPUID or XGETBV result provably gates every requirement-bearing instruction of a recovered function - and reports those proven sites as informational `SAFE_DISPATCHED` evidence that never changes a verdict. IFUNC, global-memory, interprocedural, indirect, startup, unrecovered, truncated, capped, and deadline-exhausted dispatch all stay `UNKNOWN_DISPATCH`.
 - **Unknowns stay loud**: unversioned musl imports and some symbol-presence questions surface as `INCOMPLETE`, not as passes.
 - **This is compatibility evidence, not a universal runtime-safety guarantee.** It proves what was analyzed; it never executes the artifact to prove what will happen on a specific machine.
 

@@ -15,6 +15,7 @@ FIXTURE_GENERATORS = (
     ROOT / "fixtures" / "phase6" / "make_archive_fixtures.py",
     ROOT / "fixtures" / "phase7" / "make_package_fixtures.py",
     ROOT / "fixtures" / "phase8" / "make_image_fixtures.py",
+    ROOT / "fixtures" / "phase12" / "make_elf_fixtures.py",
 )
 GENERATED_PATHS = (
     "data/targets/dataset.json",

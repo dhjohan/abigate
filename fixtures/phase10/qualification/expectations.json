@@ -451,6 +451,48 @@
       },
       "fact": "The musl loader cannot run on a glibc target: the interpreter classification must reject a musl interpreter for the rhel8 glibc profile.",
       "structural": false
+    },
+    {
+      "name": "guarded_dispatch_nonstartup_v2",
+      "artifact": "guarded_dispatch_nonstartup.elf",
+      "source": "dispatch_guard_avx2.c",
+      "targets": [
+        "cpu:x86-64-v2"
+      ],
+      "expect": {
+        "verdict_any_of": [
+          "PASS",
+          "FAIL"
+        ],
+        "require_findings": [
+          "abigate.unknown-dispatch"
+        ],
+        "forbid_findings": [
+          "abigate.safe-dispatched",
+          "abigate.startup-isa-unsupported"
+        ]
+      },
+      "fact": "The dispatch guard sits in an ordinary function that _start never calls, so the guarded AVX2 body is not startup-reachable. A PASS would mean the bounded proof accepted the emitted control flow; a FAIL means the idiom is recognized but not proven, so every AVX2 use stays reported. Both branches are honest, so the verdict is drift-tolerant and the invariant is that the object never claims an unearned proof and is never startup-classified.",
+      "structural": false,
+      "note": "Diagnosed against the built artifact. The first revision of the source initialized its payload array at runtime, and gcc -O2 vectorized that initialization into VEX-128 instructions that sit before the guard, so the object could not be proven for a reason unrelated to dispatch: CI run 48180686219 recorded FAIL with abigate.unknown-dispatch and abigate.unguarded-isa, and the first ungapped instruction was a VEX_Vxorps at the function entry. The source now reads immutable input storage, so the only feature-bearing instructions in the function are the guarded ones. The entry stays drift-tolerant until a CI run records which branch the revised build takes, because a gate must never over-claim."
+    },
+    {
+      "name": "guarded_dispatch_nonstartup_v3",
+      "artifact": "guarded_dispatch_nonstartup.elf",
+      "source": "dispatch_guard_avx2.c",
+      "targets": [
+        "cpu:x86-64-v3"
+      ],
+      "expect": {
+        "verdict": "PASS",
+        "forbid_violations": true,
+        "forbid_findings": [
+          "abigate.safe-dispatched",
+          "abigate.unknown-dispatch"
+        ]
+      },
+      "fact": "The v3 baseline contains avx2, so the guarded AVX2 body imposes no requirement beyond the target and the dispatch idiom no longer applies to any finding.",
+      "structural": false
     }
   ]
 }

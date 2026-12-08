@@ -127,7 +127,7 @@ fn raw_notes(path: &Path, facts: &ElfFacts) -> Vec<String> {
         ));
     }
     notes.push(
-        "Phase 5 follows direct call edges for startup reachability and reports CPUID/XGETBV/IFUNC idioms as UNKNOWN_DISPATCH; guard proof is a later phase"
+        "Phase 5 follows direct call edges for startup reachability and reports CPUID/XGETBV/IFUNC idioms as UNKNOWN_DISPATCH, except the Phase 12 bounded direct-branch guard proof, whose proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH"
             .to_string(),
     );
     notes
