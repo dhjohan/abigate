@@ -83,6 +83,20 @@ jobs:
       - name: Build qualification fixtures
         run: QUALIFICATION_OUT="$RUNNER_TEMP/qualification" bash fixtures/phase10/qualification/build.sh
 
+      # The built corpus is a build output, so it never enters the repository.
+      # It is uploaded so a failing expectation can be diagnosed locally with
+      # the same compiler that produced it instead of by guessing at codegen.
+      - name: Upload the built qualification corpus
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-corpus
+          path: |
+            ${{ runner.temp }}/qualification/*.elf
+            ${{ runner.temp }}/qualification/provenance.json
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Verify expectations
         run: python3 scripts/verify_qualification.py --fixtures fixtures/phase10/qualification --built "$RUNNER_TEMP/qualification" --binary target/debug/abigate
 
