@@ -365,6 +365,45 @@ fn check_help_exits_0_with_options() {
 }
 
 #[test]
+fn readme_documents_every_public_check_flag() {
+    let output = abigate()
+        .args(["check", "--help"])
+        .output()
+        .expect("run abigate check help");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let readme = include_str!("../README.md");
+
+    for command in [
+        "abigate --help",
+        "abigate --version",
+        "abigate check --help",
+        "abigate check <artifact...> --target <target...> [options]",
+    ] {
+        assert!(readme.contains(command), "README.md is missing: {command}");
+    }
+
+    let mut missing = Vec::new();
+    for token in stdout.split_whitespace() {
+        if !token.starts_with("--")
+            || !token
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        {
+            continue;
+        }
+        if !readme.contains(token) {
+            missing.push(token.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "README.md does not document public check flags: {}",
+        missing.join(", ")
+    );
+}
+
+#[test]
 fn human_scorecard_shows_required_and_provided_columns() {
     let output = abigate()
         .args([

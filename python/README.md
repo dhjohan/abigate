@@ -27,16 +27,18 @@ the audited dependency graph) from the release binaries produced by
 
 One release, one version string: `make_wheels.py` asserts
 `python/abigate/__init__.__version__` equals the root `Cargo.toml` version
-and fails the build on mismatch. Prereleases publish under the `next`
-dist-tag; promotion to `latest` happens at 0.1.0 (recorded decision — change
-it deliberately, not by drift).
+and fails the build on mismatch. PyPI normalizes prerelease versions with
+PEP 440: `0.1.0-alpha.6` publishes as `0.1.0a6`. Since the wheel description
+fix, each wheel also embeds the repository README as its PyPI long
+description; the release rehearsal asserts the embedded body equals the
+tagged README.
 
 ## Publishing
 
 Publishing is CI-only, via OIDC trusted publishing (no long-lived tokens):
 the `publish-wheels` job runs on `v*` tags, inside the protected `release`
-environment, gated on the `PYPI_PUBLISH` repository variable. Before the
-first publish, a PyPI owner must configure the trusted publisher for this
-repository + the release workflow filename; configure it only when
-publishing is imminent. Rollback is the PyPI "yank release" action — never
-re-upload the same version.
+environment, gated on the `PYPI_PUBLISH` repository variable. The PyPI
+trusted publisher for this repository + the release workflow filename is
+already configured. PyPI releases are immutable — never re-upload the same
+version; rollback is the PyPI "yank release" action, followed by a new
+version.

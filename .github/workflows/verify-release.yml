@@ -3,15 +3,15 @@ name: Verify release
 # Consumer verification of a published release: never run by a publisher.
 # Downloads the public release assets and verifies them the way a consumer
 # would, then exercises crates.io/npm/PyPI installs of the same version.
-# npm/PyPI channels are inputs and default off: the platform packages and
-# wheels do not exist on those registries yet, so enabling them before they
-# are published would assert a red state rather than verify a real one.
+# npm/PyPI/crates inputs exist so channels can be enabled only after their
+# packages are actually published; enabling a missing channel would assert a
+# red state rather than verify a real one.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to verify (e.g. v0.1.0-alpha.1)"
+        description: "Release tag to verify (e.g. v0.1.0-alpha.6)"
         required: true
         type: string
       crates_version:
