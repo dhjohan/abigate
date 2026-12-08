@@ -16,9 +16,9 @@ Static pre-release compatibility gate for Linux artifacts — evidence-backed `P
 ## Install
 
 ```sh
-cargo install abigate --version 0.1.0-alpha.5 --locked        # crates.io
-uvx abigate@0.1.0-alpha.5 --version                          # PyPI
-npx abigate@0.1.0-alpha.5 --version                          # npm
+cargo install abigate --version 0.1.0-alpha.6 --locked        # crates.io
+uvx abigate@0.1.0-alpha.6 --version                          # PyPI
+npx abigate@0.1.0-alpha.6 --version                          # npm
 ```
 
 Signed, checksummed binaries for x86_64 and aarch64 are attached to every GitHub release with build-provenance attestations.
@@ -46,8 +46,9 @@ Exit codes: `0` pass or allowed, `1` violation, `2` invalid input or strict inco
 ## In CI
 
 ```yaml
-- uses: dhjohan/abigate@v0.1.0-alpha.5
+- uses: dhjohan/abigate@v0.1.0-alpha.6
   with:
+    version: 0.1.0-alpha.6
     artifact: ./dist/myapp.tar.gz
     targets: rhel8,debian12,x86-64-v2
 ```
