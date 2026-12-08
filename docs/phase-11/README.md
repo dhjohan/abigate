@@ -1,6 +1,6 @@
 # Phase 11 — distribution
 
-Status: **released through `v0.1.0-alpha.6` on GitHub and PyPI; crates.io and npm publication are the remaining manual steps.** The accepted decision record lives in `docs/phase-11/plan.md`; this file is the current operator-facing runbook.
+Status: **closed** for manual distribution engineering. `v0.1.0-alpha.6` is published and consumer-verified on GitHub, crates.io, PyPI, and npm. The accepted decision record lives in `docs/phase-11/plan.md`; this file remains the operator-facing runbook.
 
 ## What ships
 
@@ -46,14 +46,26 @@ Each build leg smokes the release binary on a committed fixture and then runs th
 
 Until step 6 is green, the release is not done, even if the pipeline is green.
 
-## Registry state at this docs update
+## Registry state
+
+`v0.1.0-alpha.6` is the aligned distribution:
 
 | Channel | Current published state |
 |---|---|
 | GitHub | `v0.1.0-alpha.6` with both binaries, `SHA256SUMS`, attestations |
 | PyPI | `0.1.0a6`, four wheels, README embedded as the long description |
-| crates.io | `0.1.0-alpha.4` published; `0.1.0-alpha.1` yanked for the serde_json advisories; `0.1.0-alpha.6` pending manual publish |
-| npm | `@abigate/linux-x64` and `@abigate/linux-aarch64` at `0.1.0-alpha.4`; root package pending its unpublished-name hold and manual alpha.6 publish |
+| crates.io | `0.1.0-alpha.6` published and consumer-verified |
+| npm | `abigate`, `@abigate/linux-x64`, and `@abigate/linux-aarch64` all published at `0.1.0-alpha.6` |
+
+Final four-channel consumer verification run:
+
+```text
+48014698860 — success
+```
+
+The earlier npm-channel failure was a verifier defect, not a package defect: `verify-release.yml` replaced the runner's npm immediately before installing abigate and failed before emitting npm output. The workflow now exercises the documented `npx` path instead. The superseded failed run is `48010923613`; the successful run above replaced it.
+
+Known follow-up, not a release blocker: the npm root package does not yet ship its own `README.md`, so npm renders the registry page without the repository description. The crates.io and PyPI alpha.6 descriptions also predate the README usage-guide rewrite, because those artifacts are immutable. Include the npm README and the current README in the next version bump.
 
 ## Failure handling
 
