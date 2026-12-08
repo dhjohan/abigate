@@ -24,6 +24,7 @@ Exit-code and stream contract: successful commands and allowed incomplete checks
 | Observed CPU ISA requirement | `abigate check <x86-64-elf> --target <target>` | Unsupported instructions outside startup paths produce `UNGUARDED_ISA` and exit `1` with instruction-level evidence and the "may fault if executed" wording. Instructions whose CPU features carry no requirement (baseline features on every x86-64 CPU, and CET IBT markers `endbr64`/`endbr32`, which are NOPs without IBT) produce no finding. |
 | Startup-path classification | `abigate check <elf-with-entry-init_array-init-or-eh_frame> --target <target>` | Startup-reachable unsupported instructions produce `STARTUP_ISA_UNSUPPORTED` and exit `1`; ordinary functions do not get this stronger class. |
 | Conservative dispatch reporting | `abigate check <elf-with-cpuid-xgetbv-or-ifunc> --target <target>` | CPUID/XGETBV or IFUNC dispatch idioms produce `UNKNOWN_DISPATCH` and strict exit `2`, or exit `0` with `--allow-incomplete`; no unproven `SAFE_DISPATCHED` verdict is emitted. |
+| Proven direct-branch dispatch guard | `abigate check <elf-with-guarded-cpuid-avx2> --target <target>` | A direct conditional branch on a CPUID/XGETBV result that gates every requirement-bearing instruction of a recovered function produces informational `SAFE_DISPATCHED` evidence (`Severity::Info`, so no verdict change) for that site and suppresses only that site's `UNKNOWN_DISPATCH`; every other dispatch site, unguarded use, startup use, and unresolved indirect edge keeps its existing finding. Contract: `docs/phase-12/README.md`. |
 | Static-linkage policy | `abigate check <elf> --target <target> --require-static` | A dynamically linked raw ELF produces `LINKAGE_POLICY_VIOLATION` and exit `1`; a static ELF can still pass. |
 | CPU baseline override | `abigate check <elf> --target <os-target> --cpu x86-64-v3` | The OS target report shows `x86-64-v3` and verdicts reflect that baseline; the process returns the resulting gate exit code; CPU-only targets keep their own baseline and ignore `--cpu`. |
 | Unsupported input and incomplete analysis | `abigate check <non-elf-or-unsupported-architecture> --target <target>` | Verdict is `INCOMPLETE`; unsupported constructs appear as `UNSUPPORTED_INPUT` or `ANALYSIS_LIMIT`; strict exit is `2`, or `0` with `--allow-incomplete`. |
@@ -81,6 +82,7 @@ cargo test --test phase8
 | Observed CPU ISA requirement | `tests/phase3.rs::avx2_text_fails_v2_with_evidence_and_passes_v3`, `tests/phase3.rs::avx512_text_fails_v3_and_passes_v4`, `tests/phase3.rs::rdtscp_is_incomplete_not_silent_pass`, `tests/phase3.rs::evidence_points_at_the_unsupported_instruction_not_the_first_mapped_one` |
 | Startup-path classification | `tests/phase4.rs::avx2_in_entry_function_is_startup_violation`, `tests/phase4.rs::avx2_in_normal_function_is_unguarded_not_startup`, `tests/phase4.rs::init_array_constructor_is_startup_reachable`, `tests/phase5.rs::direct_call_edge_makes_helper_startup_reachable`, `tests/phase5.rs::transitive_call_edges_extend_startup_reachability` |
 | Conservative dispatch reporting | `tests/phase5.rs::cpuid_idiom_is_unknown_dispatch_not_safe_dispatched`, `tests/phase5.rs::ifunc_resolver_is_unknown_dispatch_not_safe_dispatched` |
+| Proven direct-branch dispatch guard | `tests/phase12.rs::each_proven_guard_passes_a_lacking_target_with_only_informational_evidence`, `tests/phase12.rs::every_unproven_site_stays_unknown_and_never_reports_safe_dispatched`, `tests/phase12.rs::a_guarded_site_does_not_rescue_an_unguarded_use_of_the_same_feature`, `tests/phase12.rs::a_capability_check_without_os_state_proves_nothing`, `tests/phase12.rs::global_memory_dispatch_is_not_recognized_as_a_guard`, `tests/phase12.rs::an_indirect_jump_inside_the_region_refuses_the_proof`, `tests/phase12.rs::a_guarded_block_reachable_by_a_call_from_elsewhere_is_not_proven`, `tests/phase12.rs::an_unrecovered_function_range_leaves_the_site_unknown`, `tests/phase12.rs::a_startup_reachable_guard_is_not_proven_and_is_reported_as_startup`, `src/dispatch.rs` unit tests, `fixtures/phase10/qualification/expectations.json` entries `guarded_dispatch_nonstartup_v2` and `_v3` |
 | Static-linkage policy | `tests/phase2.rs::require_static_fails_dynamic_binary_on_all_targets`, `tests/phase2.rs::require_static_passes_fully_static_binary` |
 | CPU baseline override | `tests/cli.rs::cpu_override_is_visible_in_json`, `tests/phase4.rs::cpu_override_raises_os_target_above_observed_isa`, `tests/cli.rs::unknown_cpu_for_os_target_exits_2` |
 | Unsupported input and incomplete analysis | `tests/phase2.rs::non_x86_elf_is_incomplete_not_pass`, `tests/phase2.rs::unsupported_non_elf_is_incomplete_strict_and_allowed`, `tests/cli.rs::strict_incomplete_exits_2_and_allow_incomplete_exits_0` |
@@ -112,6 +114,7 @@ cargo test --test phase8
 - `src/error.rs` controlled `AppError` values and exit codes.
 - `src/elf.rs` ELF parsing plus ABI, linkage, imports, IFUNC, and declared-ISA facts.
 - `src/scan.rs` bounded instruction scanning, function/startup classification, call edges, dispatch evidence.
+- `src/dispatch.rs` Phase 12 bounded direct-branch dispatch-guard proof: recovered-function decode, direct-branch block graph, CPUID/XGETBV predicate matching, conjunction coverage, and alternate-entry rejection.
 - `src/cpu.rs` curated x86-64 CPUID feature mapping and level model.
 - `src/ehframe.rs` `.eh_frame` FDE recovery with caps and controlled malformed-input handling.
 - `src/evaluate.rs` policy evaluation, findings, per-target verdicts, coverage.
@@ -184,6 +187,7 @@ Boundaries:
 - `tests/phase3.rs`: observed instruction requirements, CPUID mapping, the CET IBT NOP semantics (`endbr64`/`endbr32` impose no requirement and do not mask a real one), and scan limits.
 - `tests/phase4.rs`: function recovery, startup classification, and malformed unwind data.
 - `tests/phase5.rs`: call edges, transitive startup reachability, and conservative dispatch findings.
+- `tests/phase12.rs`: the bounded dispatch-guard proof in both directions, plus `src/dispatch.rs` unit tests.
 - `tests/property_parsing.rs`: bounded property tests for bounded reads, `.eh_frame` recovery, and artifact analysis.
 - `fixtures/phase2/` raw ELF fixtures.
 - `fixtures/phase3/` linear-scan fixtures.
@@ -199,6 +203,5 @@ Boundaries:
 
 ## Not implemented yet
 
-- proven `SAFE_DISPATCHED` guard recognition
 - AArch64 and Go `.gopclntab`
 - stable public Rust library API and semantic-version guarantees

@@ -58,6 +58,7 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 11+ | `phase-11-alpha6` | [#104](https://github.com/dhjohan/abigate/pull/104) | merged | release-version gate for crate/lockfiles/Python/npm/README; bump to `0.1.0-alpha.6`; required Action `version` documented |
 | docs | `readme-usage-guide` | [#105](https://github.com/dhjohan/abigate/pull/105) | merged | full README command/input/target/exit-code guide plus CLI-vs-README consistency test; adjacent user-facing docs drift fixed |
 | CI | `fix-verify-npm` | [#106](https://github.com/dhjohan/abigate/pull/106) | merged | consumer verifier exercises the documented `npx` path instead of replacing the runner's npm |
+| 12 | `phase-12-dispatch-proof` | #109 | merged | bounded direct-branch CPUID/XGETBV dispatch-guard proof (`src/dispatch.rs`), informational `SAFE_DISPATCHED`, `fixtures/phase12`, `tests/phase12.rs`, real-toolchain qualification fixture, `docs/phase-12` |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -78,6 +79,7 @@ Implemented:
 - instruction-level observed CPU requirements: bounded per-function decode with linear-sweep fallback, curated CPUID-feature mapping, `UNGUARDED_ISA` with instruction evidence ("may fault if executed"), unmapped features / undecodable bytes / cap truncation → `ANALYSIS_LIMIT`/`RESOURCE_LIMIT`;
 - `.eh_frame` function recovery (gimli, symtab fallback, synthetic names for stripped binaries) and startup-path classification → `STARTUP_ISA_UNSUPPORTED`, extended through direct call edges (transitive closure);
 - conservative dispatch reporting: CPUID/XGETBV/IFUNC idioms → `UNKNOWN_DISPATCH`; indirect calls → `coverage.unresolved_indirect_edges`;
+- bounded direct-branch dispatch-guard proof (Phase 12): a conditional branch on a CPUID/XGETBV result that provably gates every requirement-bearing instruction of a recovered function produces informational `SAFE_DISPATCHED` evidence for that site and suppresses only that site's `UNKNOWN_DISPATCH`; every other dispatch site, unguarded use, startup use, and unresolved indirect edge keeps its existing finding (contract: `docs/phase-12/README.md`);
 - bounded archive packages (tar, tar.gz, tar.zst, zip) with per-object provenance and magic-byte ELF discovery inside members;
 - bundled dependency resolution: `$ORIGIN`/`$LIB`/`${PLATFORM}`/`DT_RUNPATH`/`DT_RPATH` matching against package members → `BUNDLED_DEPENDENCY` / `UNRESOLVED_DEPENDENCY` / `UNSUPPORTED_RUNPATH_TOKEN`;
 - wheel platform-tag consistency (PEP 600 subset): manylinux/musllinux ceilings, arch and loader agreement, `any`-with-ELF contents → `PACKAGE_TAG_MISMATCH`;
@@ -186,6 +188,7 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
 | 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
 | 11 — distribution | done | `v0.1.0-alpha.6` closed on all four channels. GitHub release assets/attestations, crates.io `0.1.0-alpha.6`, PyPI `0.1.0a6`, and npm root/platform `0.1.0-alpha.6` are live. Final consumer verification `48014698860` passed assets, SHA256SUMS, sigstore, cargo install, npx, and uvx on PASS/FAIL/INCOMPLETE fixtures. crates.io alpha.1 remains yanked for the serde_json advisories. Follow-ups for the next release: ship the npm root README and align crates/PyPI metadata with the GitHub README. |
+| 12 — bounded dispatch-guard proof | done | `src/dispatch.rs`, `src/scan.rs` proof pass, `src/evaluate.rs` informational `SAFE_DISPATCHED` plus conservative suppression, `fixtures/phase12`, `tests/phase12.rs`, `fuzz/fuzz_targets/dispatch_guard.rs`, real-toolchain `fixtures/phase10/qualification/sources/dispatch_guard_avx2.c`, `docs/phase-12` |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
@@ -197,14 +200,9 @@ remaining known metadata deltas are intentionally deferred to the next release:
 include the npm root `README.md`, and carry the current GitHub README into a
 new crates/PyPI release because those metadata artifacts are immutable.
 
-The highest-value next feature is Phase 12: bounded direct-branch dispatch-guard
-proof. Start from updated `main` with a focused branch and implement only the
-conservatively recognized direct-branch CPUID subset described in the accepted
-assessment; all IFUNC, global-memory, indirect, unrecovered, truncated, or
-interprocedural dispatch remains `UNKNOWN_DISPATCH`. Do not weaken issue #84's
-dogfood gate to make that work look complete. After that feature passes all
-gates, prepare `v0.1.0-alpha.7` separately through the release-version gate,
-rehearsal, tag, four-channel publish, and consumer verification.
+Phase 12 (bounded direct-branch dispatch-guard proof) is merged. IFUNC, global-memory, interprocedural, indirect, startup, unrecovered, truncated, capped, and deadline-exhausted dispatch all remain `UNKNOWN_DISPATCH`, and issue #84's dogfood gate is unchanged: abigate still reports exit 1 on its own musl-static binary because Rust's `std::arch` intrinsic library carries runtime-guarded AVX-512/PCLMULQDQ instructions and a musl-static artifact carries unresolved indirect edges, which refuse every proof by contract rule 4.
+
+The next action is the unified first-stable release `v0.1.0`, not an alpha.7: ship the npm root README repair, this analyzer feature, and the current README across GitHub, crates.io, PyPI, and npm through the release-version gate, the release rehearsal, the tag, the four-channel publish, and four-channel consumer verification.
 
 Run before every PR:
 

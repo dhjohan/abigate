@@ -39,6 +39,20 @@ pub const MAX_EVIDENCE_SAMPLES: usize = 8;
 pub const MAX_FUNCTIONS: u64 = 1_000_000;
 pub const MAX_CALL_EDGES: u64 = 1_000_000;
 
+/// Phase 12 dispatch-guard proof bounds. A guard proof re-decodes one
+/// recovered function and walks its direct-branch graph, so both the function
+/// size and the derived block count are capped: exceeding either bound means
+/// no proof for that function, which keeps the site `UNKNOWN_DISPATCH` instead
+/// of an unbounded walk. `MAX_PREDICATE_WINDOW` bounds how far a CPUID or
+/// XGETBV result may travel before its conditional-branch predicate, and
+/// `MAX_GUARD_PREDICATES` bounds how many predicates one proof may conjoin.
+pub const MAX_GUARD_BYTES: u64 = 64 << 10;
+pub const MAX_GUARD_INSTRUCTIONS: u64 = 4_096;
+pub const MAX_GUARD_BLOCKS: usize = 512;
+pub const MAX_PREDICATE_WINDOW: u64 = 24;
+pub const MAX_GUARD_PREDICATES: usize = 3;
+pub const MAX_GUARD_HYPOTHESES: u64 = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputFormat {
     RawElf,

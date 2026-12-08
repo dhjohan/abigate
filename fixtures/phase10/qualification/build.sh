@@ -179,6 +179,7 @@ build_fixtures() {
     fi
   done
   build_freestanding guarded_dispatch.elf guarded.c ""
+build_freestanding guarded_dispatch_nonstartup.elf dispatch_guard_avx2.c ""
   build_freestanding startup_avx2.elf startup_avx2.c ""
   build_dynamic dynamic_default.elf linkage.c ""
   build_freestanding stripped.elf stripped.c ""
