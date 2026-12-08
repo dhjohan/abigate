@@ -268,7 +268,22 @@ def action_pin_gate():
     return run([sys.executable, str(ROOT / "scripts" / "check_action_pins.py")])
 
 
+def release_version_gate():
+    """Keep artifact versions and consumer-facing release instructions aligned.
+
+    The stale-PyPI-page and stale-crates.io-release failures came from release
+    metadata existing in several files while only the tag/manifest pair was
+    gated. This gate delegates to scripts/check_release_version.py, which uses
+    Cargo.toml as the source of truth and requires the lockfiles, Python and npm
+    manifests, and the README that gets embedded into registry metadata to
+    agree with it.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "check_release_version.py")])
+
+
 def main():
+    if release_version_gate() != 0:
+        return 1
     for command in COMMANDS:
         if run(command) != 0:
             return 1

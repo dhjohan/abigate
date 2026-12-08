@@ -7,10 +7,16 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release.yml'
+      - 'README.md'
       - 'scripts/check_action_pins.py'
       - 'scripts/check_package_include.py'
+      - 'scripts/check_release_version.py'
+      - 'npm/**/package.json'
+      - 'python/abigate/__init__.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'fuzz/Cargo.lock'
+      - 'spikes/perf-bench/Cargo.lock'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -47,6 +53,9 @@ jobs:
           test -n "$version"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "manifest version: $version"
+
+      - name: Verify every release-bearing file agrees
+        run: python3 "$GITHUB_WORKSPACE/scripts/check_release_version.py"
 
       - name: Check the tag matches Cargo.toml
         if: github.ref_type == 'tag'
