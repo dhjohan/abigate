@@ -9,6 +9,7 @@ on:
       - '.github/workflows/release.yml'
       - 'README.md'
       - 'scripts/check_action_pins.py'
+      - 'scripts/check_npm_tarballs.py'
       - 'scripts/check_package_include.py'
       - 'scripts/check_release_version.py'
       - 'npm/**/package.json'
@@ -472,6 +473,9 @@ jobs:
           install -D -m 0755 "stage/abigate-${version}-x86_64-unknown-linux-musl" npm/platform/linux-x64/bin/abigate
           install -D -m 0755 "stage/abigate-${version}-aarch64-unknown-linux-musl" npm/platform/linux-aarch64/bin/abigate
 
+      - name: Use the repository README for the npm root package
+        run: install -m 0644 README.md npm/README.md
+
       - name: Pack all three packages
         run: |
           set -euo pipefail
@@ -480,6 +484,9 @@ jobs:
             (cd "$pkg" && npm pack --pack-destination "$GITHUB_WORKSPACE/dist")
           done
           ls -l dist
+
+      - name: Validate the packed npm packages
+        run: python3 scripts/check_npm_tarballs.py "$GITHUB_WORKSPACE/dist"
 
       - name: Install the tarballs and run the launcher
         run: |

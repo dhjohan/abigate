@@ -65,7 +65,7 @@ Final four-channel consumer verification run:
 
 The earlier npm-channel failure was a verifier defect, not a package defect: `verify-release.yml` replaced the runner's npm immediately before installing abigate and failed before emitting npm output. The workflow now exercises the documented `npx` path instead. The superseded failed run is `48010923613`; the successful run above replaced it.
 
-Known follow-up, not a release blocker: the npm root package does not yet ship its own `README.md`, so npm renders the registry page without the repository description. The crates.io and PyPI alpha.6 descriptions also predate the README usage-guide rewrite, because those artifacts are immutable. Include the npm README and the current README in the next version bump.
+The npm root package README is fixed for the v0.1.0 release: `abigate@0.1.0-alpha.6` shipped without its own `README.md` because it was published from a manually repacked tarball, so npm rendered the registry page without the repository description. `scripts/check_npm_tarballs.py` now gates the packed tarballs - the root package's README must be present and byte-identical to the repository `README.md`, and every platform package's `bin/abigate` must carry an executable bit - so the alpha.6 failure cannot repeat. The crates.io and PyPI alpha.6 descriptions also predate the README usage-guide rewrite, because those artifacts are immutable.
 
 ## Failure handling
 
