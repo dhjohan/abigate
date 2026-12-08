@@ -177,19 +177,21 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
 | 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
-| 11 — distribution | in progress | pipeline and consumers merged (#81–100). `v0.1.0-alpha.4` released: crates.io alpha.4 (alpha.1 yanked for the serde_json advisory), PyPI `0.1.0a4`, GitHub assets attested, npm platform packages published. The npm root package waits out the 24-hour unpublished hold (clears 2026-12-08 05:54 UTC), then alpha.5 ships wheels that embed the rewritten README as the PyPI description. |
+| 11 — distribution | in progress | pipeline, consumers, release-version gate, and README usage guide merged (#81–#104 plus follow-ups). `v0.1.0-alpha.6` tagged from `3b712c6`; release run 47972773598 published attested GitHub assets and PyPI `0.1.0a6` with the tagged README embedded. crates.io still has alpha.4 live (alpha.1 yanked for the serde_json advisory) pending manual alpha.6 publish; npm has alpha.4 platform packages and the root pending its hold plus manual alpha.6 publish. |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
 Phase 10 follow-ups are merged (#70, #72, #73, #74), the libFuzzer campaign
 has run clean (47624080977; see the fuzz log), and Phase 11's machinery is
-merged (#81–#90: release pipeline, crates.io readiness, consumer Action, uvx
-wheels, npx packages). What remains before a release exists is manual and
-yours: configure the registry trusted publishers per
-`docs/phase-11/README.md` (crates.io first; npm's config expires unused after 48
-hours), set `CRATES_IO_PUBLISH`/`NPM_PUBLISH`/`PYPI_PUBLISH`, cut `v0.1.0`, and
-run the consumer verification. Then v0.2 (AArch64 + Go), which also resolves
+merged (#81–#90) and now released through `v0.1.0-alpha.6` (tag `3b712c6`,
+release run 47972773598: GitHub assets/attestations and PyPI `0.1.0a6` green).
+The remaining manual steps are: `cargo publish --locked` for alpha.6 from the
+tag checkout, then publish the three alpha.6 npm tarballs after npm's
+unpublished-name hold clears at 2026-12-08 05:54:44 UTC, then dispatch
+`verify-release.yml` for `v0.1.0-alpha.6` with `crates_version=0.1.0-alpha.6`,
+`verify_pypi=true`, and `verify_npm=true`. Only after that four-channel green
+run should this row flip to done. Then v0.2 (AArch64 + Go), which also resolves
 the aarch64 half of issue #84.
 
 Run before every PR:

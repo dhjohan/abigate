@@ -18,7 +18,7 @@ description: >-
   them. No silent fallbacks, no source builds, no credentials required.
 inputs:
   version:
-    description: 'abigate release version to use, e.g. 0.1.0-alpha.1. Required; there is no "latest" default.'
+    description: 'abigate release version to use, e.g. 0.1.0-alpha.6. Required; there is no "latest" default.'
     required: true
   targets:
     description: 'Comma-separated abigate target IDs passed to --target.'

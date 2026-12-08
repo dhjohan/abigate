@@ -16,38 +16,39 @@ input error) pass through untouched, including signal disposition.
 
 ## Publishing
 
-Publishing is CI-only, via OIDC trusted publishing - no long-lived tokens.
-The `publish-npm` job runs on `v*` tags inside the protected `release`
-environment, gated on the `NPM_PUBLISH` repository variable, and uses
-**staged publishing** (`npm stage publish`): the packages land in the npm
-staging area and a human promotes them with a second factor (`npm stage
-approve`, or the package's "staged" page on npmjs.com). Promotion is
-deliberately not automated - npm's staged flow exists so a compromised or
-mistaken workflow run cannot put bytes in front of users without a human.
+Today publishing is **manual by the maintainer**, not CI-driven: the
+`@abigate` scope exists, but trusted publishers for the three packages are
+not configured, so the release pipeline rehearses npm packaging and stages
+tarballs without publishing. The maintainer packs the three tarballs from
+checksum-verified release assets and runs:
 
-Prerequisites, in this order and only when publishing is imminent:
+```sh
+npm publish --access public abigate-linux-x64-<version>.tgz
+npm publish --access public abigate-linux-aarch64-<version>.tgz
+npm publish --access public abigate-<version>.tgz
+```
 
-1. Create the `@abigate` scope on npm (an empty org reserves the name;
-   publishes nothing).
-2. Configure the trusted publisher for **all three packages** (`abigate`,
-   `@abigate/linux-x64`, `@abigate/linux-aarch64`) with this repository,
-   the release workflow filename, the `release` environment, and the
-   allowed actions `npm stage publish` + `npm dist-tag`.
-3. A newly configured trusted publisher **expires if its first publish
-   does not complete within 2 days** - do this step when the tag is
-   minutes away, not days.
-4. Set `NPM_PUBLISH=true`, push the tag, then promote each staged package
-   manually.
+Platform packages publish before the root package, whose
+`optionalDependencies` point at them. If the root name was previously
+unpublished, npm puts the name on a 24-hour hold; retry the root publish
+only after that hold expires, and never re-run a publish that already
+succeeded. Manual publishes currently use the `latest` dist-tag so
+`npx abigate@<version>` resolves.
 
-Prereleases publish under the `next` dist-tag; promotion to `latest`
-happens at 0.1.0 (recorded decision - change it deliberately, not by
-drift). Rollback for a bad release is `npm deprecate` (the registry never
-accepts a re-upload of the same version; bump and re-publish per the
-half-publish runbook in `docs/phase-11/README.md`).
+If CI-driven publishing is wanted later, the intended shape is OIDC trusted
+publishing in the protected `release` environment with `NPM_PUBLISH=true`,
+configured for all three packages and restricted to the release workflow
+filename, the `release` environment, and `npm stage publish` +
+`npm dist-tag`. Configure it only when a tag is imminent: a newly configured
+npm trusted publisher expires if its first publish does not complete within
+2 days. The staged-publish path itself cannot be exercised until those
+trusted publishers exist.
+
+Rollback for a bad release is `npm deprecate` (the registry never accepts a
+re-upload of the same version; bump and re-publish per the half-publish
+runbook in `docs/phase-11/README.md`).
 
 The CI rehearsal (`build-npm`, on every trigger including PRs) packs all
 three packages from the release binaries, installs them as tarballs into a
 prefix, and asserts the launcher resolves the platform binary and returns
-0/1/2 on PASS/FAIL/INCOMPLETE fixtures. The staged-publish path itself
-cannot be exercised until the trusted publishers exist; that job is
-gated and untested by design.
+0/1/2 on PASS/FAIL/INCOMPLETE fixtures.
