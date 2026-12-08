@@ -50,14 +50,6 @@ This file is the single living source for phase status and next actions; `AGENTS
 | 11+ | `phase-11-uvx` | [#88](https://github.com/dhjohan/abigate/pull/88) | merged | uvx platform wheels (manylinux + musllinux) with exit-passthrough rehearsal |
 | 11+ | `phase-11-action` | [#89](https://github.com/dhjohan/abigate/pull/89) | merged | consumer GitHub Action: pinned download, checksum-then-attestation, exit passthrough |
 | 11+ | `phase-11-npx` | [#90](https://github.com/dhjohan/abigate/pull/90) | merged | npx platform packages (optionalDependencies), staged publish, exit passthrough |
-| 11 | `phase-11-distribution-plan` | [#81](https://github.com/dhjohan/abigate/pull/81) | merged | Phase 11 acceptance record (plan + spike) |
-| 11+ | `phase-11-release-pipeline-v2` | [#82](https://github.com/dhjohan/abigate/pull/82) | merged | tag-triggered release pipeline: musl x86_64/aarch64 builds, dogfood gate, SHA256SUMS, attestation, dry-run rehearsal |
-| 11+ | `phase-11-crates-io` | [#85](https://github.com/dhjohan/abigate/pull/85) | merged | crates.io readiness: 31-file crate, package-include gate, dry-run publish |
-| 11+ | `crates-oidc-token` | [#86](https://github.com/dhjohan/abigate/pull/86) | merged | publish-crates `id-token: write` (OIDC ready state) |
-| 11+ | `split-dryrun-publish` | [#87](https://github.com/dhjohan/abigate/pull/87) | merged | dry-run/publish split: PR rehearsals never wait on the release environment |
-| 11+ | `phase-11-uvx` | [#88](https://github.com/dhjohan/abigate/pull/88) | merged | uvx platform wheels (manylinux + musllinux) with exit-passthrough rehearsal |
-| 11+ | `phase-11-action` | [#89](https://github.com/dhjohan/abigate/pull/89) | merged | consumer GitHub Action: pinned download, checksum-then-attestation, exit passthrough |
-| 11+ | `phase-11-npx` | [#90](https://github.com/dhjohan/abigate/pull/90) | merged | npx platform packages (optionalDependencies), staged publish, exit passthrough |
 
 Note: Phases 0–2 were implemented before Git was initialized, so their branches were reconstructed as logical phase scopes rather than forensic intermediate commits. Phases 3+ branch before implementation for exact PR diffs.
 
@@ -129,7 +121,8 @@ dependency purity audit: 38 Linux-target packages, no forbidden native build dep
 policy parity gate: 7 accepted policies match tomllib, 10 rejected policies rejected
 malformed input gate: 256 adversarial cases, 0 violations (outcome mix 129 INCOMPLETE / 81 controlled errors / 40 FAIL / 6 PASS)
 dataset provenance gate: 23 profiles, 15 verified, 8 provisional
-action pin gate: 33 action references pinned to allowlisted commit SHAs
+action pin gate: 35 action references pinned to allowlisted commit SHAs
+supply-chain: serde_json 1.0.157 in all three workspaces (RUSTSEC-2026-0649/0650, #97); cargo deny green
 ```
 
 CI on the Phase 10 branch also ran the release-blocking `qualification` job:
@@ -184,7 +177,7 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 8 — Docker/OCI images | done | src/image.rs, fixtures/phase8, tests/phase8.rs, docs/phase-8 |
 | 9 — policy + reports | done | `src/policy.rs`, `src/sarif.rs`, `src/html.rs`, `fixtures/phase9`, `tests/phase9.rs`, `docs/phase-9` |
 | 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
-| 11 — distribution | in progress | release pipeline, crates.io readiness, consumer Action, uvx/npx packages merged (#81–#90); registry trusted publishing (manual) and the first release cut remain |
+| 11 — distribution | in progress | pipeline and consumers merged (#81–100). `v0.1.0-alpha.4` released: crates.io alpha.4 (alpha.1 yanked for the serde_json advisory), PyPI `0.1.0a4`, GitHub assets attested, npm platform packages published. The npm root package waits out the 24-hour unpublished hold (clears 2026-12-08 05:54 UTC), then alpha.5 ships wheels that embed the rewritten README as the PyPI description. |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
