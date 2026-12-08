@@ -13,7 +13,8 @@
     "abigate": "bin/abigate"
   },
   "files": [
-    "bin/abigate"
+    "bin/abigate",
+    "README.md"
   ],
   "repository": {
     "type": "git",
