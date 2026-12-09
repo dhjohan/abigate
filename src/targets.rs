@@ -7,6 +7,11 @@ use crate::error::{AppError, Result};
 
 pub const TARGET_DATASET_SCHEMA: &str = "abigate.targets/0.1.0-alpha.1";
 
+/// CLI keyword that expands to every verified profile. Provisional profiles
+/// are excluded because they force `INCOMPLETE` by construction; naming one
+/// explicitly still works.
+pub const ALL_TARGETS: &str = "all";
+
 const EMBEDDED_DATASET: &str = include_str!("../data/targets/dataset.json");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +56,8 @@ impl Dataset {
 
     /// Resolve CLI target IDs/aliases and apply an optional CPU override to
     /// OS/ABI profiles. CPU-only targets already name their CPU explicitly and
-    /// keep that baseline; `--cpu` applies only to OS targets.
+    /// keep that baseline; `--cpu` applies only to OS targets. The `all`
+    /// keyword expands to every verified OS target and CPU baseline.
     pub fn resolve_targets(
         &self,
         targets: &[String],
@@ -61,11 +67,19 @@ impl Dataset {
             return Err(AppError::Config("--target is required".into()));
         }
         let override_cpu = cpu_override.map(normalize_cpu_id);
-        let mut resolved: Vec<TargetProfile> = Vec::new();
+        let mut requested: Vec<&TargetProfile> = Vec::new();
         for raw in targets {
-            let profile = self
-                .find_profile(raw)
-                .ok_or_else(|| AppError::Config(format!("unknown target: {raw}")))?;
+            if raw == ALL_TARGETS {
+                requested.extend(self.profiles.iter().filter(|profile| !profile.provisional));
+            } else {
+                requested.push(
+                    self.find_profile(raw)
+                        .ok_or_else(|| AppError::Config(format!("unknown target: {raw}")))?,
+                );
+            }
+        }
+        let mut resolved: Vec<TargetProfile> = Vec::new();
+        for profile in requested {
             let mut profile = profile.clone();
             match profile.kind {
                 TargetKind::Cpu => {
@@ -561,5 +575,54 @@ mod tests {
             .expect("duplicate aliases and override resolve");
         assert_eq!(resolved_with_override.len(), 1);
         assert_eq!(resolved_with_override[0].cpu.id, "x86-64-v3");
+    }
+
+    #[test]
+    fn all_expands_to_verified_profiles_only() {
+        let dataset = Dataset::embedded().unwrap();
+        let resolved = dataset
+            .resolve_targets(&["all".to_string()], None)
+            .expect("all expands");
+        let verified = dataset
+            .profiles
+            .iter()
+            .filter(|profile| !profile.provisional)
+            .count();
+        assert_eq!(resolved.len(), verified);
+        let ids: BTreeSet<&str> = resolved.iter().map(|profile| profile.id.as_str()).collect();
+        assert!(ids.contains("rhel8-x86_64"));
+        assert!(ids.contains("alpine-x86_64"));
+        assert!(ids.contains("cpu:x86-64-v1"));
+        assert!(ids.contains("cpu:x86-64-v4"));
+        assert!(!ids.contains("rhel10-x86_64"));
+        assert!(!ids.contains("ubuntu26.04-x86_64"));
+        assert!(resolved.iter().all(|profile| !profile.provisional));
+    }
+
+    #[test]
+    fn all_deduplicates_with_explicit_targets_and_applies_cpu_override() {
+        let dataset = Dataset::embedded().unwrap();
+        let resolved = dataset
+            .resolve_targets(
+                &["all".to_string(), "rhel8".to_string(), "all".to_string()],
+                Some("x86-64-v3"),
+            )
+            .expect("all plus explicit target resolves");
+        let verified = dataset
+            .profiles
+            .iter()
+            .filter(|profile| !profile.provisional)
+            .count();
+        assert_eq!(resolved.len(), verified);
+        let rhel8 = resolved
+            .iter()
+            .find(|profile| profile.id == "rhel8-x86_64")
+            .expect("rhel8 is part of all");
+        assert_eq!(rhel8.cpu.id, "x86-64-v3");
+        let cpu_v1 = resolved
+            .iter()
+            .find(|profile| profile.id == "cpu:x86-64-v1")
+            .expect("CPU baselines are part of all");
+        assert_eq!(cpu_v1.cpu.id, "x86-64-v1");
     }
 }

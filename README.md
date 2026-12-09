@@ -120,7 +120,7 @@ Artifact directories are not supported yet; pass files.
 
 | Option | Meaning |
 |---|---|
-| `--target <targets>` | Target IDs or aliases; comma-separated or repeated. Required unless `.abigate.toml` supplies defaults. |
+| `--target <targets>` | Target IDs or aliases; comma-separated or repeated. `all` expands to every verified OS target and CPU baseline. Required unless `.abigate.toml` supplies defaults. |
 | `--cpu <baseline>` | Overrides the CPU baseline for OS targets, e.g. `--cpu x86-64-v3`. CPU-only targets keep their named baseline. |
 | `--format human\|json` | Default human table. `json` makes stdout machine-readable JSON. |
 | `--json <path>` | Also write the JSON report to a file. |
@@ -139,6 +139,7 @@ A target is architecture + CPU baseline + OS/ABI baseline. Choose the oldest mac
 
 - **OS target:** checks the distro ABI plus its documented CPU baseline. Examples: `rhel8`, `rhel9`, `rhel10`, `alma8`, `alma9`, `alma10`, `debian11`, `debian12`, `debian13`, `ubuntu20.04`, `ubuntu22.04`, `ubuntu24.04`, `amazonlinux2`, `amazonlinux2023`, `alpine`.
 - **CPU-only target:** checks only the CPU baseline. Examples: `x86-64-v1`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`.
+- **All verified targets:** `--target all` expands to every verified OS target plus the four x86-64 CPU baselines. Provisional profiles are excluded because they can only produce `INCOMPLETE`; name one explicitly to include it.
 - **`--cpu`** raises the CPU floor for an OS target; it does not change the OS ABI floor.
 
 An unknown target is a configuration error and exits `2`.
@@ -150,6 +151,16 @@ An unknown target is a configuration error and exits `2`.
 ```sh
 abigate check ./dist/myapp.tar.gz --target rhel8,ubuntu24.04,x86-64-v2
 ```
+
+### Check the whole supported matrix
+
+```sh
+abigate check ./dist/myapp.tar.gz --target all
+```
+
+That prints one row per verified OS target and CPU baseline — the compatibility
+matrix people paste into release notes and issue reports. Add `--format json`
+when the matrix should be consumed by another tool.
 
 ### Check several artifacts at once
 

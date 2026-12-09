@@ -135,6 +135,40 @@ fn cpu_override_is_visible_in_json() {
 }
 
 #[test]
+fn target_all_expands_to_verified_profiles() {
+    let output = abigate()
+        .args([
+            "check",
+            &fixture_path("phase2/static_no_interp.elf"),
+            "--target",
+            "all",
+            "--format",
+            "json",
+        ])
+        .output()
+        .expect("run abigate");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr was: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    let targets = report["targets"].as_array().expect("targets array");
+    let ids: Vec<&str> = targets
+        .iter()
+        .map(|target| target["target"].as_str().expect("target id"))
+        .collect();
+    assert!(ids.contains(&"rhel8-x86_64"));
+    assert!(ids.contains(&"alpine-x86_64"));
+    assert!(ids.contains(&"cpu:x86-64-v1"));
+    assert!(ids.contains(&"cpu:x86-64-v4"));
+    assert!(!ids.contains(&"rhel10-x86_64"));
+    assert!(!ids.contains(&"ubuntu26.04-x86_64"));
+    assert!(targets.iter().all(|target| target["verdict"] == "PASS"));
+}
+
+#[test]
 fn multiple_artifacts_have_separate_findings() {
     let output = abigate()
         .args([

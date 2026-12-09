@@ -2,8 +2,9 @@
 
 Status: **opened 2026-12-09**. Track 0 (hygiene and discoverability) landed on
 `phase-13-launch-hygiene`; Track A documentation (README demo, comparison page,
-INCOMPLETE guide, launch-post brief) landed on `phase-13-launch-content`. Tracks
-B–D remain accepted scope, not implemented.
+INCOMPLETE guide, launch-post brief) landed on `phase-13-launch-content`; Track B
+(`--target all`) landed on `phase-13-target-all`. Tracks C–D and the release
+cut remain accepted scope, not implemented.
 
 ## Context
 
@@ -85,10 +86,23 @@ Three findings drove this phase:
   itself stays blocked on Track C corroboration; no unverified findings are
   written anywhere.
 
+## Track B — landed (`phase-13-target-all`)
+
+- `--target all` expands to every verified OS target plus the four CPU
+  baselines. Provisional profiles are excluded because they force
+  `INCOMPLETE` by construction; naming one explicitly still includes it.
+- Expansion reuses the existing resolver, so aliases, the `--cpu` override,
+  deduplication, report sorting, and the unknown-target exit-2 error are
+  unchanged. The keyword is case-sensitive and policy files may use it.
+- Tests: `src/targets.rs` unit coverage for verified-only expansion, dedupe,
+  and CPU-override interaction, plus a compiled-CLI test that runs the whole
+  matrix on a static fixture and asserts `PASS`.
+- README, `docs/feature-map.md`, and the phase status record the keyword. The
+  target-free `inspect` mode stays deferred to v0.2; its contract sketch will
+  be written with the AArch64 work rather than before it.
+
 ## Deferred tracks
 
-- **B — small product work:** `--target all`, then the v0.2 `inspect` contract
-  sketch; optionally a one-line proven/unproven summary in human output.
 - **C — evidence:** a bounded corpus of well-known open-source release
   artifacts, JSON reports committed as a manifest, a corroboration step per
   published finding, upstream notification, and the case-study write-up.
@@ -98,9 +112,11 @@ Three findings drove this phase:
 
 ## Verification
 
-Tracks 0 and A are docs, metadata, and Action branding; no analysis code
-changes. The full `python scripts/check.py` gate plus the documented runtime
-smoke is the verification for these PRs.
+Tracks 0 and A are docs, metadata, and Action branding; Track B is a resolver
+and CLI-documentation change with unit and compiled-CLI coverage. The full
+`python scripts/check.py` gate plus the documented runtime smoke is the
+verification for these PRs; Track B additionally runs
+`cargo run -- check fixtures/phase2/static_no_interp.elf --target all`.
 
 `cargo binstall` metadata could not be exercised on the development host
 because cargo-binstall is not installed there. The verification point is the
