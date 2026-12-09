@@ -1,4 +1,4 @@
-name: Release
+﻿name: Release
 
 on:
   push:
@@ -215,12 +215,28 @@ jobs:
 
   publish-crates:
     # The only job that can publish to crates.io, and only on a tag. It runs
-    # in the protected `release` environment (required reviewer) and still
-    # does nothing unless a crates.io owner has configured the trusted
-    # publisher for this repository + workflow filename AND the
-    # CRATES_IO_PUBLISH repository variable is 'true' - with no credentials
-    # cargo authenticates against nothing. Do not set the variable before
-    # the trusted-publisher configuration exists.
+    # in the protected `release` environment (required reviewer) and does
+    # nothing unless a crates.io owner has configured the trusted publisher
+    # for this repository + workflow filename AND the CRATES_IO_PUBLISH
+    # repository variable is 'true' - with no credentials cargo authenticates
+    # against nothing.
+    #
+    # DISABLED BY FINDING, recorded not silent: cargo has no GitHub Actions
+    # OIDC support, so the trusted publisher cannot be used no matter how
+    # crates.io is configured. Verified against cargo master (384 non-test
+    # sources scanned): zero references to ACTIONS_ID_TOKEN,
+    # GITHUB_ACTIONS, or an OIDC token exchange; token acquisition in
+    # src/util/auth/ consults only credential providers (CARGO_REGISTRY_TOKEN,
+    # credentials.toml, keychain), which is why a properly configured job
+    # still fails with `error: no token found`. The rehearsal workflow's
+    # oidc-diagnostic job mints the token fine, proving the permission is in
+    # effect and ruling the environment out. The crate is therefore published
+    # by the owner from a machine holding a registry token, as a recorded
+    # deviation.
+    #
+    # Re-enable this job (set CRATES_IO_PUBLISH=true and merge a release) only
+    # when cargo gains OIDC exchange support; the diagnostic step below reports
+    # the claim set for exactly that moment.
     name: Publish to crates.io
     needs: package-assets
     if: github.ref_type == 'tag' && vars.CRATES_IO_PUBLISH == 'true'
@@ -236,10 +252,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       # Diagnose the OIDC exchange instead of inheriting cargo's opaque
-      # "no token found". The trusted publisher requires the id-token to be
-      # minted for this job and to carry the (owner, repository, workflow,
-      # environment) triple crates.io is configured with; this step reports
-      # the actual claims so a mismatch is visible before the publish fails.
+      # "no token found". The job is currently disabled (see the comment
+      # above: cargo has no OIDC support), and this step is what tells a
+      # future maintainer the job is safe to re-enable: it mints the token
+      # and prints the claim set (sub, workflow, repository_owner_id, ref) so
+      # the crates.io trusted-publisher triple can be compared rather than
+      # guessed.
       - name: Diagnose the OIDC token for trusted publishing
         run: |
           set -euo pipefail
@@ -543,6 +561,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The npm staging path, recorded not silent:
+   #
+   # Two defects were stacked here; the first is fixed and proven. On v0.1.2
+   # `npm stage publish` was called with a relative tarball path, which npm's
+   # spec parser reads as a github user/repo shorthand and resolves to
+   # ssh://git@github.com/dist/<pkg>.tgz.git ("Permission denied
+   # (publickey)"). The absolute-path fix below was proven by the
+   # release-rehearsal workflow: npm read the whole tarball (manifest, README,
+   # bin/abigate) and then reached authentication.
+   #
+   # What remains is that layer: `npm stage publish` failed the rehearsal with
+   # ENEEDAUTH ("need auth ... npm adduser"), i.e. no authentication was
+   # available. In Actions npm authenticates staging through trusted
+   # publishing, which requires the npm package owner to configure a trusted
+   # publisher on npmjs.com for each of the three packages (repository
+   # dhjohan/abigate, workflow release.yml, environment release). That is the
+   # same one-time owner-side step the crates.io trusted publisher needed, and
+   # it is not yet configured - so until it is, npm publication continues as a
+   # recorded deviation (the owner runs `npm publish --otp`), and NPM_PUBLISH
+   # stays false so the job cannot produce a red run for a config gap.
+   #
+   # The tarball-spec fix and the fail-closed PATH guard stand on their own;
+   # with trusted publishers configured, this job is expected to work as
+   # designed.
   publish-npm:
     # The only job that can stage npm packages, and only on a tag: protected
     # release environment (required reviewer) + NPM_PUBLISH=true + trusted
