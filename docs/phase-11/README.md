@@ -41,23 +41,33 @@ Each build leg smokes the release binary on a committed fixture and then runs th
 4. **Approve the protected `release` environment** when the tag run waits. This publishes the GitHub release assets/attestations and, with `PYPI_PUBLISH=true`, the PyPI wheels.
 5. **Publish the remaining manual channels at the same version:**
    - crates.io: from a clean checkout of the tag, `cargo publish --locked`.
-   - npm: use the `abigate-npm-packages` workflow artifact (never a hand-written archive), check it with `python scripts/check_npm_tarballs.py dist`, then `npm publish --access public` the platform packages first and the root package last. The root name is already published, so no name hold applies.
+   - npm: use the `abigate-npm-packages` workflow artifact (never a hand-written archive), check it with `python scripts/check_npm_tarballs.py <dir>`, then `npm publish --access public` the platform packages first and the root package last. The root name is already published, so no name hold applies. The artifact has a one-day retention, so download it the same day the tag run finishes.
 6. **Verify as a consumer, not as the publisher.** Dispatch `verify-release.yml` with the tag, the actually published `crates_version`, and `verify_pypi`/`verify_npm` enabled only for channels that are live. It downloads assets, checks SHA256SUMS, verifies attestations, runs PASS/FAIL/INCOMPLETE fixtures, and exercises `cargo install`, `uvx`, and `npx`.
 
 Until step 6 is green, the release is not done, even if the pipeline is green.
 
 ## Registry state
 
-`v0.1.0` is the aligned distribution once its tag, four-channel publish, and consumer verification are green:
+`v0.1.0` is the aligned distribution, published and consumer-verified on all four channels:
 
-| Channel | Expected published state |
+| Channel | Published state |
 |---|---|
-| GitHub | `v0.1.0` with both binaries, `SHA256SUMS`, attestations |
+| GitHub | `v0.1.0` with both binaries, `SHA256SUMS`, and build-provenance attestations |
 | PyPI | `0.1.0`, four wheels, README embedded as the long description |
-| crates.io | `0.1.0` published and consumer-verified |
-| npm | `abigate`, `@abigate/linux-x64`, and `@abigate/linux-aarch64` all published at `0.1.0`, root README present |
+| crates.io | `0.1.0`, newest and max-stable, not yanked |
+| npm | `abigate@0.1.0` with its README rendered, `@abigate/linux-x64@0.1.0` and `@abigate/linux-aarch64@0.1.0`, root `optionalDependencies` pinned at `0.1.0` |
 
-The previous non-prerelease-free state, kept as a record:
+The npm root page renders the repository README, which closes the alpha.6 defect. `scripts/check_npm_tarballs.py` gates every future pack: the root package must carry `README.md` byte-identical to the repository `README.md` after newline normalization, each platform package must carry an executable `bin/abigate`, and every manifest must agree on the version.
+
+Final four-channel consumer verification run:
+
+```text
+48197968368 - success
+```
+
+It downloaded both release assets, verified `SHA256SUMS`, verified the build-provenance attestation chain, ran the PASS/FAIL/INCOMPLETE fixture classes on both architectures, and installed from every registry: `cargo install abigate --version 0.1.0 --locked`, `uvx abigate@0.1.0 --version`, and `npx --yes abigate@0.1.0 --version`, each followed by a fixture check that returned `PASS`.
+
+The previous prerelease distribution is kept as a record:
 
 `v0.1.0-alpha.6` was the aligned distribution:
 
@@ -76,7 +86,7 @@ Final four-channel consumer verification run:
 
 The earlier npm-channel failure was a verifier defect, not a package defect: `verify-release.yml` replaced the runner's npm immediately before installing abigate and failed before emitting npm output. The workflow now exercises the documented `npx` path instead. The superseded failed run is `48010923613`; the successful run above replaced it.
 
-The npm root package README is fixed for the v0.1.0 release: `abigate@0.1.0-alpha.6` shipped without its own `README.md` because it was published from a manually repacked tarball, so npm rendered the registry page without the repository description. `scripts/check_npm_tarballs.py` now gates the packed tarballs - the root package's README must be present and byte-identical to the repository `README.md`, and every platform package's `bin/abigate` must carry an executable bit - so the alpha.6 failure cannot repeat. The crates.io and PyPI alpha.6 descriptions also predate the README usage-guide rewrite, because those artifacts are immutable.
+The npm root package README defect is closed by `v0.1.0`: `abigate@0.1.0-alpha.6` shipped without its own `README.md` because it was published from a manually repacked tarball, so npm rendered the registry page without the repository description. The alpha.6 page could not be repaired in place because the registry is immutable; `v0.1.0` renders the repository README and the new gate keeps the defect from recurring. `scripts/check_npm_tarballs.py` now gates the packed tarballs - the root package's README must be present and byte-identical to the repository `README.md`, and every platform package's `bin/abigate` must carry an executable bit - so the alpha.6 failure cannot repeat. The crates.io and PyPI alpha.6 descriptions also predate the README usage-guide rewrite, because those artifacts are immutable.
 
 ## Failure handling
 
