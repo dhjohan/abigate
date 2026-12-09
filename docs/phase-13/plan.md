@@ -1,0 +1,105 @@
+# Phase 13 — launch readiness
+
+Status: **opened 2026-12-09** with Track 0 (hygiene and discoverability). Tracks
+A–D below are accepted scope, not implemented in this PR.
+
+## Context
+
+`v0.1.0` was published on 2026-12-09 to GitHub, crates.io, PyPI, and npm with no
+public launch. The repository has been public since 2026-11-29 and had no
+stars, forks, or external issues at publication time, so the first weeks after
+release are the cheapest window to shape positioning, metadata, and the
+contribution surface before anyone depends on them.
+
+Three findings drove this phase:
+
+- `linux-abi-scan` (`rustcommons/linux-abi-tools`, crates.io, first published
+  2026-10-11, roughly seven thousand downloads by 2026-11-19) is the closest
+  neighbor. It is a std-only static inspector for x86_64 ELF binaries against
+  glibc and kernel floors. abigate is a superset in input formats and CPU ISA
+  analysis, but no document in this repository says so.
+- The README already leads with the user-facing failure (PR #100), and the
+  GitHub Action already exists, is checksum/attestation verified, and was
+  rehearsed end to end. The remaining gaps are launch artifacts and
+  discoverability, not the core pitch.
+- abigate still cannot assert `PASS` on its own release binary (issue #84).
+  Every public claim must respect that; the dogfood gate records the
+  conservative ISA and dispatch verdicts instead of hiding them.
+
+## Accepted decisions
+
+1. **Plan first.** This phase doc is the accepted decision record; phase 11
+   (`docs/phase-11/plan.md`) is the precedent. Track 0 rides in the first PR.
+2. **Named real-world case studies, conditionally.** A published finding names
+   the project only after at least one independent tool corroborates it and the
+   maintainers were notified with a reasonable response window. Cases where a
+   maintainer states the requirement is deliberate are reframed as a
+   documentation mismatch or dropped, and aggregate counts are published
+   alongside the named examples.
+3. **`--target all` in v0.1.x; `inspect` in v0.2.** Target-set expansion is
+   sugar over the existing list and changes no report shape. A target-free
+   `inspect` mode is a permanent CLI contract and belongs with v0.2, where the
+   requirement summary can cover AArch64 and `.gopclntab` as well.
+4. **Marketplace publishing is owner-side.** It requires a repository admin
+   action and a release tag. The repository-side prerequisite (Action
+   `branding`) lands here; the listing is published after the next tag.
+
+## Track 0 — this PR (`phase-13-launch-hygiene`)
+
+- `SECURITY.md`: private reporting route, supported versions, what counts as
+  security-relevant (false `PASS`, silent unknown, panic or hang, wrong floor,
+  asset integrity), and the explicit non-issues.
+- `CONTRIBUTING.md`: requirements, the one gate command and what it runs,
+  branch/PR rules, the invariants a change must not break, fixture and style
+  rules, licensing.
+- `.github/ISSUE_TEMPLATE/`: a bug report form that asks for the version,
+  channel, command, and JSON report, and an INCOMPLETE form that maps the
+  expected finding classes. `config.yml` links the security policy and the
+  result-reading section.
+- `Cargo.toml`: a search-oriented description, a `homepage`, and
+  `[package.metadata.binstall]` so `cargo binstall abigate` fetches the
+  published musl assets (bare-binary format, GitHub `v{ version }` tag,
+  QuickInstall disabled to keep third-party builds out of the install path;
+  the compile fallback stays available for targets without an asset).
+- `action.yml`: `branding` block, the only repository-side requirement for a
+  GitHub Marketplace listing.
+- `README.md`: link the security policy and contributing guide.
+- `WORKFLOW_STATE.md`: phase row and next action.
+
+## Deferred tracks
+
+- **A — launch content:** a "show me the output" README block, a factual
+  comparison page against linux-abi-scan, auditwheel, elfx86exts, libabigail,
+  lddtree, and the objdump status quo, an INCOMPLETE-first-run guide, and the
+  launch post.
+- **B — small product work:** `--target all`, then the v0.2 `inspect` contract
+  sketch; optionally a one-line proven/unproven summary in human output.
+- **C — evidence:** a bounded corpus of well-known open-source release
+  artifacts, JSON reports committed as a manifest, a corroboration step per
+  published finding, upstream notification, and the case-study write-up.
+- **D — distribution:** a `scratch`-based ghcr.io image, macOS/Windows builds
+  (deferred until launch signal), and a Homebrew tap (deferred; perpetual
+  maintenance surface).
+
+## Verification
+
+Track 0 is docs, metadata, and Action branding; no analysis code changes. The
+full `python scripts/check.py` gate plus the documented runtime smoke is the
+verification for this PR.
+
+`cargo binstall` metadata could not be exercised on the development host
+because cargo-binstall is not installed there. The verification point is the
+next release: after the tag, run `cargo binstall abigate@<version>` on x86_64
+and aarch64 Linux and confirm it fetches
+`abigate-<version>-<target>` from the GitHub release without compiling.
+
+## Risks
+
+- Registry metadata is immutable, so the description and homepage changes only
+  reach crates.io, PyPI, and npm at the next release, together with the README
+  they embed.
+- Marketplace listing requires a tag that contains the `branding` block;
+  publishing the listing before that tag would attach the wrong revision.
+- The binstall URL template assumes the release asset naming in
+  `.github/workflows/release.yml` (`abigate-<version>-<target>`) and the
+  `v<version>` tag. If either changes, the template must change in the same PR.

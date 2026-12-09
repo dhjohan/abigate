@@ -1,0 +1,88 @@
+name: Bug report
+description: Wrong verdict, crash, or unexpected output.
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. abigate is deterministic, so the command plus the
+        JSON report is usually enough to reproduce a problem.
+
+        Do not file security-sensitive issues here: a false `PASS`, a panic or
+        hang on adversarial input, or release-asset integrity belong in the
+        private channel described in
+        [SECURITY.md](https://github.com/dhjohan/abigate/blob/main/SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: abigate version
+      description: Output of `abigate --version`.
+      placeholder: "abigate 0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Install channel
+      options:
+        - crates.io (cargo install)
+        - PyPI (uvx)
+        - npm (npx)
+        - GitHub release binary
+        - GitHub Action
+        - built from source
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host OS and architecture
+      description: The machine running abigate, not the artifact's target.
+      placeholder: "Windows 11 x86_64 / Ubuntu 24.04 arm64"
+    validations:
+      required: true
+  - type: input
+    id: artifact
+    attributes:
+      label: Artifact type
+      placeholder: "raw ELF, tar.gz, wheel, OCI image, other"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and targets
+      description: The exact command, including every `--target` value and any policy file.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What verdict or finding did you expect, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Paste the human output, and the `--format json` report when you can.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: JSON report (optional)
+      description: Drag the report file here. Redact paths or symbols if the artifact is proprietary.
+      render: json
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Before submitting
+      options:
+        - label: I read the "Honest limits" section of the README.
+          required: true
+        - label: I did not attach proprietary binaries or data I cannot share.
+          required: true
