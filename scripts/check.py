@@ -282,8 +282,22 @@ def release_version_gate():
     return run([sys.executable, str(ROOT / "scripts" / "check_release_version.py")])
 
 
+def action_metadata_gate():
+    """Keep action.yml publishable to the GitHub Marketplace.
+
+    Marketplace publishing is a manual step at the end of the release runbook,
+    so a metadata defect (an over-long description, missing branding, an
+    input that never reaches the composite run step) would only surface after
+    every channel is published. The repository-side prerequisite is validated
+    here instead.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "check_action_metadata.py")])
+
+
 def main():
     if release_version_gate() != 0:
+        return 1
+    if action_metadata_gate() != 0:
         return 1
     for command in COMMANDS:
         if run(command) != 0:
