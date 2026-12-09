@@ -1,0 +1,127 @@
+name: Release rehearsal
+
+# workflow_dispatch only. Exercises the two publish paths that have never
+# succeeded in CI (the crates.io trusted publisher and npm staging) WITHOUT
+# cutting a release, because re-running a release's jobs reuses the workflow
+# file at that run's commit and a merged fix only lands on a new tag.
+#
+# What this proves and what it deliberately does not do:
+#   - oidc-diagnostic mints the GitHub OIDC token with audience=crates.io and
+#     prints its claims, so the crates.io trusted-publisher configuration can
+#     be compared against reality instead of guessed at. It never publishes.
+#   - npm-staging-rehearsal runs the fixed absolute-path staging loop against
+#     the verified tarballs of a past release run. `npm stage publish` only
+#     stages; promotion still requires the owner's 2FA. If the staged version
+#     is already published, the expected failure is a registry-level conflict
+#     (version already exists), NOT the git-spec parse error seen on v0.1.2.
+#
+# The step bodies below intentionally mirror release.yml (publish-crates
+# diagnostic and publish-npm staging). Keep them in sync when either changes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      npm_run_id:
+        description: 'Release run whose abigate-npm-packages artifact to stage (empty = latest tag push run)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  oidc-diagnostic:
+    name: Diagnose the crates.io OIDC token
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Mirrors publish-crates "Diagnose the OIDC token for trusted publishing".
+      - name: Mint and print the OIDC token claims
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::GitHub did not mint an OIDC token for this job, so id-token: write is not in effect and the crates.io trusted publisher cannot be used; compare the job permissions against the crates.io trusted-publisher configuration"
+            exit 1
+          fi
+          token="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io")"
+          value="$(printf '%s' "$token" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          payload="${value#*.}"
+          payload="${payload%%.*}"
+          echo "expected: repository=${GITHUB_REPOSITORY} workflow=${GITHUB_WORKFLOW} ref=${GITHUB_REF}"
+          echo "claim set:"
+          python3 -c "import base64, json, sys, time; p = sys.argv[1]; p = p + '=' * (-len(p) % 4); claims = json.loads(base64.urlsafe_b64decode(p)); print('\n'.join(f'  {k}: {v}' for k, v in sorted(claims.items()))); print(f'  expires_in_seconds: {claims.get(\"exp\", 0) - int(time.time())}')" "$payload"
+
+  npm-staging-rehearsal:
+    name: Rehearse npm staging with absolute tarball paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    env:
+      NPM_CLI_VERSION: 11.21.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download the verified tarballs from a release run
+        run: |
+          set -euo pipefail
+          run_id="${{ inputs.npm_run_id }}"
+          if [ -z "$run_id" ]; then
+            run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?event=push&per_page=1" --jq '.workflow_runs[] | select(.head_branch | startswith("v")) | .id')"
+          fi
+          echo "staging tarballs from release run $run_id"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name abigate-npm-packages --dir dist
+          ls -l dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # Mirrors publish-npm "Install pinned npm CLI into a writable prefix".
+      - name: Install pinned npm CLI into a writable prefix
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/npm-cli"
+          mkdir -p "$prefix"
+          npm install --global --silent --prefix "$prefix" "npm@$NPM_CLI_VERSION"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          "$prefix/bin/npm" --version
+
+      # Mirrors publish-npm "Verify the pinned npm CLI resolves first on PATH".
+      - name: Verify the pinned npm CLI resolves first on PATH
+        run: |
+          set -euo pipefail
+          resolved="$(command -v npm)"
+          expected="$RUNNER_TEMP/npm-cli/bin/npm"
+          if [ "$resolved" != "$expected" ]; then
+            echo "::error::npm on PATH is $resolved, expected the pinned $expected"
+            exit 1
+          fi
+          version="$(npm --version)"
+          if [ "$version" != "$NPM_CLI_VERSION" ]; then
+            echo "::error::npm on PATH reports $version, expected $NPM_CLI_VERSION"
+            exit 1
+          fi
+          echo "pinned npm CLI: $resolved ($version)"
+
+      # Mirrors publish-npm "Stage all packages for human approval" (absolute
+      # paths). Stages only; nothing is published without `npm stage approve`.
+      - name: Stage the packages (absolute paths; NOT promoted)
+        run: |
+          set -euo pipefail
+          dist_dir="$PWD/dist"
+          for pkg in "$dist_dir"/abigate-linux-x64-*.tgz "$dist_dir"/abigate-linux-aarch64-*.tgz "$dist_dir"/abigate-0*.tgz; do
+            [ -e "$pkg" ] || { echo "::error::expected a staged tarball matching ${pkg#"$dist_dir"/}"; exit 1; }
+            resolved="$(readlink -f "$pkg")"
+            echo "staging $resolved"
+            npm stage publish "$resolved"
+          done
+          echo "Staged but NOT published: promotion requires the owner's 2FA (npm stage approve)."
