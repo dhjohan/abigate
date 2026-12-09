@@ -1,17 +1,25 @@
 # Publishing the action to GitHub Marketplace
 
-Status: **owner-side manual runbook**, prepared for `v0.1.1`. The repository
-work is done; only the release, verification, and Marketplace UI steps remain.
-They require repository-admin access, 2FA, and (once) acceptance of the GitHub
-Marketplace Developer Agreement.
+Status: **owner-side manual runbook**. The repository work is done; only the
+release publish and Marketplace UI steps remain. They require
+repository-admin access, 2FA, and (once) acceptance of the GitHub Marketplace
+Developer Agreement.
 
 ## Before you start
 
 - The Marketplace listing attaches to a **published release whose commit
-  contains the `branding` block** in `action.yml`. `v0.1.1` does.
+  contains the metadata that passes Marketplace validation**. The `v0.1.1`
+  release was cut with the pre-fix `action.yml`, whose description exceeded
+  Marketplace's 125-character limit; the description was shortened and
+  `scripts/check_action_metadata.py` now gates the repo-side prerequisites
+  (description length, branding, input forwarding) as part of
+  `python scripts/check.py`. **Publishing the listing requires a release whose
+  commit contains that fix — see the tag note below.**
 - GitHub publishes action listings without review, but requires:
   - a public repository with a single `action.yml` at the root (satisfied);
   - a unique action `name`; `abigate` is the current `name`;
+  - a top-level `description` of at most 125 characters (the pre-fix value was
+    281; the current value is 80, gated in CI);
   - the owner to accept the Marketplace Developer Agreement;
   - 2FA on the publishing account.
 - Repository variables used by the release pipeline must still be `true`:
@@ -19,45 +27,38 @@ Marketplace Developer Agreement.
   variables → Actions → Variables). The 0.1.0 trusted-publisher configuration
   is reused; nothing new is needed there.
 
-## 1. Merge and verify the branches
+## 1. Get the metadata fix into a release
 
-Merge in this order, from `main`:
+The phase-13 branches are merged and `v0.1.1` is published, so this section is
+history kept for the record:
 
-1. `phase-13-launch-hygiene` (Track 0)
-2. `phase-13-launch-content` (Track A)
-3. `phase-13-target-all` (Track B)
-4. `release-v0.1.1` (version bump)
+| # | Branch | State |
+|---|---|---|
+| 1 | `phase-13-launch-hygiene` (Track 0) | merged |
+| 2 | `phase-13-launch-content` (Track A) | merged |
+| 3 | `phase-13-target-all` (Track B) | merged |
+| 4 | `release-v0.1.1` (version bump) | merged |
+| 5 | `fix-action-metadata-marketplace` (description + gate) | merge, then tag |
 
-The branches are stacked. If a PR was squash-merged, rebuild the next branch
-instead of rebasing the original commits:
-
-```sh
-git switch main && git pull
-git switch release-v0.1.1
-git rebase main
-# or, after a squash merge:
-git switch -c release-v0.1.1-rebuilt main
-git cherry-pick <release-bump-commit>
-```
-
-Then confirm the version and the gate on `main`:
-
-```sh
-grep '^version' Cargo.toml          # expect 0.1.1
-python scripts/check.py             # must be green
-```
+**The tag matters:** Marketplace validates the `action.yml` at the release you
+attach the listing to. Listing `v0.1.1` will fail on the old 281-character
+description. Cut a patch release (`v0.1.2` — version bump across the crate, the
+three lockfiles, the Python launcher, the npm manifests, and every README pin,
+all enforced by `scripts/check_release_version.py`) whose commit contains the
+metadata fix, and use that tag for the listing. Let the pipeline publish it as
+usual.
 
 ## 2. Tag and let the pipeline publish
 
 ```sh
 git switch main && git pull
-git tag -a v0.1.1 -m "abigate v0.1.1"
-git push origin v0.1.1
+git tag -a <patch-release> -m "abigate <patch-release>"
+git push origin <patch-release>
 ```
 
 Watch `.github/workflows/release.yml`:
 
-- `version-gate` — tag `v0.1.1` matches `Cargo.toml`;
+- `version-gate` — the tag matches `Cargo.toml`;
 - `build` — x86_64 and aarch64 musl binaries, smoke checks, dogfood gate;
 - `package-assets` — `SHA256SUMS` and build-provenance attestations;
 - `publish` — GitHub release created with generated notes;
@@ -67,7 +68,7 @@ Watch `.github/workflows/release.yml`:
 Confirm the release exists with both assets:
 
 ```sh
-gh release view v0.1.1 --repo dhjohan/abigate
+gh release view <patch-release> --repo dhjohan/abigate
 ```
 
 ## 3. Run consumer verification
@@ -85,7 +86,7 @@ correctly at 0.1.1.
 
 ## 4. Publish the Marketplace listing
 
-1. Open the repository release: **Releases → v0.1.1 → Edit** (pencil).
+1. Open the patch release you just published: **Releases → Edit** (pencil).
 2. Tick **“Publish this Action to the GitHub Marketplace.”**
    - If the checkbox is disabled, accept the **GitHub Marketplace Developer
      Agreement** via the link on the page, then reload.
@@ -95,8 +96,7 @@ correctly at 0.1.1.
 4. Choose the categories:
    - **Primary:** Continuous integration.
    - **Secondary (optional):** Code quality.
-5. Keep the tag `v0.1.1` and the title `v0.1.1` (the generated release notes
-   are already attached; edit them only if needed).
+5. Keep the tag and the generated release notes; edit them only if needed.
 6. Click **Publish release** / **Update release** (2FA prompt).
 
 Publishing a *new* release does not automatically keep the listing on the new
@@ -107,13 +107,9 @@ version: repeat the checkbox step for every future release you want listed.
 - Open `https://github.com/marketplace/actions/abigate` (the slug follows the
   action `name`; if the name was changed, use the new slug).
 - Search Marketplace for `abigate` and for `GLIBC`; the listing should appear.
-- Click **Use latest version** and confirm the snippet is:
-
-  ```yaml
-  - uses: dhjohan/abigate@v0.1.1
-    with:
-      version: 0.1.1
-  ```
+- Click **Use latest version** and confirm the snippet pins the patch release
+  you published (`uses: dhjohan/abigate@<patch-release>` with the matching
+  `version:` input).
 
 - Confirm the listing description, README, and icon match `action.yml` and the
   repository README.
@@ -122,6 +118,7 @@ version: repeat the checkbox step for every future release you want listed.
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| “Description must be less than 125 characters” | The top-level `action.yml` description exceeds Marketplace's limit (the pre-0.1.2 value was 281) | Use the shortened description and publish the listing on a release containing `scripts/check_action_metadata.py`; never try to list an older tag |
 | Marketplace checkbox disabled | Developer Agreement not accepted, or no 2FA | Accept the agreement as the owner; enable 2FA |
 | Name rejected or listing points elsewhere | `abigate` is already used on Marketplace, matches a user/org, or a category | Change `name` in `action.yml` (for example `abigate compatibility gate`), commit, and cut the next patch release before listing |
 | “Everything looks good!” missing | `action.yml` metadata invalid or missing `branding` | Fix `action.yml`, commit, new release; never move an existing tag |

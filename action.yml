@@ -1,21 +1,26 @@
 name: abigate
-description: >-
-  Run the abigate pre-release compatibility gate on your release artifacts,
-  using the official abigate release binary. Verification happens in this
-  order: (1) the versioned asset and its SHA256SUMS are downloaded into
-  $RUNNER_TEMP (never the workspace, never overwriting user files);
-  (2) the asset's SHA256 is verified against SHA256SUMS BEFORE the binary is
-  made executable or run (verify-then-execute) — this layer proves integrity
-  in transit only; (3) if a GitHub token is present in the environment
-  (GITHUB_TOKEN or GH_TOKEN), the asset's build-provenance attestation is
-  verified with `gh attestation verify` — the layer that ties the asset to
-  this repository's workflow run (repository, workflow, commit, runner);
-  (4) the binary runs and its 0/1/2 exit code is propagated untouched:
-  0 = PASS, 1 = FAIL (the tool found a violation), 2 = INCOMPLETE/error in
-  strict mode (a hard failure by the tool's definition; pass
-  `extra-args: --allow-incomplete` to opt out). Unsupported operating systems
-  or architectures fail fast with a diagnostic; nothing is downloaded for
-  them. No silent fallbacks, no source builds, no credentials required.
+# The Marketplace listing shows this one line, so it must stay under 125
+# characters (validated by scripts/check_action_metadata.py). The longer
+# explanation of the verification order, kept out of the parsed metadata:
+#
+#   Verification order, using the official abigate release binary:
+#   (1) the versioned asset and its SHA256SUMS are downloaded into $RUNNER_TEMP
+#       (never the workspace, never overwriting user files);
+#   (2) the asset's SHA256 is verified against SHA256SUMS BEFORE the binary is
+#       made executable or run (verify-then-execute) - this layer proves
+#       integrity in transit only;
+#   (3) if a GitHub token is present in the environment (GITHUB_TOKEN or
+#       GH_TOKEN), the asset's build-provenance attestation is verified with
+#       `gh attestation verify` - the layer that ties the asset to this
+#       repository's workflow run (repository, workflow, commit, runner);
+#   (4) the binary runs and its 0/1/2 exit code is propagated untouched:
+#       0 = PASS, 1 = FAIL (the tool found a violation), 2 = INCOMPLETE/error
+#       in strict mode (a hard failure by the tool's definition; pass
+#       `extra-args: --allow-incomplete` to opt out).
+#   Unsupported operating systems or architectures fail fast with a
+#   diagnostic; nothing is downloaded for them. No silent fallbacks, no source
+#   builds, no credentials required.
+description: Catch SIGILL and GLIBC version errors in your release artifacts before shipping.
 inputs:
   version:
     description: 'abigate release version to use, e.g. 0.1.1. Required; there is no "latest" default.'
