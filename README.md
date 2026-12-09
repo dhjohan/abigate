@@ -79,7 +79,7 @@ uvx abigate@0.1.2 --version                          # PyPI
 npx abigate@0.1.2 --version                          # npm
 ```
 
-Checksummed, provenance-attested binaries for Linux x86_64 and aarch64 are attached to every [GitHub release](https://github.com/dhjohan/abigate/releases).
+Checksummed, provenance-attested binaries for Linux x86_64 and aarch64 are attached to every [GitHub release](https://github.com/dhjohan/abigate/releases). A `FROM scratch` container image with just the static x86_64 binary is published to ghcr.io on every release (see [Run from the container image](#run-from-the-container-image)).
 
 ## Quickstart
 
@@ -272,6 +272,16 @@ Human output and JSON are the only stdout payloads; diagnostics go to stderr.
 ```
 
 The version is pinned deliberately here, as everywhere else in this README: release tags are immutable, so a workflow can't be switched under your pipeline between runs. Downloads are pinned and checksum-verified before execution, and provenance is verified when `GITHUB_TOKEN` is present. No `curl | sh`, anywhere.
+
+### Run from the container image
+
+Every release also pushes `ghcr.io/dhjohan/abigate:<version>` — a `FROM scratch` image containing only the static x86_64 binary (no loader, no shell; abigate never executes artifacts and makes no network requests):
+
+```sh
+docker run --rm -v "$PWD:/w" -w /w ghcr.io/dhjohan/abigate:0.1.2 check ./dist/myapp.tar.gz --target rhel8,debian12,x86-64-v2
+```
+
+The workspace is mounted at `/w` so `--json` / `--sarif` / `--html` reports can be written back to it. The container runs as root by default, so pass `--user "$(id -u):$(id -g)"` when the workspace is not root-writable. `ghcr.io/dhjohan/abigate:latest` tracks the newest stable (non-prerelease) tag; pin the version tag in real pipelines, as everywhere else in this README.
 
 ## Honest limits
 
