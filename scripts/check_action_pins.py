@@ -23,6 +23,7 @@ WORKFLOWS = (
     ROOT / ".github" / "workflows" / "ci.yml",
     ROOT / ".github" / "workflows" / "nightly.yml",
     ROOT / ".github" / "workflows" / "release.yml",
+    ROOT / ".github" / "workflows" / "release-rehearsal.yml",
     ROOT / ".github" / "workflows" / "verify-release.yml",
 )
 
