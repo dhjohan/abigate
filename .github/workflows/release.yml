@@ -322,6 +322,131 @@ jobs:
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$tag" dist/*
           fi
 
+  rehearse-image:
+    # Container-image rehearsal on every trigger, including PRs that touch
+    # this workflow: build the scratch image and smoke it, but never log in
+    # and never push. No environment: a PR rehearsal must never wait on the
+    # release environment's approval rule (same dry-run/publish split as
+    # publish-crates-dryrun vs publish-crates).
+    name: Rehearse container image build (no push)
+    needs: [version-gate, package-assets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download the staged release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-assets --dir dist
+          chmod 0755 dist/abigate-*
+          ls -l dist
+
+      - name: Re-verify the checksums before building
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: Build the scratch image and smoke it
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          mkdir -p image-root
+          cp "dist/abigate-${version}-x86_64-unknown-linux-musl" image-root/abigate
+          chmod 0755 image-root/abigate
+          # FROM scratch: abigate never executes artifacts and makes no network
+          # requests, so the single static musl binary is the whole image. The
+          # smoke run below proves the binary really is static - scratch has
+          # no dynamic loader to fall back on.
+          printf 'FROM scratch\nCOPY abigate /abigate\nENTRYPOINT ["/abigate"]\n' > image-root/Dockerfile
+          # Plain docker CLI (preinstalled on ubuntu-latest): no new action
+          # references, so the pin gate has nothing new to pin.
+          docker build --tag abigate:rehearsal image-root
+          docker run --rm abigate:rehearsal --version
+          # Mount the checkout at /w so the fixture check can read the fixture;
+          # the container runs as root by default.
+          docker run --rm --volume "$GITHUB_WORKSPACE:/w" --workdir /w abigate:rehearsal check fixtures/phase2/static_no_interp.elf --target rhel8
+
+  publish-image:
+    # The only job that pushes the container image, and only on a tag. It runs
+    # in the protected `release` environment (required reviewer) and pushes to
+    # ghcr.io with the workflow's GITHUB_TOKEN. ghcr needs no registry-side
+    # configuration to get wrong, so the only kill switch is
+    # IMAGE_PUBLISH=false (the variable is unset by default and unset !=
+    # 'false', so the job runs). The image is FROM scratch with the single
+    # static musl binary; rehearse-image has already proven that exact build
+    # and its smoke on this same run.
+    name: Publish container image (ghcr.io)
+    needs: [version-gate, package-assets, rehearse-image]
+    if: github.ref_type == 'tag' && vars.IMAGE_PUBLISH != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/abigate
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download the staged release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-assets --dir dist
+          chmod 0755 dist/abigate-*
+          ls -l dist
+
+      - name: Re-verify the checksums before publishing
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: Build the scratch image
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          mkdir -p image-root
+          cp "dist/abigate-${version}-x86_64-unknown-linux-musl" image-root/abigate
+          chmod 0755 image-root/abigate
+          printf 'FROM scratch\nCOPY abigate /abigate\nENTRYPOINT ["/abigate"]\n' > image-root/Dockerfile
+          docker build --tag "$IMAGE:$version" image-root
+          case "$version" in
+            *-*) ;;  # prerelease: version tag only, never :latest
+            *) docker tag "$IMAGE:$version" "$IMAGE:latest" ;;
+          esac
+          docker image ls "$IMAGE"
+
+      - name: Log in to ghcr.io with the workflow token
+        run: |
+          set -euo pipefail
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Push the image tags
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          docker push "$IMAGE:$version"
+          case "$version" in
+            *-*) ;;
+            *) docker push "$IMAGE:latest" ;;
+          esac
+
+      - name: Make the ghcr package public (the README documents docker run)
+        run: |
+          set -euo pipefail
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/packages/container/abigate" --field visibility=public
+
+      - name: Smoke the published image
+        run: |
+          set -euo pipefail
+          version="${{ needs.version-gate.outputs.version }}"
+          docker run --rm "$IMAGE:$version" --version
+          docker run --rm --volume "$GITHUB_WORKSPACE:/w" --workdir /w "$IMAGE:$version" check fixtures/phase2/static_no_interp.elf --target rhel8
+
   build-wheels:
     # PyPI wheel rehearsal: builds both tag families per architecture from the
     # release binaries and runs the packaged launcher on every trigger,

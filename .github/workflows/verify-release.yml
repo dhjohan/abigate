@@ -2,8 +2,8 @@ name: Verify release
 
 # Consumer verification of a published release: never run by a publisher.
 # Downloads the public release assets and verifies them the way a consumer
-# would, then exercises crates.io/npm/PyPI installs of the same version.
-# npm/PyPI/crates inputs exist so channels can be enabled only after their
+# would, then exercises crates.io/npm/PyPI/cargo-binstall installs of the same version.
+# npm/PyPI/binstall inputs exist so channels can be enabled only after their
 # packages are actually published; enabling a missing channel would assert a
 # red state rather than verify a real one.
 
@@ -24,6 +24,10 @@ on:
         default: false
       verify_pypi:
         description: "Also verify the uvx install (requires the wheels to be published)"
+        type: boolean
+        default: false
+      verify_binstall:
+        description: "Also verify the cargo-binstall prebuilt install (requires the crate to be published on crates.io, which carries the [package.metadata.binstall] template)"
         type: boolean
         default: false
 
@@ -120,3 +124,57 @@ jobs:
           version="${TAG#v}"
           uvx "abigate@${version}" --version
           uvx "abigate@${version}" check fixtures/phase2/static_no_interp.elf --target rhel8
+
+      - name: Verify cargo-binstall prebuilt install (only when the crate is published)
+        if: ${{ inputs.verify_binstall }}
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # cargo-binstall itself is pinned to a specific upstream release and fetched
+          # from its pinned asset URL rather than via `curl | sh`. The release ships no
+          # checksum asset (only minisign .sig files), so integrity is checked against the
+          # `digest` field (sha256:...) that the GitHub releases API reports for this
+          # exact asset, before anything is extracted. Digest observed when pinning
+          # (2026-12-09): c8e8f2b51819b8b58603d38419898a610b9e571182a3344afe5e728004c62609
+          binstall_version="v1.29.0"
+          asset="cargo-binstall-x86_64-unknown-linux-musl.tgz"
+          url="https://github.com/cargo-bins/cargo-binstall/releases/download/${binstall_version}/${asset}"
+          curl -fsSL "$url" -o "$RUNNER_TEMP/$asset"
+          expected="$(gh api "repos/cargo-bins/cargo-binstall/releases/tags/${binstall_version}" --jq '.assets[] | select(.name == "cargo-binstall-x86_64-unknown-linux-musl.tgz") | .digest')"
+          expected="${expected#sha256:}"
+          actual="$(sha256sum "$RUNNER_TEMP/$asset" | cut -d' ' -f1)"
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "checksum mismatch for ${asset}: expected '${expected}', got '${actual}'" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/binstall"
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/binstall"
+          cargo_binstall="$RUNNER_TEMP/binstall/cargo-binstall"
+          chmod +x "$cargo_binstall"
+          "$cargo_binstall" --version
+          version="${TAG#v}"
+          # Isolated CARGO_HOME: the unconditional `cargo install` step earlier in
+          # this job already put an abigate in $HOME/.cargo/bin, and binstall
+          # would short-circuit on that ("already installed") without ever
+          # downloading the prebuilt asset - so this check must not see it.
+          export CARGO_HOME="$RUNNER_TEMP/binstall-cargo-home"
+          mkdir -p "$CARGO_HOME/bin"
+          # tee the log so the prebuilt-vs-source-build outcome can be asserted below;
+          # a silent fallback to a source build would defeat the point of this check
+          "$cargo_binstall" --no-confirm "abigate@${version}" 2>&1 | tee "$RUNNER_TEMP/binstall.log"
+          # A prebuilt install is signalled either by the asset name in the
+          # download URL (the [package.metadata.binstall] pkg-url template
+          # resolves to abigate-<version>-x86_64-unknown-linux-musl) or by
+          # binstall's own prebuilt wording; accept either, refuse anything else.
+          grep -Eq 'x86_64-unknown-linux-musl|[Pp]rebuilt' "$RUNNER_TEMP/binstall.log" || {
+            echo "cargo-binstall log shows no prebuilt-binary download; refusing to treat a source build as a prebuilt pass" >&2
+            exit 1
+          }
+          if grep -q 'Compiling' "$RUNNER_TEMP/binstall.log"; then
+            echo "cargo-binstall fell back to compiling from source; expected a prebuilt binary" >&2
+            exit 1
+          fi
+          "$CARGO_HOME/bin/abigate" --version
+          "$CARGO_HOME/bin/abigate" check fixtures/phase2/static_no_interp.elf --target rhel8
