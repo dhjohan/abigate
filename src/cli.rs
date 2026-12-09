@@ -52,8 +52,10 @@ struct CheckArgs {
     #[arg(required = true)]
     artifacts: Vec<PathBuf>,
 
-    /// Target IDs or aliases, comma-separated or repeated. Optional only when
-    /// `.abigate.toml` (or `--policy`) supplies defaults.
+    /// Target IDs or aliases, comma-separated or repeated. `all` expands to
+    /// every verified OS target and CPU baseline; provisional profiles are
+    /// excluded. Optional only when `.abigate.toml` (or `--policy`) supplies
+    /// defaults.
     #[arg(long = "target", value_delimiter = ',')]
     targets: Vec<String>,
 
