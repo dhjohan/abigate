@@ -540,6 +540,7 @@ jobs:
       id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
+      NPM_CLI_VERSION: 11.21.0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -552,8 +553,38 @@ jobs:
       # Pinned like cargo-fuzz and twine: move the pin forward when npm's
       # trusted-publishing support or policy requires it, never drop it.
       # Trusted publishing and provenance require npm CLI >= 11.5.1.
-      - name: Install pinned npm CLI
-        run: npm install --global --silent npm@11.21.0
+      #
+      # The runner's bundled npm lives under a root-owned prefix, so a plain
+      # `npm install --global` fails with EACCES (exit 243) on github-hosted
+      # runners - twice, for v0.1.1. Install into a writable prefix beneath
+      # $RUNNER_TEMP instead and put it first on PATH for the later steps.
+      - name: Install pinned npm CLI into a writable prefix
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/npm-cli"
+          mkdir -p "$prefix"
+          npm install --global --silent --prefix "$prefix" "npm@$NPM_CLI_VERSION"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          "$prefix/bin/npm" --version
+
+      # Fail closed rather than fall back to the runner's bundled npm: if the
+      # prefix install did not win PATH resolution, the staging below would
+      # run on an unpinned CLI and the pin would be silently meaningless.
+      - name: Verify the pinned npm CLI resolves first on PATH
+        run: |
+          set -euo pipefail
+          resolved="$(command -v npm)"
+          expected="$RUNNER_TEMP/npm-cli/bin/npm"
+          if [ "$resolved" != "$expected" ]; then
+            echo "::error::npm on PATH is $resolved, expected the pinned $expected"
+            exit 1
+          fi
+          version="$(npm --version)"
+          if [ "$version" != "$NPM_CLI_VERSION" ]; then
+            echo "::error::npm on PATH reports $version, expected $NPM_CLI_VERSION"
+            exit 1
+          fi
+          echo "pinned npm CLI: $resolved ($version)"
 
       - name: Stage all packages for human approval
         run: |
