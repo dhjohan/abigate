@@ -116,13 +116,24 @@ version: repeat the checkbox step for every future release you want listed.
 
 ## Troubleshooting
 
+Release failures seen in practice, with their actual causes:
+
 | Symptom | Cause | Fix |
 |---|---|---|
+| `Publish to crates.io`: `error: no token found, please run cargo login` | cargo never attempted the OIDC exchange: either the job's `id-token: write` was not in effect, or the minted token's claims do not match the crates.io trusted-publisher configuration | Read the `Diagnose the OIDC token for trusted publishing` step output: with no env vars set the permission is missing; otherwise compare the printed `sub` (`repo:<owner>/<repo>:environment:<name>`), `workflow`, and `repository_owner_id` claims against crates.io Settings → Trusted Publishing. If they cannot be made to match, set `CRATES_IO_PUBLISH=false` and publish the crate locally as a recorded deviation |
+| `Stage npm packages for review`: `npm error command git --no-replace-objects ls-remote ssh://git@github.com/dist/<pkg>.tgz.git` + `Permission denied (publickey)` | A **relative** tarball path is parsed by npm as a github `user/repo` shorthand, not a file | Pass the absolute path (`$PWD/dist/...` resolved with `readlink -f`); fixed in the pipeline, and the step echoes the resolved path so any future parse failure is diagnosable |
+| `Install pinned npm CLI` fails with EACCES (exit 243) | A global npm install into the runner's root-owned bundled prefix | Install into a writable prefix beneath `$RUNNER_TEMP` and prepend it to `PATH` (PR #118) |
 | “Description must be less than 125 characters” | The top-level `action.yml` description exceeds Marketplace's limit (the pre-0.1.2 value was 281) | Use the shortened description and publish the listing on a release containing `scripts/check_action_metadata.py`; never try to list an older tag |
 | Marketplace checkbox disabled | Developer Agreement not accepted, or no 2FA | Accept the agreement as the owner; enable 2FA |
 | Name rejected or listing points elsewhere | `abigate` is already used on Marketplace, matches a user/org, or a category | Change `name` in `action.yml` (for example `abigate compatibility gate`), commit, and cut the next patch release before listing |
 | “Everything looks good!” missing | `action.yml` metadata invalid or missing `branding` | Fix `action.yml`, commit, new release; never move an existing tag |
 | Listing shows the old version | New release was published without the Marketplace checkbox | Edit the release and tick the box |
+
+**A workflow fix only takes effect on a new tag.** `gh run rerun` re-runs the
+jobs against the workflow file *at the run's commit*, so re-running a failed
+release never picks up a merged fix — it needs the next tag. That is also why a
+release cut with a defect must be completed on the other channels and then
+superseded, rather than replayed.
 
 ## After publishing
 
