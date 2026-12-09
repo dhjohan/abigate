@@ -235,6 +235,27 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
+      # Diagnose the OIDC exchange instead of inheriting cargo's opaque
+      # "no token found". The trusted publisher requires the id-token to be
+      # minted for this job and to carry the (owner, repository, workflow,
+      # environment) triple crates.io is configured with; this step reports
+      # the actual claims so a mismatch is visible before the publish fails.
+      - name: Diagnose the OIDC token for trusted publishing
+        run: |
+          set -euo pipefail
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::GitHub did not mint an OIDC token for this job, so id-token: write is not in effect and the crates.io trusted publisher cannot be used; compare the job permissions against the crates.io trusted-publisher configuration"
+            exit 1
+          fi
+          token="$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io")"
+          value="$(printf '%s' "$token" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          payload="${value#*.}"
+          payload="${payload%%.*}"
+          echo "expected: repository=${GITHUB_REPOSITORY} workflow=${GITHUB_WORKFLOW} ref=${GITHUB_REF}"
+          echo "claim set:"
+          python3 -c "import base64, json, sys, time; p = sys.argv[1]; p = p + '=' * (-len(p) % 4); claims = json.loads(base64.urlsafe_b64decode(p)); print('\n'.join(f'  {k}: {v}' for k, v in sorted(claims.items()))); print(f'  expires_in_seconds: {claims.get(\"exp\", 0) - int(time.time())}')" "$payload"
+
       - name: Publish to crates.io
         run: cargo publish --locked
 
@@ -594,7 +615,16 @@ jobs:
           case "$version" in
             *-*) tag_flag="--tag next" ;;
           esac
-          for pkg in dist/abigate-linux-x64-*.tgz dist/abigate-linux-aarch64-*.tgz dist/abigate-0*.tgz; do
-            npm stage publish "$pkg" $tag_flag
+          # Absolute paths only: a relative spec such as dist/abigate.0.1.2.tgz
+          # is parsed by npm as a github shorthand (user/repo), which resolved
+          # to ssh://git@github.com/dist/... and failed with "Permission denied
+          # (publickey)" on the v0.1.2 run. The echo makes the resolved path
+          # visible so a future parse failure is diagnosable from the log.
+          dist_dir="$PWD/dist"
+          for pkg in "$dist_dir"/abigate-linux-x64-*.tgz "$dist_dir"/abigate-linux-aarch64-*.tgz "$dist_dir"/abigate-0*.tgz; do
+            [ -e "$pkg" ] || { echo "::error::expected a staged tarball matching ${pkg#"$dist_dir"/}"; exit 1; }
+            resolved="$(readlink -f "$pkg")"
+            echo "staging $resolved"
+            npm stage publish "$resolved" $tag_flag
           done
           echo "Packages are staged; a human must approve promotion with 2FA (npm stage approve)."
