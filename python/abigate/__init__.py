@@ -6,4 +6,4 @@ musl-static abigate binary in ``abigate/_bin/`` and every invocation
 signal behavior reach the caller untouched.
 """
 
-__version__ = "0.1.0-alpha.6"
+__version__ = "0.1.0"

@@ -41,14 +41,25 @@ Each build leg smokes the release binary on a committed fixture and then runs th
 4. **Approve the protected `release` environment** when the tag run waits. This publishes the GitHub release assets/attestations and, with `PYPI_PUBLISH=true`, the PyPI wheels.
 5. **Publish the remaining manual channels at the same version:**
    - crates.io: from a clean checkout of the tag, `cargo publish --locked`.
-   - npm: pack the three tarballs from checksum-verified release assets, then `npm publish --access public` the platform packages first and the root package last. If the root name was previously unpublished, wait out npm's 24-hour name hold first.
+   - npm: use the `abigate-npm-packages` workflow artifact (never a hand-written archive), check it with `python scripts/check_npm_tarballs.py dist`, then `npm publish --access public` the platform packages first and the root package last. The root name is already published, so no name hold applies.
 6. **Verify as a consumer, not as the publisher.** Dispatch `verify-release.yml` with the tag, the actually published `crates_version`, and `verify_pypi`/`verify_npm` enabled only for channels that are live. It downloads assets, checks SHA256SUMS, verifies attestations, runs PASS/FAIL/INCOMPLETE fixtures, and exercises `cargo install`, `uvx`, and `npx`.
 
 Until step 6 is green, the release is not done, even if the pipeline is green.
 
 ## Registry state
 
-`v0.1.0-alpha.6` is the aligned distribution:
+`v0.1.0` is the aligned distribution once its tag, four-channel publish, and consumer verification are green:
+
+| Channel | Expected published state |
+|---|---|
+| GitHub | `v0.1.0` with both binaries, `SHA256SUMS`, attestations |
+| PyPI | `0.1.0`, four wheels, README embedded as the long description |
+| crates.io | `0.1.0` published and consumer-verified |
+| npm | `abigate`, `@abigate/linux-x64`, and `@abigate/linux-aarch64` all published at `0.1.0`, root README present |
+
+The previous non-prerelease-free state, kept as a record:
+
+`v0.1.0-alpha.6` was the aligned distribution:
 
 | Channel | Current published state |
 |---|---|

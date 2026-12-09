@@ -1,4 +1,5 @@
 /target
+.worktrees/
 **/target
 # Production and independently pinned dependency-spike lockfiles are committed.
 package-lock.json
