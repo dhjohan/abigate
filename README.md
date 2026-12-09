@@ -13,6 +13,61 @@ Static pre-release compatibility gate for Linux artifacts — evidence-backed `P
 - **Deterministic and pure Rust.** Same input + policy + dataset → same JSON, byte for byte.
 - **CPU and ABI in one pass.** Observed instruction requirements (AVX2, AVX-512, CET) plus glibc/libstdc++ version floors, with instruction-level evidence.
 
+## What it looks like
+
+A glibc floor that breaks RHEL 8, found without running the binary:
+
+```text
+$ abigate check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8
+abigate 0.1.0 | dataset 2026-12-05.1 | verdict FAIL
+
+artifact: fixtures/phase2/dynamic_glibc_2_38.elf (raw-elf, 1048 bytes)
+
+Target        CPU required / baseline  Runtime required / provided  Status  Root cause
+rhel8-x86_64  x86-64-v1                GLIBC_2.38                   FAIL    __isoc23_strtol@GLIBC_2.38 from libc.so.6 is not provided by target ABI
+
+coverage: executable 5 B; decoded 5 B; uncovered 0 B; unknown instructions 0; functions 0; unresolved indirect edges 0
+coverage: note: fixtures/phase2/dynamic_glibc_2_38.elf: 5 executable byte(s) outside recovered functions (linear-swept)
+```
+
+And an archive that abigate refuses to call safe, because one symbol's
+availability is not in the dataset:
+
+```text
+$ abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+abigate 0.1.0 | dataset 2026-12-05.1 | verdict INCOMPLETE
+
+artifact: app/bin/app.elf in fixtures/phase6/bundle_origin.tar (raw-elf, 1176 bytes)
+
+artifact: app/lib/libhelper.so.1 in fixtures/phase6/bundle_origin.tar (raw-elf, 1128 bytes)
+
+artifact: fixtures/phase6/bundle_origin.tar (tar, 10240 bytes)
+
+Target        CPU required / baseline  Runtime required / provided  Status      Root cause
+rhel8-x86_64  x86-64-v3                -                            INCOMPLETE  symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+
+coverage: executable 10 B; decoded 10 B; uncovered 0 B; unknown instructions 0; functions 0; unresolved indirect edges 0
+coverage: archive entries 2; ELF objects 2
+coverage: note: app/bin/app.elf: 5 executable byte(s) outside recovered functions (linear-swept)
+coverage: note: app/lib/libhelper.so.1: 5 executable byte(s) outside recovered functions (linear-swept)
+coverage: note: fixtures/phase6/bundle_origin.tar: app/bin/app.elf: DT_NEEDED libhelper.so.1 resolved to bundled member via $ORIGIN (app/lib/libhelper.so.1)
+coverage: note: fixtures/phase6/bundle_origin.tar: tar archive enumerates 2 member(s)
+
+finding: AnalysisLimit severity=Warning artifact=fixtures/phase6/bundle_origin.tar object=app/bin/app.elf evidence=symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+
+finding: AnalysisLimit severity=Warning artifact=fixtures/phase6/bundle_origin.tar object=app/lib/libhelper.so.1 evidence=symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+
+finding: BundledDependency severity=Info artifact=fixtures/phase6/bundle_origin.tar object=app/bin/app.elf evidence=DT_NEEDED libhelper.so.1 resolved to a bundled member via $ORIGIN (app/lib/libhelper.so.1)
+
+```
+
+`FAIL` names the symbol or instruction and where it came from. `INCOMPLETE`
+means the analysis could not prove compatibility, and abigate will not round
+that up to `PASS`; [Reading an INCOMPLETE](docs/incomplete.md) explains each
+cause and the gradual-adoption paths. Both sessions above are real output from
+the committed fixture corpus at abigate 0.1.0: reproduce them with
+`cargo run -- check <fixture> --target <target>` in a checkout.
+
 ## Install
 
 ```sh
@@ -176,7 +231,7 @@ Verdicts:
 - `PASS` — every declared target is satisfied.
 - `PASS_WITH_WAIVERS` — violations remain in the report, but every violation was explicitly waived.
 - `FAIL` — a real violation, naming the instruction or symbol and its location.
-- `INCOMPLETE` — something couldn't be proven, stated explicitly.
+- `INCOMPLETE` — something couldn't be proven, stated explicitly. [Reading an INCOMPLETE](docs/incomplete.md) walks through each cause and the gradual-adoption paths.
 
 Exit codes:
 
@@ -217,6 +272,8 @@ The version is pinned deliberately here, as everywhere else in this README: rele
 - [Target model](docs/phase-0/target-model.md)
 - [Policy files, waivers, SARIF, HTML](docs/phase-9/README.md)
 - [Full feature map](docs/feature-map.md)
+- [Reading an INCOMPLETE](docs/incomplete.md)
+- [Alternatives and when to use what](docs/comparison.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Issues](https://github.com/dhjohan/abigate/issues)
