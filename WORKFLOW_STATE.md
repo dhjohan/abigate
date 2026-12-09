@@ -189,19 +189,20 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 10 — hardening + performance | done | `src/deadline.rs`, `scripts/` gates (malformed input, dataset provenance, action pins), `fixtures/phase10/qualification/`, `spikes/ruzstd-bench`, `spikes/perf-bench`, `tests/phase10.rs`, `docs/phase-10` |
 | 11 — distribution | done | `v0.1.0` closed on all four channels. GitHub release assets and attestations, crates.io `0.1.0`, PyPI `0.1.0` with four wheels, and npm root/platform `0.1.0` with the root README rendered. Final four-channel consumer verification `48197968368` green. The npm root README defect from alpha.6 is closed, and `scripts/check_npm_tarballs.py` gates every future pack. crates.io alpha.1 remains yanked for the serde_json advisories. |
 | 12 — bounded dispatch-guard proof | done | `src/dispatch.rs`, `src/scan.rs` proof pass, `src/evaluate.rs` informational `SAFE_DISPATCHED` plus conservative suppression, `fixtures/phase12`, `tests/phase12.rs`, `fuzz/fuzz_targets/dispatch_guard.rs`, real-toolchain `fixtures/phase10/qualification/sources/dispatch_guard_avx2.c`, `docs/phase-12`. Shipped in `v0.1.0`; measured against the real gcc build, whose inverted predicate shapes the recognizer now accepts, while the object itself still reports honestly because gcc vectorizes its unguarded prologue. |
-| 13 — launch readiness | in progress | Track 0 on `phase-13-launch-hygiene`: `SECURITY.md`, `CONTRIBUTING.md`, issue forms, search-oriented crate metadata plus `[package.metadata.binstall]`, Action `branding`, README support links. Next: `--target all`, then the Marketplace listing after the next tag. Plan: `docs/phase-13/plan.md`. |
+| 13 — launch readiness | in progress | Track 0 on `phase-13-launch-hygiene`: `SECURITY.md`, `CONTRIBUTING.md`, issue forms, search-oriented crate metadata plus `[package.metadata.binstall]`, Action `branding`, README support links. Track A on `phase-13-launch-content`: real captured README demo, `docs/comparison.md`, `docs/incomplete.md`, launch-post brief. Next: `--target all`, then the Marketplace listing after the next tag. Plan: `docs/phase-13/plan.md`. |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 13 (launch readiness) is open on `phase-13-launch-hygiene`. Track 0 —
-`SECURITY.md`, `CONTRIBUTING.md`, issue forms, search-oriented crate metadata
-with `[package.metadata.binstall]`, Action `branding`, and README support links
-— is the current PR; the accepted plan and deferred tracks are in
-`docs/phase-13/plan.md`. Next after merge: `--target all` (Track B), then the
-`v0.1.1` tag that carries the `branding` block so the GitHub Marketplace
-listing can be published, then the launch post once the Track C corpus has at
-least one corroborated case study.
+Phase 13 (launch readiness) has two stacked branches, both ready for review:
+Track 0 on `phase-13-launch-hygiene` (hygiene, metadata, binstall, Action
+branding) and Track A on `phase-13-launch-content` (real captured README demo,
+`docs/comparison.md`, `docs/incomplete.md`, launch-post brief). The accepted
+plan is `docs/phase-13/plan.md`. Next: merge both, then `--target all` (Track
+B), then the `v0.1.1` tag that carries the `branding` block so the GitHub
+Marketplace listing can be published. The launch post remains blocked on Track
+C: publish only after at least one corroborated real-artifact finding and the
+upstream notification window.
 
 Phase 11 is closed: `v0.1.0-alpha.4`'s registry work and `v0.1.0-alpha.6`
 completed distribution across GitHub, crates.io, PyPI, and npm, and the final

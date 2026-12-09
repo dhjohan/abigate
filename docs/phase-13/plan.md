@@ -1,7 +1,9 @@
 # Phase 13 — launch readiness
 
-Status: **opened 2026-12-09** with Track 0 (hygiene and discoverability). Tracks
-A–D below are accepted scope, not implemented in this PR.
+Status: **opened 2026-12-09**. Track 0 (hygiene and discoverability) landed on
+`phase-13-launch-hygiene`; Track A documentation (README demo, comparison page,
+INCOMPLETE guide, launch-post brief) landed on `phase-13-launch-content`. Tracks
+B–D remain accepted scope, not implemented.
 
 ## Context
 
@@ -66,12 +68,25 @@ Three findings drove this phase:
 - `README.md`: link the security policy and contributing guide.
 - `WORKFLOW_STATE.md`: phase row and next action.
 
+## Track A — landed (`phase-13-launch-content`)
+
+- `README.md`: a "What it looks like" section with two real captured sessions
+  from the committed fixture corpus (a `GLIBC_2.38` failure and an archive that
+  is `INCOMPLETE` while resolving a bundled `$ORIGIN` dependency), and links to
+  the new guides.
+- `docs/comparison.md`: a scope comparison against linux-abi-scan, auditwheel,
+  elfx86exts, lddtree, libabigail, abi-compliance-checker, rpminspect, and the
+  `objdump` status quo, including the honest "what abigate does not do" list
+  (kernel syscall floors, AArch64, ABI diffs).
+- `docs/incomplete.md`: what was proven, the cause table keyed by rule ID, the
+  coverage-line reference, and the three adoption paths (`--allow-incomplete`,
+  scoped acknowledgment, concrete-only waivers).
+- `docs/phase-13/launch-post.md`: the launch brief and evidence rules. The post
+  itself stays blocked on Track C corroboration; no unverified findings are
+  written anywhere.
+
 ## Deferred tracks
 
-- **A — launch content:** a "show me the output" README block, a factual
-  comparison page against linux-abi-scan, auditwheel, elfx86exts, libabigail,
-  lddtree, and the objdump status quo, an INCOMPLETE-first-run guide, and the
-  launch post.
 - **B — small product work:** `--target all`, then the v0.2 `inspect` contract
   sketch; optionally a one-line proven/unproven summary in human output.
 - **C — evidence:** a bounded corpus of well-known open-source release
@@ -83,9 +98,9 @@ Three findings drove this phase:
 
 ## Verification
 
-Track 0 is docs, metadata, and Action branding; no analysis code changes. The
-full `python scripts/check.py` gate plus the documented runtime smoke is the
-verification for this PR.
+Tracks 0 and A are docs, metadata, and Action branding; no analysis code
+changes. The full `python scripts/check.py` gate plus the documented runtime
+smoke is the verification for these PRs.
 
 `cargo binstall` metadata could not be exercised on the development host
 because cargo-binstall is not installed there. The verification point is the
