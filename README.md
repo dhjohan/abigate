@@ -13,12 +13,70 @@ Static pre-release compatibility gate for Linux artifacts — evidence-backed `P
 - **Deterministic and pure Rust.** Same input + policy + dataset → same JSON, byte for byte.
 - **CPU and ABI in one pass.** Observed instruction requirements (AVX2, AVX-512, CET) plus glibc/libstdc++ version floors, with instruction-level evidence.
 
+## What it looks like
+
+A glibc floor that breaks RHEL 8, found without running the binary:
+
+```text
+$ abigate check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8
+abigate 0.1.1 | dataset 2026-12-05.1 | verdict FAIL
+
+artifact: fixtures/phase2/dynamic_glibc_2_38.elf (raw-elf, 1048 bytes)
+
+Target        CPU required / baseline  Runtime required / provided  Status  Root cause
+rhel8-x86_64  x86-64-v1                GLIBC_2.38                   FAIL    __isoc23_strtol@GLIBC_2.38 from libc.so.6 is not provided by target ABI
+
+coverage: executable 5 B; decoded 5 B; uncovered 0 B; unknown instructions 0; functions 0; unresolved indirect edges 0
+coverage: note: fixtures/phase2/dynamic_glibc_2_38.elf: 5 executable byte(s) outside recovered functions (linear-swept)
+coverage: note: fixtures/phase2/dynamic_glibc_2_38.elf: Phase 5 follows direct call edges for startup reachability and reports CPUID/XGETBV/IFUNC idioms as UNKNOWN_DISPATCH, except the Phase 12 bounded direct-branch guard proof, whose proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH
+
+finding: MissingSymbolVersion severity=Violation artifact=fixtures/phase2/dynamic_glibc_2_38.elf evidence=__isoc23_strtol@GLIBC_2.38 from libc.so.6 is not provided by target ABI
+```
+
+And an archive that abigate refuses to call safe, because one symbol's
+availability is not in the dataset:
+
+```text
+$ abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+abigate 0.1.1 | dataset 2026-12-05.1 | verdict INCOMPLETE
+
+artifact: app/bin/app.elf in fixtures/phase6/bundle_origin.tar (raw-elf, 1176 bytes)
+
+artifact: app/lib/libhelper.so.1 in fixtures/phase6/bundle_origin.tar (raw-elf, 1128 bytes)
+
+artifact: fixtures/phase6/bundle_origin.tar (tar, 10240 bytes)
+
+Target        CPU required / baseline  Runtime required / provided  Status      Root cause
+rhel8-x86_64  x86-64-v3                -                            INCOMPLETE  symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+
+coverage: executable 10 B; decoded 10 B; uncovered 0 B; unknown instructions 0; functions 0; unresolved indirect edges 0
+coverage: archive entries 2; ELF objects 2
+coverage: note: app/bin/app.elf: 5 executable byte(s) outside recovered functions (linear-swept)
+coverage: note: app/lib/libhelper.so.1: 5 executable byte(s) outside recovered functions (linear-swept)
+coverage: note: fixtures/phase6/bundle_origin.tar: app/bin/app.elf: DT_NEEDED libhelper.so.1 resolved to bundled member via $ORIGIN (app/lib/libhelper.so.1)
+coverage: note: fixtures/phase6/bundle_origin.tar: tar archive enumerates 2 member(s)
+
+finding: AnalysisLimit severity=Warning artifact=fixtures/phase6/bundle_origin.tar object=app/bin/app.elf evidence=symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+
+finding: AnalysisLimit severity=Warning artifact=fixtures/phase6/bundle_origin.tar object=app/lib/libhelper.so.1 evidence=symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+
+finding: BundledDependency severity=Info artifact=fixtures/phase6/bundle_origin.tar object=app/bin/app.elf evidence=DT_NEEDED libhelper.so.1 resolved to a bundled member via $ORIGIN (app/lib/libhelper.so.1)
+
+```
+
+`FAIL` names the symbol or instruction and where it came from. `INCOMPLETE`
+means the analysis could not prove compatibility, and abigate will not round
+that up to `PASS`; [Reading an INCOMPLETE](docs/incomplete.md) explains each
+cause and the gradual-adoption paths. Both sessions above are real output from
+the committed fixture corpus at abigate 0.1.1: reproduce them with
+`cargo run -- check <fixture> --target <target>` in a checkout.
+
 ## Install
 
 ```sh
-cargo install abigate --version 0.1.0 --locked        # crates.io
-uvx abigate@0.1.0 --version                          # PyPI
-npx abigate@0.1.0 --version                          # npm
+cargo install abigate --version 0.1.1 --locked        # crates.io
+uvx abigate@0.1.1 --version                          # PyPI
+npx abigate@0.1.1 --version                          # npm
 ```
 
 Checksummed, provenance-attested binaries for Linux x86_64 and aarch64 are attached to every [GitHub release](https://github.com/dhjohan/abigate/releases).
@@ -65,7 +123,7 @@ Artifact directories are not supported yet; pass files.
 
 | Option | Meaning |
 |---|---|
-| `--target <targets>` | Target IDs or aliases; comma-separated or repeated. Required unless `.abigate.toml` supplies defaults. |
+| `--target <targets>` | Target IDs or aliases; comma-separated or repeated. `all` expands to every verified OS target and CPU baseline. Required unless `.abigate.toml` supplies defaults. |
 | `--cpu <baseline>` | Overrides the CPU baseline for OS targets, e.g. `--cpu x86-64-v3`. CPU-only targets keep their named baseline. |
 | `--format human\|json` | Default human table. `json` makes stdout machine-readable JSON. |
 | `--json <path>` | Also write the JSON report to a file. |
@@ -84,6 +142,7 @@ A target is architecture + CPU baseline + OS/ABI baseline. Choose the oldest mac
 
 - **OS target:** checks the distro ABI plus its documented CPU baseline. Examples: `rhel8`, `rhel9`, `rhel10`, `alma8`, `alma9`, `alma10`, `debian11`, `debian12`, `debian13`, `ubuntu20.04`, `ubuntu22.04`, `ubuntu24.04`, `amazonlinux2`, `amazonlinux2023`, `alpine`.
 - **CPU-only target:** checks only the CPU baseline. Examples: `x86-64-v1`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`.
+- **All verified targets:** `--target all` expands to every verified OS target plus the four x86-64 CPU baselines. Provisional profiles are excluded because they can only produce `INCOMPLETE`; name one explicitly to include it.
 - **`--cpu`** raises the CPU floor for an OS target; it does not change the OS ABI floor.
 
 An unknown target is a configuration error and exits `2`.
@@ -95,6 +154,16 @@ An unknown target is a configuration error and exits `2`.
 ```sh
 abigate check ./dist/myapp.tar.gz --target rhel8,ubuntu24.04,x86-64-v2
 ```
+
+### Check the whole supported matrix
+
+```sh
+abigate check ./dist/myapp.tar.gz --target all
+```
+
+That prints one row per verified OS target and CPU baseline — the compatibility
+matrix people paste into release notes and issue reports. Add `--format json`
+when the matrix should be consumed by another tool.
 
 ### Check several artifacts at once
 
@@ -176,7 +245,7 @@ Verdicts:
 - `PASS` — every declared target is satisfied.
 - `PASS_WITH_WAIVERS` — violations remain in the report, but every violation was explicitly waived.
 - `FAIL` — a real violation, naming the instruction or symbol and its location.
-- `INCOMPLETE` — something couldn't be proven, stated explicitly.
+- `INCOMPLETE` — something couldn't be proven, stated explicitly. [Reading an INCOMPLETE](docs/incomplete.md) walks through each cause and the gradual-adoption paths.
 
 Exit codes:
 
@@ -193,9 +262,9 @@ Human output and JSON are the only stdout payloads; diagnostics go to stderr.
 ## In CI
 
 ```yaml
-- uses: dhjohan/abigate@v0.1.0
+- uses: dhjohan/abigate@v0.1.1
   with:
-    version: 0.1.0
+    version: 0.1.1
     artifact: ./dist/myapp.tar.gz
     targets: rhel8,debian12,x86-64-v2
   env:
@@ -217,6 +286,8 @@ The version is pinned deliberately here, as everywhere else in this README: rele
 - [Target model](docs/phase-0/target-model.md)
 - [Policy files, waivers, SARIF, HTML](docs/phase-9/README.md)
 - [Full feature map](docs/feature-map.md)
+- [Reading an INCOMPLETE](docs/incomplete.md)
+- [Alternatives and when to use what](docs/comparison.md)
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Issues](https://github.com/dhjohan/abigate/issues)
