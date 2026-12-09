@@ -1,6 +1,6 @@
 {
   "name": "abigate",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Static pre-release compatibility gate for Linux artifacts",
   "keywords": [
     "compatibility",
@@ -25,8 +25,8 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@abigate/linux-x64": "0.1.1",
-    "@abigate/linux-aarch64": "0.1.1"
+    "@abigate/linux-x64": "0.1.2",
+    "@abigate/linux-aarch64": "0.1.2"
   },
   "repository": {
     "type": "git",

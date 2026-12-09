@@ -1,6 +1,6 @@
 [package]
 name = "abigate"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.88"
 description = "Catch SIGILL (AVX2/AVX-512) and GLIBC symbol floors before release: static compatibility gate for Linux binaries, packages and images"

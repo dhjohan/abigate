@@ -19,7 +19,7 @@ A glibc floor that breaks RHEL 8, found without running the binary:
 
 ```text
 $ abigate check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8
-abigate 0.1.1 | dataset 2026-12-05.1 | verdict FAIL
+abigate 0.1.2 | dataset 2026-12-05.1 | verdict FAIL
 
 artifact: fixtures/phase2/dynamic_glibc_2_38.elf (raw-elf, 1048 bytes)
 
@@ -38,7 +38,7 @@ availability is not in the dataset:
 
 ```text
 $ abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
-abigate 0.1.1 | dataset 2026-12-05.1 | verdict INCOMPLETE
+abigate 0.1.2 | dataset 2026-12-05.1 | verdict INCOMPLETE
 
 artifact: app/bin/app.elf in fixtures/phase6/bundle_origin.tar (raw-elf, 1176 bytes)
 
@@ -68,15 +68,15 @@ finding: BundledDependency severity=Info artifact=fixtures/phase6/bundle_origin.
 means the analysis could not prove compatibility, and abigate will not round
 that up to `PASS`; [Reading an INCOMPLETE](docs/incomplete.md) explains each
 cause and the gradual-adoption paths. Both sessions above are real output from
-the committed fixture corpus at abigate 0.1.1: reproduce them with
+the committed fixture corpus at abigate 0.1.2: reproduce them with
 `cargo run -- check <fixture> --target <target>` in a checkout.
 
 ## Install
 
 ```sh
-cargo install abigate --version 0.1.1 --locked        # crates.io
-uvx abigate@0.1.1 --version                          # PyPI
-npx abigate@0.1.1 --version                          # npm
+cargo install abigate --version 0.1.2 --locked        # crates.io
+uvx abigate@0.1.2 --version                          # PyPI
+npx abigate@0.1.2 --version                          # npm
 ```
 
 Checksummed, provenance-attested binaries for Linux x86_64 and aarch64 are attached to every [GitHub release](https://github.com/dhjohan/abigate/releases).
@@ -262,9 +262,9 @@ Human output and JSON are the only stdout payloads; diagnostics go to stderr.
 ## In CI
 
 ```yaml
-- uses: dhjohan/abigate@v0.1.1
+- uses: dhjohan/abigate@v0.1.2
   with:
-    version: 0.1.1
+    version: 0.1.2
     artifact: ./dist/myapp.tar.gz
     targets: rhel8,debian12,x86-64-v2
   env:
