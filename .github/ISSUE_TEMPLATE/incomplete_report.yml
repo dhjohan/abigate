@@ -1,0 +1,70 @@
+name: INCOMPLETE on my artifact
+description: Ask about an INCOMPLETE verdict, or report a gap in analysis coverage.
+title: "[incomplete] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `INCOMPLETE` means abigate could not prove compatibility, so it refuses
+        to report `PASS`. The coverage section of the report says what was
+        analyzed and what was not, and every finding names its cause.
+
+        To adopt the gate without blocking a pipeline on day one, use
+        `--allow-incomplete` or a scoped `[[acknowledged_incomplete]]` entry;
+        the report still says `INCOMPLETE`. See the README.
+  - type: input
+    id: version
+    attributes:
+      label: abigate version
+      description: Output of `abigate --version`.
+      placeholder: "abigate 0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and targets
+      description: The exact command, including every `--target` value.
+      render: shell
+    validations:
+      required: true
+  - type: checkboxes
+    id: causes
+    attributes:
+      label: Finding classes in the report
+      description: Select every cause the report lists.
+      options:
+        - label: UNKNOWN_DISPATCH (CPUID or IFUNC dispatch)
+        - label: ANALYSIS_LIMIT (undecodable bytes, capped section, unsupported namespace)
+        - label: RESOURCE_LIMIT (deadline or size cap)
+        - label: Unresolved dependency or unsupported runpath token
+        - label: Non-x86 ELF such as AArch64 (v0.2 scope)
+        - label: Unversioned musl imports
+        - label: Other, explained below
+  - type: textarea
+    id: artifact
+    attributes:
+      label: Artifact and provenance
+      description: What is it (raw ELF, tarball, wheel, image), what built it, and which library or object triggers the finding?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: JSON report
+      description: Drag the `--format json` report here. Redact paths if needed.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to prove?
+      description: For example, "this tarball is safe on RHEL 8" or "CI should stop blocking on this dispatch site".
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Before submitting
+      options:
+        - label: I did not attach proprietary binaries or data I cannot share.
+          required: true

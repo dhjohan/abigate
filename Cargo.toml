@@ -3,9 +3,10 @@ name = "abigate"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
-description = "Static pre-release compatibility gate for Linux binaries and packages"
+description = "Catch SIGILL (AVX2/AVX-512) and GLIBC symbol floors before release: static compatibility gate for Linux binaries, packages and images"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dhjohan/abigate"
+homepage = "https://github.com/dhjohan/abigate#readme"
 documentation = "https://docs.rs/abigate"
 readme = "README.md"
 keywords = ["compatibility", "linux", "elf", "glibc", "musl"]
@@ -20,6 +21,11 @@ include = [
     "src/**/*",
     "data/targets/dataset.json",
 ]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }"
+pkg-fmt = "bin"
+disabled-strategies = ["quick-install"]
 
 [lib]
 name = "abigate"

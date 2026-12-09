@@ -217,6 +217,8 @@ The version is pinned deliberately here, as everywhere else in this README: rele
 - [Target model](docs/phase-0/target-model.md)
 - [Policy files, waivers, SARIF, HTML](docs/phase-9/README.md)
 - [Full feature map](docs/feature-map.md)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
 - [Issues](https://github.com/dhjohan/abigate/issues)
 
 ## Develop

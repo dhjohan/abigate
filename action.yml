@@ -57,3 +57,6 @@ runs:
         INPUT_CHECKS: ${{ inputs.checks }}
         INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
         INPUT_DOWNLOAD_BASE_URL: ${{ inputs.download-base-url }}
+branding:
+  icon: shield
+  color: green
