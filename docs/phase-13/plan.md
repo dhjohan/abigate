@@ -3,8 +3,9 @@
 Status: **opened 2026-12-09**. Track 0 (hygiene and discoverability) landed on
 `phase-13-launch-hygiene`; Track A documentation (README demo, comparison page,
 INCOMPLETE guide, launch-post brief) landed on `phase-13-launch-content`; Track B
-(`--target all`) landed on `phase-13-target-all`. Tracks C–D and the release
-cut remain accepted scope, not implemented.
+(`--target all`) landed on `phase-13-target-all`; the `v0.1.1` version bump
+landed on `release-v0.1.1`. The tag, registry publishes, and Marketplace listing
+are owner-side steps in `docs/phase-13/marketplace.md`; Tracks C–D remain open.
 
 ## Context
 
@@ -101,6 +102,17 @@ Three findings drove this phase:
   target-free `inspect` mode stays deferred to v0.2; its contract sketch will
   be written with the AArch64 work rather than before it.
 
+## Release and Marketplace (`release-v0.1.1`)
+
+- Version 0.1.1 across the crate, all three lockfiles, the Python launcher, the
+  npm root and platform manifests, and every README pin (install commands and
+  Action tag/input). The README demo sessions were re-captured at 0.1.1.
+- The release carries the Track 0 metadata and Action branding, the Track A
+  guides, and the Track B `--target all` keyword. There are no other code
+  changes.
+- Owner runbook, including the tag, pipeline checks, consumer verification, and
+  the Marketplace checklist: `docs/phase-13/marketplace.md`.
+
 ## Deferred tracks
 
 - **C — evidence:** a bounded corpus of well-known open-source release
@@ -113,10 +125,11 @@ Three findings drove this phase:
 ## Verification
 
 Tracks 0 and A are docs, metadata, and Action branding; Track B is a resolver
-and CLI-documentation change with unit and compiled-CLI coverage. The full
-`python scripts/check.py` gate plus the documented runtime smoke is the
-verification for these PRs; Track B additionally runs
-`cargo run -- check fixtures/phase2/static_no_interp.elf --target all`.
+and CLI-documentation change with unit and compiled-CLI coverage; the release
+branch is a version bump. The full `python scripts/check.py` gate plus the
+documented runtime smoke is the verification for these PRs; Track B additionally
+runs `cargo run -- check fixtures/phase2/static_no_interp.elf --target all`,
+and the release branch runs `python scripts/check_release_version.py`.
 
 `cargo binstall` metadata could not be exercised on the development host
 because cargo-binstall is not installed there. The verification point is the

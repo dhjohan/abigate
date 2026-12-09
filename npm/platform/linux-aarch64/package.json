@@ -1,6 +1,6 @@
 {
   "name": "@abigate/linux-aarch64",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Linux arm64 binary for abigate (musl-static)",
   "license": "MIT OR Apache-2.0",
   "os": [

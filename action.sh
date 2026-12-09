@@ -28,7 +28,7 @@ esac
 
 version="${INPUT_VERSION:-}"
 version="${version#v}" # accept a leading 'v' for convenience; the release tag carries it
-[ -n "$version" ] || fail "input 'version' is required (e.g. 0.1.0-alpha.6); there is no 'latest' default"
+[ -n "$version" ] || fail "input 'version' is required (e.g. 0.1.1); there is no 'latest' default"
 case "$version" in
   *..*|*[!0-9A-Za-z.+-]*|'') fail "input 'version' contains invalid characters: '${version}'" ;;
 esac
