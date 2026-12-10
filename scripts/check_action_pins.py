@@ -25,6 +25,7 @@ WORKFLOWS = (
     ROOT / ".github" / "workflows" / "release.yml",
     ROOT / ".github" / "workflows" / "release-rehearsal.yml",
     ROOT / ".github" / "workflows" / "verify-release.yml",
+    ROOT / ".github" / "workflows" / "case-studies.yml",
 )
 
 ALLOWED_PINS = {

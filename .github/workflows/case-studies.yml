@@ -1,0 +1,80 @@
+name: Case studies
+
+# Evidence-corpus scan. Downloads the public real-world artifacts listed in
+# docs/phase-13/case-studies/corpus.json (URLs + sha256 only; binaries are
+# never committed), verifies every hash fail-closed, scans each artifact with
+# the abigate binary built from this commit against `--target all`, and
+# corroborates every violation-class finding independently with binutils
+# (readelf/objdump): symbol-version findings against `objdump -T`
+# /`readelf --version-info`, ISA findings against a function-scoped
+# `objdump -d`, dependency/linkage findings against `readelf -d`.
+#
+# Publication discipline is the whole point: the workflow emits
+# summary.json + results.md as artifacts, and a finding counts toward
+# publication only when its corroboration record says `corroborated`.
+# Nothing here publishes anything; naming a project requires the upstream
+# notification window documented in
+# docs/phase-13/case-studies/README.md.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docs/phase-13/case-studies/**'
+      - 'scripts/case_study_scan.py'
+      - '.github/workflows/case-studies.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/phase-13/case-studies/**'
+      - 'scripts/case_study_scan.py'
+      - '.github/workflows/case-studies.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: case-studies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan and corroborate the evidence corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Build abigate from this commit (results name this exact version)
+        run: cargo build --release --locked
+
+      # Fail closed on the corroboration toolchain: a scan that silently
+      # downgraded every corroboration to "unavailable" would still emit a
+      # green table, which is precisely the silent-unknown this repository
+      # forbids.
+      - name: Verify binutils is present for corroboration
+        run: |
+          set -euo pipefail
+          readelf --version
+          objdump --version
+
+      - name: Download, hash-verify, scan, and corroborate
+        run: |
+          set -euo pipefail
+          python3 scripts/case_study_scan.py \
+            --corpus docs/phase-13/case-studies/corpus.json \
+            --abigate target/release/abigate \
+            --workdir "$RUNNER_TEMP/case-studies" \
+            --out case-study-results \
+            --require-binutils
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: case-study-results
+          path: case-study-results/**
+          if-no-files-found: error
+          retention-days: 30
