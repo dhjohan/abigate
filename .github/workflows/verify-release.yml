@@ -153,7 +153,14 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/binstall"
           cargo_binstall="$RUNNER_TEMP/binstall/cargo-binstall"
           chmod +x "$cargo_binstall"
-          "$cargo_binstall" --version
+          # NOT `--version`: cargo-binstall's own CLI parses --version as "pin this
+          # crate version" and fails demanding a value (exit 2). --help is the
+          # portable sanity check that the pinned binary extracted and runs.
+          "$cargo_binstall" --help | head -n 3
+          "$cargo_binstall" --help | grep -q 'cargo-binstall' || {
+            echo "the installed cargo-binstall binary does not report itself" >&2
+            exit 1
+          }
           version="${TAG#v}"
           # Isolated CARGO_HOME: the unconditional `cargo install` step earlier in
           # this job already put an abigate in $HOME/.cargo/bin, and binstall
