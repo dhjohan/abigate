@@ -1,0 +1,114 @@
+{
+  "schema": "abigate.case-study-corpus/1",
+  "comment": "Evidence corpus for the phase-13 case studies. URLs + sha256 only: binaries are never committed to this repository. Every entry was hash-verified by downloading the bytes (2026-12-09); scripts/case_study_scan.py re-verifies the hash fail-closed on every scan. Licenses spot-checked against the upstream repos/PyPI on 2026-12-09. Publication discipline (aggregate-first, corroborated + notified before any name) is in README.md in this directory.",
+  "entries": [
+    {
+      "name": "ripgrep-16.0.0-x86_64-unknown-linux-gnu",
+      "project": "BurntSushi/ripgrep",
+      "license": "Unlicense OR MIT",
+      "release_url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "165451eaf35f977c0bd6cff1fb93e4fcce0ebd87e90a4b5e976507baf50f4a03",
+      "artifact_type": "tar.gz",
+      "why_chosen": "glibc dynamic baseline: ELF with PT_INTERP /lib64/ld-linux-x86-64.so.2 from a widely deployed CLI; exercises glibc symbol-versioning floor checks on a common target."
+    },
+    {
+      "name": "ripgrep-16.0.0-x86_64-unknown-linux-musl",
+      "project": "BurntSushi/ripgrep",
+      "license": "Unlicense OR MIT",
+      "release_url": "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+      "artifact_type": "tar.gz",
+      "why_chosen": "musl-static sibling of the same release (static-PIE, no PT_INTERP); measures musl-static handling and the INCOMPLETE rate on static Rust binaries."
+    },
+    {
+      "name": "fd-v10.5.2-x86_64-unknown-linux-gnu",
+      "project": "sharkdp/fd",
+      "license": "MIT OR Apache-2.0",
+      "release_url": "https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "985e24041e9ef6e9a38e9e088743405dde23d7220aa96740f091862167d9ff28",
+      "artifact_type": "tar.gz",
+      "why_chosen": "Second glibc-dynamic data point from a different maintainer; dynamically linked ELF exercising the same gnu floor checks as ripgrep."
+    },
+    {
+      "name": "bat-v0.27.0-x86_64-unknown-linux-gnu",
+      "project": "sharkdp/bat",
+      "license": "MIT OR Apache-2.0",
+      "release_url": "https://github.com/sharkdp/bat/releases/download/v0.27.0/bat-v0.27.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "0ac86f417ef02d5dc07ac641c84ee979d3781a6482656fa957b3803737955223",
+      "artifact_type": "tar.gz",
+      "why_chosen": "glibc-dynamic archive that also bundles a man page and completions; tests archive layouts with non-ELF members next to the ELF."
+    },
+    {
+      "name": "bat-v0.27.0-x86_64-unknown-linux-musl",
+      "project": "sharkdp/bat",
+      "license": "MIT OR Apache-2.0",
+      "release_url": "https://github.com/sharkdp/bat/releases/download/v0.27.0/bat-v0.27.0-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "350b244087c555d316f82c3c2ee45e3273b4dac2530890be892452eb8aa3d22c",
+      "artifact_type": "tar.gz",
+      "why_chosen": "musl-static build of a dependency-heavy CLI (no PT_INTERP); probes static-vs-dynamic detection with many bundled data files."
+    },
+    {
+      "name": "starship-1.28.0-x86_64-unknown-linux-gnu",
+      "project": "starship/starship",
+      "license": "ISC",
+      "release_url": "https://github.com/starship/starship/releases/download/v1.28.0/starship-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "354eb37cf2e7ccbaead900d07e7b2f20e3e981ad0b2e6ea1390572fc5cb1d136",
+      "artifact_type": "tar.gz",
+      "why_chosen": "Recent (2026-12-06) glibc-dynamic release with a different dependency tree (rustls); adds a non-sharkdp maintainer to the gnu sample."
+    },
+    {
+      "name": "starship-1.28.0-x86_64-unknown-linux-musl",
+      "project": "starship/starship",
+      "license": "ISC",
+      "release_url": "https://github.com/starship/starship/releases/download/v1.28.0/starship-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "fbb1a6b10f148b0cc7a174601430d0f29b80df2a115f2ab2cfc3b1c744df0e04",
+      "artifact_type": "tar.gz",
+      "why_chosen": "Third musl-static sample (no PT_INTERP); with ripgrep/bat musl it builds the static-binary INCOMPLETE-rate sample."
+    },
+    {
+      "name": "hyperfine-2.0.0-x86_64-unknown-linux-gnu",
+      "project": "sharkdp/hyperfine",
+      "license": "MIT OR Apache-2.0",
+      "release_url": "https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "ae2beda2ac99c098427e4f755244552daf20e514422889cca6d44421e2d93c87",
+      "artifact_type": "tar.gz",
+      "why_chosen": "Smallest gnu tarball (~0.7 MB); isolates dynamic-linking checks with minimal archive noise."
+    },
+    {
+      "name": "orjson-3.13.0-cp313-manylinux_2_17_x86_64",
+      "project": "ijl/orjson",
+      "license": "MPL-2.0 AND (Apache-2.0 OR MIT)",
+      "release_url": "https://files.pythonhosted.org/packages/45/46/f8d83189ff5b7b2ff225a58c5908618cc4e86afe09e65d17a30ac68c9da4/orjson-3.13.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "cbed5f4c4b88d94bcc36115f4c3bb3aa25da1563a5c3328aa3acebce2b083040",
+      "artifact_type": "wheel",
+      "why_chosen": "manylinux_2_17 wheel with a Rust native extension (.so) loaded via the CPython C-API; exercises wheel unpacking plus ELF analysis of an embedded shared object."
+    },
+    {
+      "name": "ruff-0.17.6-py3-none-manylinux_2_17_x86_64",
+      "project": "astral-sh/ruff",
+      "license": "MIT",
+      "release_url": "https://files.pythonhosted.org/packages/be/48/3df7d81249fd69ee6a49519b149fb5d11e13118fd7d0e8d65329a237087b/ruff-0.17.6-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4",
+      "artifact_type": "wheel",
+      "why_chosen": "manylinux_2_17 wheel shipping a large standalone Rust executable rather than a C-extension; tests detection of a full executable inside a wheel."
+    },
+    {
+      "name": "polars-runtime-32-2.2.0-cp311-abi3-manylinux_2_17_x86_64",
+      "project": "pola-rs/polars",
+      "license": "MIT",
+      "release_url": "https://files.pythonhosted.org/packages/ef/f8/45a4df9586584f0ed5e5f06b684e7b1e83fa1e38eb1b67efd73647c07f66/polars_runtime_32-2.2.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "4e5aea725db862ebbaf7f54511d0b2a89b40c8e8fcf6b4ba8cd61331579c9ba9",
+      "artifact_type": "wheel",
+      "why_chosen": "Large (~52 MB) manylinux_2_17 abi3 wheel with a big native .so; stresses size limits and manylinux_2_17 (glibc 2.17) tag vs the actually linked glibc symbols."
+    },
+    {
+      "name": "uv-0.13.13-py3-none-manylinux_2_17_x86_64",
+      "project": "astral-sh/uv",
+      "license": "MIT OR Apache-2.0",
+      "release_url": "https://files.pythonhosted.org/packages/98/42/8826fee580a06e9f8dff54ea832cd742f802f1d0e8e8472b3326b2b487ef/uv-0.13.13-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "282acd989aab172885143c209d8ecf3b5cce1d38a8756f243567853039f26dde",
+      "artifact_type": "wheel",
+      "why_chosen": "Dual-tagged manylinux_2_17/manylinux2014 wheel bundling the uv Rust binary; checks dual-tag interpretation of py3-none wheels."
+    }
+  ]
+}
