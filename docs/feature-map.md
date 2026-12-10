@@ -4,7 +4,7 @@ External capability matrix plus current-state internal ownership. Phase history 
 
 ## Capability matrix
 
-The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, Node native packages, and docker/OCI container images, with `.abigate.toml` policy files, narrow waivers, scoped acknowledgments, and `--sarif` / `--html` side-channel reports. In a local checkout, substitute `cargo run --` for `abigate`. Details for the Phase 9 policy/report surface: `docs/phase-9/README.md`; remaining future options are listed under “Not implemented yet”.
+The current external surface is the `check` command for raw x86-64 ELF artifacts, archive packages (tar, tar.gz, tar.zst, zip), wheels, Node native packages, and docker/OCI container images, with `.abigate.toml` policy files, narrow waivers, scoped acknowledgments, and `--sarif` / `--html` side-channel reports. In a local checkout, substitute `cargo run --` for `abigate`. Details for the Phase 9 policy/report surface: `docs/policy-and-reports.md`; remaining future options are listed under “Not implemented yet”.
 
 Exit-code and stream contract: successful commands and allowed incomplete checks exit `0`; unwaived violations exit `1`; strict incomplete, malformed input, missing input, and CLI errors exit `2`. Successful report output writes only the selected report format to stdout and emits no panic or `ERROR` diagnostics to stderr.
 

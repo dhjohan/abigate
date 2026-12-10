@@ -226,7 +226,7 @@ Then:
 abigate check ./dist/myapp.tar.gz
 ```
 
-A discovered policy is loaded only from the current working directory. `--policy <path>` loads a specific file, `--no-policy` disables discovery, and CLI `--target` replaces policy targets rather than appending to them. Advanced waivers, scoped acknowledgments, and the report digest are documented in [docs/phase-9/README.md](docs/phase-9/README.md).
+A discovered policy is loaded only from the current working directory. `--policy <path>` loads a specific file, `--no-policy` disables discovery, and CLI `--target` replaces policy targets rather than appending to them. Advanced waivers, scoped acknowledgments, and the report digest are documented in [docs/policy-and-reports.md](docs/policy-and-reports.md).
 
 ### Acknowledge an audited dispatch path
 
@@ -324,11 +324,11 @@ The workspace is mounted at `/w` so `--json` / `--sarif` / `--html` reports can 
 
 - [Output and CLI contract](docs/phase-0/output-contract.md)
 - [Target model](docs/phase-0/target-model.md)
-- [Policy files, waivers, SARIF, HTML](docs/phase-9/README.md)
+- [Policy files, waivers, SARIF, HTML](docs/policy-and-reports.md)
 - [Full feature map](docs/feature-map.md)
 - [Reading an INCOMPLETE](docs/incomplete.md)
 - [Alternatives and when to use what](docs/comparison.md)
-- [Case studies: real-artifact evidence corpus](docs/phase-13/case-studies/README.md) — 1,136 of 1,148 violation findings independently corroborated with binutils in the first CI run
+- [Case studies: real-artifact evidence corpus](docs/case-studies.md) — 1,136 of 1,148 violation findings independently corroborated with binutils in the first CI run
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Issues](https://github.com/dhjohan/abigate/issues)

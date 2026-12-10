@@ -12,7 +12,7 @@ Publication discipline lives here by construction: a finding is reported with
 object bytes, and the emitted ``summary.json`` counts violations that are
 corroborated and violations that are not. Nothing in this script publishes
 anything; naming a project requires the upstream notification window
-documented in ``docs/phase-13/case-studies/README.md``.
+documented in ``docs/case-studies.md``.
 
 Stdlib only; the only network access is to the exact URLs in the manifest.
 Outputs are deterministic (no wall-clock timestamps) so two runs over the same
