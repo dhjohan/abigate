@@ -384,6 +384,17 @@ fn unacknowledged_dispatch_still_exits_two() {
 
 #[test]
 fn target_scoped_waiver_does_not_hide_other_targets_violations() {
+    let scoped_policy = write_temp_policy(
+        "scoped-waiver",
+        r#"[[waiver]]
+id = "w-startup-rhel8"
+rule = "abigate.startup-isa-unsupported"
+object = "**/cpuid_dispatch.elf"
+feature = "avx2"
+targets = ["rhel8-x86_64"]
+reason = "audited: startup AVX2 use is behind a verified CPU check on the RHEL 8 deployment"
+"#,
+    );
     let (code, report, stderr) = run_json(
         &[
             "check",
@@ -391,7 +402,7 @@ fn target_scoped_waiver_does_not_hide_other_targets_violations() {
             "--target",
             "rhel8,ubuntu24.04",
             "--policy",
-            &policy("waiver_scoped_rhel8.toml"),
+            &scoped_policy,
             "--format",
             "json",
         ],
@@ -513,6 +524,15 @@ fn write_temp(label: &str) -> String {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temporary directory is created");
     dir.join("report.sarif").to_string_lossy().to_string()
+}
+
+fn write_temp_policy(label: &str, contents: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("abigate-phase9-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temporary directory is created");
+    let path = dir.join("policy.toml");
+    std::fs::write(&path, contents).expect("temporary policy is written");
+    path.to_string_lossy().to_string()
 }
 
 fn read_report_bytes(path: &str) -> Vec<u8> {
