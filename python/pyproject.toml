@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "abigate"
-description = "Static pre-release compatibility gate for Linux artifacts"
+description = "Catch SIGILL (AVX2/AVX-512) and GLIBC version floors before release: static gate for Linux binaries, wheels and container images"
 readme = "README.md"
 requires-python = ">=3.8"
 license = "MIT OR Apache-2.0"

@@ -1,7 +1,7 @@
 {
   "name": "abigate",
   "version": "0.1.3",
-  "description": "Static pre-release compatibility gate for Linux artifacts",
+  "description": "Catch SIGILL (AVX2/AVX-512) and GLIBC version floors before release: static gate for Linux binaries, wheels and container images",
   "keywords": [
     "compatibility",
     "linux",
