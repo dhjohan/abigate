@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-09**
+Last updated: **2026-12-10**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -212,15 +212,21 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 
 ## Next action
 
-Phase 13 (launch readiness) has four stacked branches ready for review, in
-order: Track 0 (`phase-13-launch-hygiene`), Track A
-(`phase-13-launch-content`), Track B (`phase-13-target-all`), and the 0.1.1
-release bump (`release-v0.1.1`). The accepted plan is
-`docs/phase-13/plan.md`; the owner runbook for the tag, registry publishes,
-consumer verification, and Marketplace listing is
-`docs/phase-13/marketplace.md`. The launch post remains blocked on Track C:
-publish only after at least one corroborated real-artifact finding and the
-upstream notification window.
+Phase 13 and the `v0.1.3` launch are complete: all five channels are published
+and the four-channel consumer verification run (`48459795965`) is green. The
+Marketplace listing is live on `v0.1.2`, and the ghcr image is public and
+anonymous-pullable with the release-run digest. Next scope is **v0.2**
+(AArch64 + Go `.gopclntab`); the accepted launch plan is
+`docs/phase-13/plan.md` and the owner runbook is
+`docs/phase-13/marketplace.md`.
+
+Three items remain open, in priority order: issue #127 (the degraded
+`UNGUARDED_ISA` evidence example on large binaries, which also leaves 12
+findings uncorroborated in the corpus); the launch post, which stays gated on
+a named finding's upstream notification window (aggregates are already public
+in `docs/phase-13/case-studies/`); and the decision on the admin bypass actor
+added to the `release` tag ruleset during the launch (keep as the documented
+escape hatch, or remove).
 
 Phase 11 is closed: `v0.1.0-alpha.4`'s registry work and `v0.1.0-alpha.6`
 completed distribution across GitHub, crates.io, PyPI, and npm, and the final
@@ -245,7 +251,6 @@ python scripts/check.py
 - Phase 10 product finding **resolved**: `endbr64` mapped to the unmapped `cet_ibt` CPUID feature, so every distro-built glibc artifact (static or dynamic) reported `ANALYSIS_LIMIT` and `INCOMPLETE` on every target. `fix-cet-ibt-model` corrects the analysis model — `CpuidFeature::CET_IBT` now maps to no requirement (`NON_REQUIREMENT_IGNORED` in `src/cpu.rs`, distinct from `BASELINE_IGNORED`), because iced-x86 reports it only for `endbr64`/`endbr32`, both NOPs unless CET IBT is enforced; `CET_SS` and the shadow-stack instructions stay unmapped. Dataset impact: none (no dataset vocabulary changed); test impact: 5 library tests (including decoded shadow-stack encodings), 2 phase-3 integration tests, 2 fixtures, and a regenerated malformed-input golden. The follow-up qualification-matrix change landed in #72: `rust_v3_passes_v3` and `ifunc_resolver_v3` now expect exact PASS; musl stays structural for unversioned imports.
 - Phase 10 workstream B (coverage-guided fuzz targets): the infrastructure landed in #74 (`phase-10-libfuzzer-nightly`) — the `fuzz/` crate and nightly `fuzz` job are in place; the malformed-input gate remains the local, clang-free invariant checker, and libFuzzer campaigns run only in CI (no local Windows toolchain). The first campaign (manual dispatch 47624080977) ran all five targets at 120 s each (~37M executions) with no crash, timeout, or OOM — recorded in `docs/phase-10/fuzz-log.md` and explicitly not a crash-freedom claim; scheduled nights since have been green, and the two earlier dispatch failures (the cargo-fuzz pin, then the manifest marker) are closed with their triage in #75.
 - Keep synthetic fixtures non-proprietary; never commit customer binaries or real container images.
-- Release-gate deviation, recorded not silent: the dogfood gate in `release.yml` cannot assert `PASS` on abigate's own binary. The x86_64 leg ships Rust's runtime-guarded `std::arch` intrinsic library, whose avx512/clmul instructions the conservative sweep cannot prove unreachable; the aarch64 leg is `INCOMPLETE` because the analyzer does not support AArch64 yet (`non_x86_elf`, v0.2 scope). The gate therefore blocks only on loader/ABI findings and signal/panic exits, and records the conservative-ISA verdicts. The residual risk — that the gate cannot audit dispatch-guarded paths of the binary it ships — is tracked as issue #84 with candidate analyzer-side fixes, and the revision is recorded in `docs/phase-11/plan.md`.
 - Release-gate deviation, recorded not silent: the dogfood gate in `release.yml` cannot assert `PASS` on abigate's own binary. The x86_64 leg ships Rust's runtime-guarded `std::arch` intrinsic library, whose avx512/clmul instructions the conservative sweep cannot prove unreachable; the aarch64 leg is `INCOMPLETE` because the analyzer does not support AArch64 yet (`non_x86_elf`, v0.2 scope). The gate therefore blocks only on loader/ABI findings and signal/panic exits, and records the conservative-ISA verdicts. The residual risk — that the gate cannot audit dispatch-guarded paths of the binary it ships — is tracked as issue #84 with candidate analyzer-side fixes, and the revision is recorded in `docs/phase-11/plan.md`.
 - Wrapper downloads (Phase 11) must be pinned and checksum-verified; no `curl | sh` in the GitHub Action.
 - Release deviation, recorded not silent and **root-caused**: crates.io's trusted publisher is unusable because cargo has no GitHub Actions OIDC support at all. Evidence: the release rehearsal (`release-rehearsal.yml`, run `48377024436`) minted a valid OIDC token whose `id-token: write` permission plainly works (`sub: repo:dhjohan@268250429/abigate@1477098269:environment:release`, `workflow_ref` and environment matching), yet cargo still reported `no token found`; and a scan of cargo's entire source tree (384 non-test files) found zero references to `ACTIONS_ID_TOKEN`, `GITHUB_ACTIONS`, or any OIDC exchange — `src/util/auth/` token acquisition consults only credential providers. So no crates.io configuration change could ever have fixed it. `CRATES_IO_PUBLISH` is now `false`, the `publish-crates` job is disabled by finding with the evidence recorded in the workflow comment and the runbook, and the crate is published by the owner from a machine holding a registry token as a recorded deviation. The `Diagnose the OIDC token` step stays in the job so the exact moment cargo gains OIDC support is checkable. Re-enable only then.
