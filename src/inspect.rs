@@ -361,7 +361,7 @@ mod tests {
     fn human_output_reports_floors_and_no_verdict() {
         let inspection = Inspection {
             schema_version: INSPECTION_SCHEMA_VERSION.to_string(),
-            tool_version: "0.1.3".to_string(),
+            tool_version: crate::model::TOOL_VERSION.to_string(),
             artifacts: vec![inspect(&analyzed())],
         };
         let text = render_human(&inspection);
