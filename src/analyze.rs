@@ -127,7 +127,7 @@ fn raw_notes(path: &Path, facts: &ElfFacts) -> Vec<String> {
         ));
     }
     notes.push(
-        "Phase 5 follows direct call edges for startup reachability and reports CPUID/XGETBV/IFUNC idioms as UNKNOWN_DISPATCH, except the Phase 12 bounded direct-branch guard proof, whose proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH"
+        "direct call edges are followed for startup reachability, and CPUID/XGETBV/IFUNC idioms are reported as UNKNOWN_DISPATCH; the bounded direct-branch guard proof is the exception - its proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH"
             .to_string(),
     );
     notes
@@ -446,13 +446,13 @@ fn analyze_elf_members(
         }
         for token in &dependencies.unsupported_tokens {
             notes.push(format!(
-                "{}: runpath token {token} is not supported by Phase 6 resolution",
+                "{}: runpath token {token} is not supported by runpath resolution",
                 member.object_path
             ));
         }
         for path in &dependencies.unsupported_paths {
             notes.push(format!(
-                "{member_object}: runpath entry {path} is not supported by Phase 6 resolution",
+                "{member_object}: runpath entry {path} is not supported by runpath resolution",
                 member_object = member.object_path
             ));
         }

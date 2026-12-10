@@ -195,7 +195,9 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
     };
     if requested_targets.is_empty() {
         return Err(AppError::Config(
-            "--target is required unless a policy file supplies defaults; neither was provided"
+            "no targets given: pass --target <target...> (e.g. --target all for every \
+             verified OS target and CPU baseline, or --target rhel8), or run \
+             `abigate inspect <artifact>` to see what the artifact requires first"
                 .to_string(),
         ));
     }

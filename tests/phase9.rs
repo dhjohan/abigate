@@ -185,10 +185,13 @@ fn no_policy_flag_cannot_be_combined_with_policy() {
 fn missing_target_without_policy_is_a_config_error() {
     let (code, _stdout, stderr) = run(&["check", &static_elf()], None);
     assert_eq!(code, Some(2));
+    // The message must send a first-time user forward, not just refuse: name
+    // the all-matrix form and the target-free inspection path.
     assert!(
-        stderr.contains("--target is required unless a policy file supplies defaults"),
+        stderr.contains("no targets given") && stderr.contains("--target all"),
         "stderr was: {stderr}"
     );
+    assert!(stderr.contains("abigate inspect"), "stderr was: {stderr}");
 }
 
 #[test]
