@@ -2,7 +2,7 @@
 
 **Stop shipping binaries that crash on your users' machines.**
 
-Your CI runners have newer CPUs and newer system libraries than your users' servers. That's how two silent time bombs slip into a release: instructions the user's CPU doesn't have (SIGILL), and libraries it doesn't have (`GLIBC_2.38 not found`). abigate finds both **before release**, without executing your artifact.
+Your CI runners have newer CPUs and newer system libraries than your users' servers. That's how two silent time bombs slip into a release: instructions the user's CPU doesn't have (`Illegal instruction` / SIGILL on older Xeon, AMD, or cloud VMs), and libraries it doesn't have (`GLIBC_2.38 not found` when a dependency pulled in newer glibc symbols). abigate finds both **before release**, without executing your artifact.
 
 Static pre-release compatibility gate for Linux artifacts — evidence-backed `PASS` / `FAIL` / `INCOMPLETE` per target, and never a silent pass.
 
@@ -11,6 +11,7 @@ Static pre-release compatibility gate for Linux artifacts — evidence-backed `P
 - **Nothing ever executes.** Your binary is parsed, never loaded or emulated. Magic bytes, not filenames, identify native objects.
 - **Honest verdicts.** Anything that can't be proven comes back as `INCOMPLETE` with evidence — never a quiet "looks fine".
 - **Deterministic and pure Rust.** Same input + policy + dataset → same JSON, byte for byte.
+- **Runs from any host.** The runtime graph is pure Rust with no `ldd`, `patchelf`, docker/podman daemon, or system tooling: the same binary analyzes Linux artifacts from macOS, Windows, or a minimal CI runner, for release pipelines built with cargo-dist, goreleaser, or maturin.
 - **CPU and ABI in one pass.** Observed instruction requirements (AVX2, AVX-512, CET) plus glibc/libstdc++ version floors, with instruction-level evidence.
 
 ## What it looks like
