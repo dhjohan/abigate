@@ -379,6 +379,15 @@ jobs:
     # 'false', so the job runs). The image is FROM scratch with the single
     # static musl binary; rehearse-image has already proven that exact build
     # and its smoke on this same run.
+    #
+    # DISABLED BY FINDING, recorded not silent: this job's first cut ended
+    # with `gh api --method PATCH .../packages/container/abigate -f
+    # visibility=public`, and GitHub's packages REST API exposes no
+    # visibility-update endpoint at all (get/delete/restore only; verified
+    # against the REST reference before the first tag run, which was
+    # cancelled and the tag re-cut for exactly this reason). The step below
+    # verifies the real visibility and warns once, with the one-time owner
+    # URL, instead of failing a release whose image pushed and smoke-passed.
     name: Publish container image (ghcr.io)
     needs: [version-gate, package-assets, rehearse-image]
     if: github.ref_type == 'tag' && vars.IMAGE_PUBLISH != 'false'
@@ -435,10 +444,34 @@ jobs:
             *) docker push "$IMAGE:latest" ;;
           esac
 
-      - name: Make the ghcr package public (the README documents docker run)
+      - name: Confirm the ghcr package is publicly pullable
         run: |
           set -euo pipefail
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/packages/container/abigate" --field visibility=public
+          # GitHub exposes no REST endpoint for changing a container package's
+          # visibility: the packages API is get/delete/restore only (verified
+          # against the REST reference while fixing this job; a PATCH on this
+          # path does not exist). The first push therefore creates the package
+          # private, and no workflow-token call can flip it. Verify the actual
+          # state and warn loudly if it is not public yet, rather than failing
+          # a release that genuinely succeeded: the image is pushed, tagged,
+          # and smoke-verified below/above, and every later release inherits
+          # the package's existing visibility, so this is a one-time owner
+          # step (Settings -> Packages -> abigate). A warning is recorded, not
+          # silent; the runbook and WORKFLOW_STATE carry the same step.
+          # A failed read (404 before the first push, transient API error) must not
+          # leak gh's error JSON into the comparison: validate the value.
+          visibility="$(gh api "repos/$GITHUB_REPOSITORY/packages/container/abigate" --jq '.visibility' 2>/dev/null || true)"
+          case "$visibility" in
+            public)
+              echo "ghcr package is public: anonymous docker pull works"
+              ;;
+            private | internal)
+              echo "::warning::ghcr.io/${{ github.repository_owner }}/abigate is ${visibility}, but the README documents anonymous 'docker run'. GitHub's REST API cannot change container-package visibility, so flip it once at https://github.com/users/${{ github.repository_owner }}/packages/container/abigate/settings (the first push creates it private; every later release inherits the visibility set once). The image pushed and the smoke passed, so the release itself is complete."
+              ;;
+            *)
+              echo "::warning::could not read the ghcr package visibility (got '${visibility}'); the image pushed and the smoke ran. If anonymous 'docker run' fails later, check https://github.com/users/${{ github.repository_owner }}/packages/container/abigate/settings."
+              ;;
+          esac
 
       - name: Smoke the published image
         run: |
