@@ -189,6 +189,13 @@ class Corroborator:
         argv = [self.readelf, "--dyn-syms", "--wide", str(elf)]
         return self.run(argv).stdout, " ".join(argv)
 
+    def readelf_segments(self, elf: Path) -> tuple[str, str]:
+        # The interpreter path lives in PT_INTERP, which lives in the program
+        # headers, not the dynamic section: interpreter findings must be
+        # corroborated against `readelf -l`, not `readelf -d`.
+        argv = [self.readelf, "-l", "--wide", str(elf)]
+        return self.run(argv).stdout, " ".join(argv)
+
     @staticmethod
     def first_match(text: str, pattern: re.Pattern[str]) -> str | None:
         for line in text.splitlines():
@@ -309,6 +316,19 @@ class Corroborator:
                     )
                 else:
                     record.update(status="uncorroborated")
+                return record
+            if "interpreter" in evidence.lower():
+                segments, segment_command = self.readelf_segments(elf)
+                paths = sorted(set(re.findall(r"(/[^\s]+ld-linux[^\s\]]*|/lib/ld-musl[^\s\]]*|ld-musl-[\w.]+)", evidence + " " + segments)))
+                hit = next((p for p in paths if "INTERP" in segments and p in segments), None)
+                record.update(tool="readelf", command=f"{segment_command} (PT_INTERP entry)")
+                if hit:
+                    record.update(
+                        status="corroborated",
+                        match=f"PT_INTERP entry names {hit}",
+                    )
+                    return record
+                record["detail"] = "no PT_INTERP entry naming the interpreter in the evidence"
                 return record
             dynamic, dynamic_command = self.readelf_dynamic(elf)
             words = sorted(set(re.findall(r"[A-Za-z0-9_.+-]{4,}", evidence)))
