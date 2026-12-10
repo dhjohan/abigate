@@ -173,17 +173,29 @@ class Corroborator:
     def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(argv, capture_output=True, text=True, timeout=300)
 
-    def objdump_T(self, elf: Path) -> str:
-        result = self.run([self.objdump, "-T", str(elf)])
-        return result.stdout
+    def objdump_T(self, elf: Path) -> tuple[str, str]:
+        argv = [self.objdump, "-T", str(elf)]
+        return self.run(argv).stdout, " ".join(argv)
 
-    def readelf_version_info(self, elf: Path) -> str:
-        result = self.run([self.readelf, "--version-info", str(elf)])
-        return result.stdout
+    def readelf_version_info(self, elf: Path) -> tuple[str, str]:
+        argv = [self.readelf, "--version-info", str(elf)]
+        return self.run(argv).stdout, " ".join(argv)
 
-    def readelf_dynamic(self, elf: Path) -> str:
-        result = self.run([self.readelf, "-d", str(elf)])
-        return result.stdout
+    def readelf_dynamic(self, elf: Path) -> tuple[str, str]:
+        argv = [self.readelf, "-d", str(elf)]
+        return self.run(argv).stdout, " ".join(argv)
+
+    def readelf_dynsyms(self, elf: Path) -> tuple[str, str]:
+        argv = [self.readelf, "--dyn-syms", "--wide", str(elf)]
+        return self.run(argv).stdout, " ".join(argv)
+
+    @staticmethod
+    def first_match(text: str, pattern: re.Pattern[str]) -> str | None:
+        for line in text.splitlines():
+            hit = pattern.search(line)
+            if hit:
+                return line.strip()[:200]
+        return None
 
     def disassembly(self, elf: Path, function: str | None) -> tuple[str, str]:
         """Disassemble, preferring the named function; return (text, scope)."""
@@ -217,25 +229,50 @@ class Corroborator:
             if not match:
                 return {"status": "unavailable", "detail": "no symbol@version in evidence to corroborate"}
             symbol, version = match.group(1), match.group(2)
-            symbols = self.objdump_T(elf)
-            pattern = re.compile(re.escape(symbol) + r"@{1,2}" + re.escape(version))
-            line = pattern.search(symbols)
+            versioned = re.compile(re.escape(symbol) + r"@{1,2}" + re.escape(version))
+            # Tool-format-agnostic: readelf --dyn-syms prints versioned symbol
+            # names (name@VER / name@@VER) in its Name column; objdump -T does
+            # the same in the symbol table. A version-info-only match is never
+            # accepted: --version-info lists version definitions and needs, not
+            # symbol names, so it can confirm the version exists but never that
+            # *this symbol* requires it.
+            dynsyms, dyn_command = self.readelf_dynsyms(elf)
+            line = self.first_match(dynsyms, versioned)
             if line:
                 record.update(
                     status="corroborated",
-                    tool="objdump -T",
-                    match=line.group(0),
+                    tool="readelf",
+                    command=f"{dyn_command} (versioned symbol requirement)",
+                    match=line,
                 )
                 return record
-            versions = self.readelf_version_info(elf)
-            if symbol in versions and version in versions:
+            symbols, symbol_command = self.objdump_T(elf)
+            line = self.first_match(symbols, versioned)
+            if line:
                 record.update(
                     status="corroborated",
-                    tool="readelf --version-info",
-                    match=f"{symbol} and {version} both present in version info",
+                    tool="objdump",
+                    command=f"{symbol_command} (versioned symbol requirement)",
+                    match=line,
                 )
                 return record
-            return record
+            versions, version_command = self.readelf_version_info(elf)
+            bare = re.compile(r"\b" + re.escape(symbol) + r"\b")
+            if version in versions and bare.search(dynsyms):
+                record.update(
+                    status="corroborated",
+                    tool="readelf",
+                    command=f"{dyn_command} + {version_command} (symbol requirement and version need)",
+                    match=f"{symbol} required by the object and {version} in the version needs",
+                )
+                return record
+            return {
+                "status": "uncorroborated",
+                "tool": "readelf",
+                "command": f"{dyn_command}; {symbol_command}; {version_command}",
+                "detail": f"{symbol}@{version} not found in the object's dynamic symbol "
+                "table or version needs",
+            }
         if klass in ISA_CLASSES:
             function = None
             location = finding.get("location") or {}
@@ -258,7 +295,8 @@ class Corroborator:
                         match=line.strip(),
                     )
                     return record
-            record["detail"] = f"no evidence mnemonic found in disassembly (scope: {scope})"
+            record["command"] = f"{shutil.which('objdump')} -d (scope: {scope})"
+            record["detail"] = f"no evidence mnemonic found in disassembly (scope: {scope}; tokens tried: {sorted(candidates)})"
             return record
         if klass in ("UNRESOLVED_DEPENDENCY", "LINKAGE_POLICY_VIOLATION", "PACKAGE_TAG_MISMATCH"):
             if klass == "PACKAGE_TAG_MISMATCH":
@@ -272,18 +310,19 @@ class Corroborator:
                 else:
                     record.update(status="uncorroborated")
                 return record
-            dynamic = self.readelf_dynamic(elf)
+            dynamic, dynamic_command = self.readelf_dynamic(elf)
             words = sorted(set(re.findall(r"[A-Za-z0-9_.+-]{4,}", evidence)))
             for word in words:
                 for line in dynamic.splitlines():
                     if word in line and ("NEEDED" in line or "TEXTREL" in line or "FLAGS" in line or "SONAME" in line):
                         record.update(
                             status="corroborated",
-                            tool="readelf -d",
+                            tool="readelf",
+                            command=f"{dynamic_command} (dynamic section entry named in the finding)",
                             match=line.strip(),
                         )
                         return record
-            record.update(tool="readelf -d")
+            record.update(tool="readelf", command=dynamic_command)
             record["detail"] = "no evidence token appears in the dynamic section"
             return record
         return {"status": "not-required", "detail": f"class {klass} carries no concrete violation claim"}
