@@ -156,3 +156,46 @@ claimed):
 | Project | Finding | Notified | Window closes | Status |
 |---|---|---|---|---|
 | — | — | — | — | no named finding published yet; aggregate counts only |
+
+## What a first run on a real binary produces
+
+The most common adoption question is not "can it find a bug" but "will it
+exit 2 on everything I own". Here is the answer, from the same first CI run
+(12 real artifacts x 15 verified targets = 180 verdicts):
+
+| Verdict | Count | Share |
+|---|---:|---:|
+| FAIL | 149 | 82.8% |
+| INCOMPLETE | 22 | 12.2% |
+| PASS | 9 | 5.0% |
+
+Per target (rows are one target each, counted over the 12 artifacts):
+
+| Target | PASS | FAIL | INCOMPLETE |
+|---|---:|---:|---:|
+| `rhel8` / `alma8` / `amazonlinux2` (glibc 2.28) | 0 | 11 | 1 |
+| `debian11` / `ubuntu20.04` (glibc 2.31) | 0 | 11 | 1 |
+| `rhel9` / `alma9` / `ubuntu22.04` / `ubuntu24.04` / `debian12` | 0 | 11 | 1 |
+| `alpine` (musl) | 0 | 11 | 1 |
+| `cpu:x86-64-v1` / `v2` | 0 | 11 | 1 |
+| `cpu:x86-64-v3` | 4 | 6 | 2 |
+| `cpu:x86-64-v4` | 5 | 0 | 7 |
+
+Read it honestly:
+
+- **The FAILs are real and are the product.** Glibc-linked release binaries
+  built on current toolchains genuinely do not run on glibc-2.28 distros
+  (post-2.28 symbol floors, corroborated per symbol), and Rust binaries
+  genuinely carry `UNGUARDED_ISA` observed requirements below x86-64-v3. The
+  corpus is a random sample of five well-maintained projects; the same
+  distribution shows up because the two failure classes are systemic, not
+  incidental.
+- **The INCOMPLETE rate is 12%, not the wall adopters fear**, and it is
+  dominated by two honest limits: the bounded dispatch proof that refuses
+  unprovable CPUID paths, and inputs outside the analyzable surface (one
+  oversized wheel member, one `x86-64-v4` interaction). Unversioned musl
+  imports and dataset-presence gaps are the small remainder.
+- **PASS is rare in this corpus by construction**: it samples five CLI
+  projects' *newest* releases against *old* targets. A static musl binary
+  checked against `x86-64-v4` (or your actual deployment floor) is the
+  common PASS path in practice.
