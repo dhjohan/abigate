@@ -75,6 +75,7 @@ the committed fixture corpus at abigate 0.1.3: reproduce them with
 
 ```sh
 cargo install abigate --version 0.1.3 --locked        # crates.io
+cargo binstall abigate@0.1.3                         # crates.io, prebuilt (no compile)
 uvx abigate@0.1.3 --version                          # PyPI
 npx abigate@0.1.3 --version                          # npm
 ```
@@ -273,6 +274,17 @@ Human output and JSON are the only stdout payloads; diagnostics go to stderr.
 
 The version is pinned deliberately here, as everywhere else in this README: release tags are immutable, so a workflow can't be switched under your pipeline between runs. Downloads are pinned and checksum-verified before execution, and provenance is verified when `GITHUB_TOKEN` is present. No `curl | sh`, anywhere.
 
+### Action inputs
+
+| Input | Required | Default | Meaning |
+|---|---|---|---|
+| `version` | yes | — | Release version to use, e.g. `0.1.3`. There is no `latest` default |
+| `artifact` | yes | — | Artifact path(s), one per line; blank lines ignored, paths with spaces kept verbatim |
+| `targets` | no | `rhel8` | Comma-separated target IDs passed to `--target` |
+| `checks` | no | `check` | abigate subcommand to run |
+| `extra-args` | no | empty | Extra arguments appended after the artifact paths. Whitespace-split, never evaluated by a shell — e.g. `--allow-incomplete` or `--cpu x86-64-v3` |
+| `download-base-url` | no | canonical GitHub release URL | Asset download base. https required (plain http only for loopback, as used by the CI rehearsal). Overriding it trusts the new host for both the binary and `SHA256SUMS` — set `GITHUB_TOKEN` so the attestation layer still protects you |
+
 ### Run from the container image
 
 Every release also pushes `ghcr.io/dhjohan/abigate:<version>` — a `FROM scratch` image containing only the static x86_64 binary (no loader, no shell; abigate never executes artifacts and makes no network requests):
@@ -298,6 +310,7 @@ The workspace is mounted at `/w` so `--json` / `--sarif` / `--html` reports can 
 - [Full feature map](docs/feature-map.md)
 - [Reading an INCOMPLETE](docs/incomplete.md)
 - [Alternatives and when to use what](docs/comparison.md)
+- [Case studies: real-artifact evidence corpus](docs/phase-13/case-studies/README.md) — 1,136 of 1,148 violation findings independently corroborated with binutils in the first CI run
 - [Security policy](SECURITY.md)
 - [Contributing](CONTRIBUTING.md)
 - [Issues](https://github.com/dhjohan/abigate/issues)
