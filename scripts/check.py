@@ -259,6 +259,18 @@ def dataset_provenance_gate():
     return run([sys.executable, str(ROOT / "scripts" / "verify_dataset_provenance.py")])
 
 
+def case_study_gate():
+    """The evidence-corpus scanner's publication-critical helpers are tested.
+
+    ``scripts/case_study_scan.py`` otherwise runs only in CI, where it decides
+    which real-artifact findings are corroborated and therefore publishable.
+    Its self-test needs no network or binutils and runs on any host: hash
+    verification, magic-byte detection, member sanitization, and the symbol
+    corroboration matcher.
+    """
+    return run([sys.executable, str(ROOT / "scripts" / "case_study_scan.py"), "--self-test"])
+
+
 def action_pin_gate():
     """Third-party GitHub Actions are pinned to allowlisted commit SHAs.
 
@@ -319,6 +331,8 @@ def main():
     if reproducibility_gate() != 0:
         return 1
     if dataset_provenance_gate() != 0:
+        return 1
+    if case_study_gate() != 0:
         return 1
     return action_pin_gate()
 

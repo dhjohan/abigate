@@ -488,17 +488,78 @@ def render_results(artifacts: list[dict], out: Path) -> None:
     out.joinpath("results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def self_test() -> int:
+    """Exercise the pure helpers that decide what gets published.
+
+    No network, no binutils, no corpus required: this runs on any developer
+    machine and is wired into ``scripts/check.py`` so a change to hash checks,
+    container detection, member sanitization, or corroboration matching fails
+    locally instead of silently corrupting a published CI result.
+    """
+    import tempfile
+
+    checks = 0
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        samples = (
+            (ELF_MAGIC + b"\x02\x01\x01\x00" + b"\x00" * 8, "raw-elf"),
+            (GZIP_MAGIC + b"\x08\x00" + b"\x00" * 8, "tar.gz"),
+            (ZIP_MAGIC + b"\x03\x04" + b"\x00" * 8, "zip"),
+        )
+        for index, (data, expected) in enumerate(samples):
+            path = root / f"sample-{index}"
+            path.write_bytes(data)
+            actual = detect_kind(path)
+            if actual != expected:
+                return fail(f"self-test: detect_kind({expected!r}) returned {actual!r}")
+            checks += 1
+
+        path = root / "hash"
+        payload = b"abigate case-study self-test"
+        path.write_bytes(payload)
+        actual = sha256_file(path)
+        expected = hashlib.sha256(payload).hexdigest()
+        if actual != expected:
+            return fail(f"self-test: sha256_file returned {actual}, expected {expected}")
+        checks += 1
+
+    if sanitize_member("../../evil\\name") != "__/__/evil/name":
+        return fail(f"self-test: sanitize_member returned {sanitize_member('../../evil\\name')!r}")
+    checks += 1
+
+    matcher = re.compile(re.escape("__libc_start_main") + r"@{1,2}" + re.escape("GLIBC_2.34"))
+    text = "0000 DF *UND*  GLIBC_2.34 __libc_start_main@GLIBC_2.34"
+    if Corroborator.first_match(text, matcher) is None:
+        return fail("self-test: first_match did not find a versioned symbol requirement")
+    checks += 1
+
+    # An example-free UNGUARDED_ISA finding must stay uncorroborated rather
+    # than being silently marked not-required (issue #127's publication rule).
+    if "UNGUARDED_ISA" not in VIOLATION_CLASSES:
+        return fail("self-test: UNGUARDED_ISA left the corroboration-required set")
+    checks += 1
+
+    print(f"case-study self-test: {checks} helper checks passed")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--corpus", type=Path, required=True)
-    parser.add_argument("--abigate", type=Path, required=True)
-    parser.add_argument("--workdir", type=Path, required=True, help="downloads and extracted objects")
-    parser.add_argument("--out", type=Path, required=True, help="annotated reports, summary, results.md")
+    parser.add_argument("--self-test", action="store_true", help="run the pure-helper checks; no inputs required")
+    parser.add_argument("--corpus", type=Path)
+    parser.add_argument("--abigate", type=Path)
+    parser.add_argument("--workdir", type=Path, help="downloads and extracted objects")
+    parser.add_argument("--out", type=Path, help="annotated reports, summary, results.md")
     parser.add_argument("--cache-dir", type=Path, default=None, help="reuse already-downloaded artifacts")
     parser.add_argument("--max-bytes", type=int, default=256 * 1024 * 1024)
     parser.add_argument("--deadline-seconds", type=int, default=900)
     parser.add_argument("--require-binutils", action="store_true")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    for option in ("corpus", "abigate", "workdir", "out"):
+        if getattr(args, option) is None:
+            parser.error(f"--{option} is required unless --self-test is used")
 
     try:
         manifest = json.loads(args.corpus.read_text(encoding="utf-8"))
