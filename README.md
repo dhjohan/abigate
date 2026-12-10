@@ -98,11 +98,13 @@ The public command surface is one analysis subcommand plus the normal lifecycle 
 ```text
 abigate --help
 abigate --version
+abigate inspect --help
+abigate inspect <artifact...>
 abigate check --help
 abigate check <artifact...> --target <target...> [options]
 ```
 
-There is no shorthand such as `abigate ./dist/app`; use `check`. `abigate check --help` is the authoritative option reference.
+There is no shorthand such as `abigate ./dist/app`; use `check`. `abigate check --help` and `abigate inspect --help` are the authoritative option references.
 
 ## `abigate check` reference
 
@@ -150,6 +152,32 @@ A target is architecture + CPU baseline + OS/ABI baseline. Choose the oldest mac
 An unknown target is a configuration error and exits `2`.
 
 ## Common workflows
+
+### Inspect what an artifact requires (no target needed)
+
+Before choosing targets, see what an artifact actually needs:
+
+```sh
+abigate inspect ./dist/myapp.tar.gz
+```
+
+```text
+object: myapp (raw-elf, 1048 bytes)
+  architecture: x86_64
+  interpreter: /lib64/ld-linux-x86-64.so.2
+  declared ISA: x86-64-v2
+  observed ISA: x86-64-v3 (avx2, bmi2, fma)
+  DT_NEEDED: libc.so.6, libm.so.6
+  minimum GLIBC: 2.38 (requires __isoc23_strtol@GLIBC_2.38)
+```
+
+That is the output you paste into an issue: the loader, every `DT_NEEDED`,
+the declared and observed CPU levels with the features that set them, and the
+lowest glibc/libstdc++ version each namespace requires together with the
+symbols that require it. Add `--format json` (or `--json <path>`) for
+machines. `inspect` never prints a verdict and never exits non-zero on
+analysis results — it reports requirements; `check --target ...` decides
+compatibility.
 
 ### Basic multi-target gate
 

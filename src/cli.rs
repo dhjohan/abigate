@@ -7,6 +7,7 @@ use crate::analyze;
 use crate::error::{AppError, Result};
 use crate::evaluate;
 use crate::input;
+use crate::inspect;
 use crate::model::{AcknowledgmentEcho, ArtifactSummary, PolicyEcho, Report, WaiverEcho};
 use crate::report;
 use crate::targets::Dataset;
@@ -27,10 +28,32 @@ enum Commands {
     /// Check one or more release artifacts against explicit targets.
     Check(CheckArgs),
 
+    /// Inspect what an artifact requires, with no target and no verdict.
+    Inspect(InspectArgs),
+
     /// Internal: print the parsed policy structure as canonical JSON.
     /// Used by the TOML parity gate; not part of the public contract.
     #[command(hide = true, name = "__policy-dump")]
     InternalPolicyDump(InternalPolicyDumpArgs),
+}
+
+#[derive(Debug, Args)]
+struct InspectArgs {
+    /// Artifact path(s): raw ELF, archives, wheels, or container images.
+    #[arg(required = true)]
+    artifacts: Vec<PathBuf>,
+
+    /// Output format for stdout. Defaults to human.
+    #[arg(long = "format", value_enum)]
+    format: Option<OutputFormat>,
+
+    /// Also write the inspection JSON to this path.
+    #[arg(long = "json")]
+    json: Option<PathBuf>,
+
+    /// Wall-clock analysis budget in seconds (0-3600, default 60).
+    #[arg(long = "deadline-seconds")]
+    deadline_seconds: Option<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -149,6 +172,7 @@ where
 fn run_command(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Check(args) => run_check(&args),
+        Commands::Inspect(args) => run_inspect(&args),
         Commands::InternalPolicyDump(args) => {
             let policy = crate::policy::PolicyFile::load(&args.path)?;
             let text = serde_json::to_string_pretty(&policy.to_json_value())?;
@@ -301,6 +325,50 @@ fn run_check(args: &CheckArgs) -> Result<i32> {
         },
     )?;
     Ok(report.exit_code(allow_incomplete))
+}
+
+/// Target-free inspection. Analysis only: no targets, no policy, no verdict.
+/// The exit code is 0 unless the input itself is malformed, which is a
+/// controlled exit-2 error - `inspect` cannot fail a gate, because a gate is
+/// `check`'s contract and this command deliberately reports requirements
+/// instead of verdicts.
+fn run_inspect(args: &InspectArgs) -> Result<i32> {
+    for artifact in &args.artifacts {
+        if !artifact.exists() {
+            return Err(AppError::Input(format!(
+                "artifact does not exist: {}",
+                artifact.display()
+            )));
+        }
+        if artifact.is_dir() {
+            return Err(AppError::Input(format!(
+                "artifact directories are not supported yet: {}",
+                artifact.display()
+            )));
+        }
+    }
+    let deadline = deadline_for(args.deadline_seconds)?;
+    let format = args.format.unwrap_or(OutputFormat::Human);
+    let mut artifacts = Vec::with_capacity(args.artifacts.len());
+    for path in &args.artifacts {
+        let (bytes, input_format) = input::read_input(path)?;
+        let analyzed = analyze::analyze(path, &bytes, input_format, deadline)?;
+        artifacts.push(inspect::inspect(&analyzed));
+    }
+    let inspection = crate::inspect::Inspection {
+        schema_version: crate::inspect::INSPECTION_SCHEMA_VERSION.to_string(),
+        tool_version: crate::model::TOOL_VERSION.to_string(),
+        artifacts,
+    };
+    let stdout_text = match format {
+        OutputFormat::Json => serde_json::to_string_pretty(&inspection)? + "\n",
+        OutputFormat::Human => inspect::render_human(&inspection),
+    };
+    write_stdout(&stdout_text)?;
+    if let Some(path) = args.json.as_deref() {
+        write_report_file(path, &(serde_json::to_string_pretty(&inspection)? + "\n"))?;
+    }
+    Ok(0)
 }
 
 /// Side-channel report paths. Each is optional and independent; writing one
