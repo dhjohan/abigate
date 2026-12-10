@@ -101,6 +101,7 @@ Rules:
 - No wall-clock timestamp is emitted by default.
 - `findings[].targets` lists every affected target; findings are not duplicated per target.
 - Exception: a target-scoped waiver splits one finding into a waived group per applied waiver plus one unwaived group, so a waiver can never suppress a target it does not name. Each group lists only its own targets.
+- Human and HTML finding rows restate `targets` only for such split findings; a report without a split keeps its existing row format byte-for-byte.
 - Waived findings remain in `findings` with `waiver` populated.
 - JSON must be UTF-8 and stable across repeated runs.
 

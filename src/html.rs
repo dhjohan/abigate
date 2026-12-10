@@ -202,6 +202,7 @@ fn render_findings(report: &Report, out: &mut String) {
             "<tr><td colspan=\"9\" class=\"muted\">no findings</td></tr>"
         );
     }
+    let split_keys = report.split_display_keys();
     for finding in &report.findings {
         let rule = escape_html(&finding.id);
         let class = escape_html(&class_name(finding.class));
@@ -211,7 +212,10 @@ fn render_findings(report: &Report, out: &mut String) {
         let layer = escape_html(finding.layer.as_deref().unwrap_or("-"));
         let evidence = escape_html(&finding.evidence);
         let requirement = escape_html(&requirement_summary(finding.requirement.as_ref()));
-        let policy = escape_html(&policy_summary(finding));
+        let policy = escape_html(&policy_summary(
+            finding,
+            split_keys.contains(&finding.display_key()),
+        ));
         let severity_css = escape_html(severity_class(finding.severity));
         let _ = writeln!(
             out,
@@ -445,14 +449,20 @@ fn symbol_version(symbol: &SymbolRequirement) -> String {
     format!("{}_{}", symbol.namespace, symbol.version)
 }
 
-/// The waiver and acknowledgment ids attached to a finding.
-fn policy_summary(finding: &Finding) -> String {
+/// The waiver and acknowledgment ids attached to a finding. When a
+/// target-scoped waiver split this finding, the group's target list is part of
+/// the same cell: without it the two rows are indistinguishable except for the
+/// presence of a waiver.
+fn policy_summary(finding: &Finding, split: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(waiver) = finding.waiver.as_deref() {
         parts.push(format!("waiver: {waiver}"));
     }
     if let Some(acknowledged) = finding.acknowledged.as_deref() {
         parts.push(format!("acknowledgment: {acknowledged}"));
+    }
+    if split {
+        parts.push(format!("targets: {}", finding.targets.join(", ")));
     }
     if parts.is_empty() {
         "-".to_string()
@@ -832,6 +842,40 @@ mod tests {
         let first = to_html(&report);
         let second = to_html(&report);
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn split_findings_name_their_targets_and_unsplit_findings_do_not() {
+        let mut report = sample_report();
+        let base = report.findings[0].clone();
+        let mut other_group = base.clone();
+        other_group.targets = vec!["ubuntu24.04-x86_64".to_string()];
+        other_group.waiver = Some("w-1".to_string());
+        report.findings.push(other_group);
+        report.findings[0].targets = vec!["rhel8-x86_64".to_string()];
+        report.finalize();
+
+        let html = to_html(&report);
+        assert_eq!(
+            html.matches("class=\"finding\"").count(),
+            report.findings.len(),
+            "one findings row per finding"
+        );
+        assert!(
+            html.contains("targets: rhel8-x86_64"),
+            "the unwaived group must name its targets: {html}"
+        );
+        assert!(
+            html.contains("targets: ubuntu24.04-x86_64"),
+            "the waived group must name its targets: {html}"
+        );
+
+        let unsplit = sample_report();
+        let plain = to_html(&unsplit);
+        assert!(
+            !plain.contains("targets: "),
+            "a report without a split keeps its existing policy cell: {plain}"
+        );
     }
 
     #[test]
