@@ -80,27 +80,39 @@ URLs) is driven by `.github/workflows/case-studies.yml`:
 Latest authoritative run: the workflow artifacts of the newest
 `Case studies` run over `main`
 (<https://github.com/dhjohan/abigate/actions/workflows/case-studies.yml>).
-The numbers below are the 2026-12-09 local run on a Windows host, which has
-no binutils — its corroboration column is `unavailable` by construction and
-the CI run is the authoritative one; the local numbers are recorded because
-they are reproducible and already shaped what the workflow must corroborate.
+The table below is CI run `48439683658` (ubuntu, binutils present): abigate
+0.1.2, dataset 2026-12-05.1. An earlier local run on a Windows host (no
+binutils) produced the same verdicts with corroboration `unavailable` by
+construction; the CI run is the authoritative one.
 
-### 2026-12-09 local run (abigate 0.1.2, dataset 2026-12-05.1)
+### CI run 48439683658 (abigate 0.1.2, dataset 2026-12-05.1)
 
 | Artifact | Verdict | Exit | Violations | Corroborated |
 |---|---|---:|---:|---|
-| ripgrep 16.0.0 gnu | FAIL | 1 | 124 | n/a locally |
-| ripgrep 16.0.0 musl | FAIL | 1 | 1 | n/a locally |
-| fd v10.5.2 gnu | FAIL | 1 | 155 | n/a locally |
-| bat v0.27.0 gnu | FAIL | 1 | 172 | n/a locally |
-| bat v0.27.0 musl | FAIL | 1 | 1 | n/a locally |
-| starship v1.28.0 gnu | FAIL | 1 | 141 | n/a locally |
-| starship v1.28.0 musl | FAIL | 1 | 1 | n/a locally |
-| hyperfine v2.0.0 gnu | FAIL | 1 | 103 | n/a locally |
-| orjson 3.13.0 wheel | FAIL | 1 | 14 | n/a locally |
-| ruff 0.17.6 wheel | FAIL | 1 | 161 | n/a locally |
-| polars-runtime 2.2.0 wheel | INCOMPLETE | 2 | 0 | n/a locally |
-| uv 0.13.13 wheel | FAIL | 1 | 275 | n/a locally |
+| ripgrep 16.0.0 gnu | FAIL | 1 | 124 | 123 |
+| ripgrep 16.0.0 musl | FAIL | 1 | 1 | 0 |
+| fd v10.5.2 gnu | FAIL | 1 | 155 | 154 |
+| bat v0.27.0 gnu | FAIL | 1 | 172 | 171 |
+| bat v0.27.0 musl | FAIL | 1 | 1 | 0 |
+| starship v1.28.0 gnu | FAIL | 1 | 141 | 140 |
+| starship v1.28.0 musl | FAIL | 1 | 1 | 0 |
+| hyperfine v2.0.0 gnu | FAIL | 1 | 103 | 102 |
+| orjson 3.13.0 wheel | FAIL | 1 | 14 | 13 |
+| ruff 0.17.6 wheel | FAIL | 1 | 161 | 160 |
+| polars-runtime 2.2.0 wheel | INCOMPLETE | 2 | 0 | 0 |
+| uv 0.13.13 wheel | FAIL | 1 | 275 | 273 |
+
+Aggregate: 1,148 violation findings, **1,136 corroborated** with binutils on
+the object bytes, 12 uncorroborated — those 12 are exactly the
+`UNGUARDED_ISA` findings whose example clause was degraded by the evidence
+defect (#127), so there is no mnemonic to match in the disassembly. The
+protocol behaves as designed: degraded evidence yields uncorroborated
+findings, never a polished pass.
+
+Corroboration per class in this run: `LINKAGE_POLICY_VIOLATION` 1068/1068
+(`readelf --dyn-syms`/`readelf -l`/`readelf -d`), `MISSING_SYMBOL_VERSION`
+68/68 (`readelf --dyn-syms --wide` / `objdump -T`, symbol `name@VER`),
+`UNGUARDED_ISA` 0/12 (`objdump -d` has no example mnemonic to match — #127).
 
 What the pattern decomposes into (before any per-finding corroboration is
 claimed):
