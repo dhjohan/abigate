@@ -383,6 +383,66 @@ fn unacknowledged_dispatch_still_exits_two() {
 }
 
 #[test]
+fn target_scoped_waiver_does_not_hide_other_targets_violations() {
+    let scoped_policy = write_temp_policy(
+        "scoped-waiver",
+        r#"[[waiver]]
+id = "w-startup-rhel8"
+rule = "abigate.startup-isa-unsupported"
+object = "**/cpuid_dispatch.elf"
+feature = "avx2"
+targets = ["rhel8-x86_64"]
+reason = "audited: startup AVX2 use is behind a verified CPU check on the RHEL 8 deployment"
+"#,
+    );
+    let (code, report, stderr) = run_json(
+        &[
+            "check",
+            &cpuid_dispatch(),
+            "--target",
+            "rhel8,ubuntu24.04",
+            "--policy",
+            &scoped_policy,
+            "--format",
+            "json",
+        ],
+        None,
+    );
+    assert_eq!(code, Some(1), "stderr was: {stderr}");
+    assert_eq!(report["verdict"], "FAIL");
+    let startup: Vec<&serde_json::Value> = report["findings"]
+        .as_array()
+        .expect("findings array")
+        .iter()
+        .filter(|finding| finding["class"] == "STARTUP_ISA_UNSUPPORTED")
+        .collect();
+    assert_eq!(startup.len(), 2, "one waived and one unwaived group");
+    let suppressed = startup
+        .iter()
+        .find(|finding| finding["waiver"] == "w-startup-rhel8")
+        .expect("waived group");
+    assert_eq!(suppressed["targets"], serde_json::json!(["rhel8-x86_64"]));
+    let remaining = startup
+        .iter()
+        .find(|finding| finding["waiver"].is_null())
+        .expect("unwaived group");
+    assert_eq!(
+        remaining["targets"],
+        serde_json::json!(["ubuntu24.04-x86_64"])
+    );
+    let target = |id: &str| {
+        report["targets"]
+            .as_array()
+            .expect("targets array")
+            .iter()
+            .find(|target| target["target"] == id)
+            .unwrap_or_else(|| panic!("target {id} missing"))
+    };
+    assert_eq!(target("ubuntu24.04-x86_64")["verdict"], "FAIL");
+    assert_eq!(target("rhel8-x86_64")["verdict"], "INCOMPLETE");
+}
+
+#[test]
 fn waiver_for_unknown_target_is_a_controlled_error() {
     let (code, stdout, stderr) = run(
         &[
@@ -464,6 +524,15 @@ fn write_temp(label: &str) -> String {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temporary directory is created");
     dir.join("report.sarif").to_string_lossy().to_string()
+}
+
+fn write_temp_policy(label: &str, contents: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("abigate-phase9-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temporary directory is created");
+    let path = dir.join("policy.toml");
+    std::fs::write(&path, contents).expect("temporary policy is written");
+    path.to_string_lossy().to_string()
 }
 
 fn read_report_bytes(path: &str) -> Vec<u8> {

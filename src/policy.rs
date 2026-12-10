@@ -121,6 +121,20 @@ impl PolicyFile {
 /// Whether a waiver suppresses exactly this finding.
 #[must_use]
 pub fn waiver_applies(waiver: &Waiver, finding: &Finding) -> bool {
+    finding
+        .targets
+        .iter()
+        .any(|target| waiver_applies_to_target(waiver, finding, target))
+}
+
+/// Whether a waiver suppresses exactly this finding for one target: every
+/// site discriminator matches and the waiver's target scope, when present,
+/// names `target`.
+#[must_use]
+pub fn waiver_applies_to_target(waiver: &Waiver, finding: &Finding, target: &str) -> bool {
+    if !finding.targets.iter().any(|id| id == target) {
+        return false;
+    }
     if waiver.rule != finding.id {
         return false;
     }
@@ -145,10 +159,7 @@ pub fn waiver_applies(waiver: &Waiver, finding: &Finding) -> bool {
         }
     }
     if let Some(targets) = waiver.targets.as_ref() {
-        if !targets
-            .iter()
-            .any(|target| finding.targets.iter().any(|id| id == target))
-        {
+        if !targets.iter().any(|id| id == target) {
             return false;
         }
     }
@@ -2145,6 +2156,29 @@ reason = "runtime CPU check"
         let mut wrong_feature = isa_waiver("w-2");
         wrong_feature.feature = Some("avx512f".to_string());
         assert!(!waiver_applies(&wrong_feature, &isa));
+
+        let mut two_target_isa = isa.clone();
+        two_target_isa
+            .targets
+            .push("ubuntu24.04-x86_64".to_string());
+        let mut scoped = isa_waiver("w-2");
+        scoped.targets = Some(vec!["rhel8-x86_64".to_string()]);
+        assert!(waiver_applies(&scoped, &two_target_isa));
+        assert!(waiver_applies_to_target(
+            &scoped,
+            &two_target_isa,
+            "rhel8-x86_64"
+        ));
+        assert!(!waiver_applies_to_target(
+            &scoped,
+            &two_target_isa,
+            "ubuntu24.04-x86_64"
+        ));
+        assert!(!waiver_applies_to_target(
+            &scoped,
+            &two_target_isa,
+            "debian12-x86_64"
+        ));
     }
 
     #[test]

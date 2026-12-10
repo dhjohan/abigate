@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analyze::{AnalyzedArtifact, AnalyzedObject};
 use crate::cpu;
@@ -369,9 +369,13 @@ pub fn evaluate(
 /// the report with their waiver id; acknowledged findings keep the
 /// `INCOMPLETE` verdict and only stop blocking the exit code. Any policy entry
 /// that matched nothing is reported, never dropped silently.
+///
+/// A target-scoped waiver splits its finding into one waived group per applied
+/// waiver plus one unwaived group, because the finding-wide `waiver` field is
+/// what suppresses a target's verdict.
 fn apply_policy(
     profiles: &[TargetProfile],
-    findings: &mut [Finding],
+    findings: &mut Vec<Finding>,
     policy: &Policy,
 ) -> Result<PolicyUsage> {
     for waiver in &policy.waivers {
@@ -392,14 +396,43 @@ fn apply_policy(
     acknowledgments.sort_by(|left, right| left.id.cmp(&right.id));
 
     let mut applied: BTreeSet<String> = BTreeSet::new();
-    for finding in findings.iter_mut() {
-        if let Some(waiver) = waivers
-            .iter()
-            .find(|waiver| crate::policy::waiver_applies(waiver, finding))
-        {
-            finding.waiver = Some(waiver.id.clone());
-            applied.insert(waiver.id.clone());
+    let mut partitioned: Vec<Finding> = Vec::with_capacity(findings.len());
+    for mut finding in findings.drain(..) {
+        let mut groups: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        for target in &finding.targets {
+            let waiver = waivers
+                .iter()
+                .find(|waiver| crate::policy::waiver_applies_to_target(waiver, &finding, target));
+            groups
+                .entry(waiver.map(|waiver| waiver.id.clone()))
+                .or_default()
+                .push(target.clone());
         }
+        for targets in groups.values_mut() {
+            targets.sort();
+            targets.dedup();
+        }
+        if groups.len() <= 1 {
+            if let Some(Some(id)) = groups.keys().next() {
+                finding.waiver = Some(id.clone());
+                applied.insert(id.clone());
+            }
+            partitioned.push(finding);
+            continue;
+        }
+        for (waiver, targets) in groups {
+            let mut group = finding.clone();
+            group.targets = targets;
+            group.waiver = waiver;
+            if let Some(id) = group.waiver.clone() {
+                applied.insert(id);
+            }
+            partitioned.push(group);
+        }
+    }
+    *findings = partitioned;
+
+    for finding in findings.iter_mut() {
         if finding.waiver.is_none() {
             if let Some(ack) = acknowledgments
                 .iter()
@@ -2566,5 +2599,117 @@ mod tests {
             .expect_err("unknown waiver targets must not silently pass");
         assert_eq!(error.exit_code(), 2);
         assert!(error.to_string().contains("unknown target"));
+    }
+
+    fn os_profiles(count: usize) -> Vec<TargetProfile> {
+        let dataset = Dataset::embedded().expect("embedded dataset");
+        dataset
+            .profiles
+            .iter()
+            .filter(|profile| profile.kind == TargetKind::Os)
+            .take(count)
+            .cloned()
+            .collect()
+    }
+
+    fn two_target_finding(profiles: &[TargetProfile]) -> Finding {
+        let mut finding = symbol_finding(&profiles[0].id);
+        finding.targets.push(profiles[1].id.clone());
+        finding
+    }
+
+    #[test]
+    fn target_scoped_waiver_splits_the_finding_and_leaves_other_targets_failing() {
+        let profiles = os_profiles(2);
+        let mut findings = vec![two_target_finding(&profiles)];
+        let mut waiver = policy_waiver("w-1");
+        waiver.targets = Some(vec![profiles[0].id.clone()]);
+        let policy = Policy {
+            waivers: vec![waiver],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings.len(), 2);
+        let suppressed = findings
+            .iter()
+            .find(|finding| finding.waiver.as_deref() == Some("w-1"))
+            .expect("waived group");
+        assert_eq!(suppressed.targets, [profiles[0].id.clone()]);
+        let remaining = findings
+            .iter()
+            .find(|finding| finding.waiver.is_none())
+            .expect("unwaived group");
+        assert_eq!(remaining.targets, [profiles[1].id.clone()]);
+        assert_eq!(usage.waivers_applied, 1);
+        let verdicts = build_target_verdicts(&profiles, &findings).expect("verdicts build");
+        assert_eq!(verdicts[0].verdict, Verdict::Pass);
+        assert_eq!(verdicts[1].verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn unscoped_waiver_keeps_one_aggregated_finding() {
+        let profiles = os_profiles(2);
+        let mut findings = vec![two_target_finding(&profiles)];
+        let policy = Policy {
+            waivers: vec![policy_waiver("w-1")],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].waiver.as_deref(), Some("w-1"));
+        assert_eq!(findings[0].targets.len(), 2);
+        assert_eq!(usage.waivers_applied, 1);
+    }
+
+    #[test]
+    fn disjoint_target_scoped_waivers_partition_into_one_group_per_waiver() {
+        let profiles = os_profiles(2);
+        let mut findings = vec![two_target_finding(&profiles)];
+        let mut first = policy_waiver("w-1");
+        first.targets = Some(vec![profiles[0].id.clone()]);
+        let mut second = policy_waiver("w-2");
+        second.targets = Some(vec![profiles[1].id.clone()]);
+        let policy = Policy {
+            waivers: vec![second, first],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings.len(), 2);
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| finding.waiver.as_deref() == Some("w-1"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|finding| finding.waiver.as_deref() == Some("w-2"))
+                .count(),
+            1
+        );
+        assert_eq!(usage.waivers_applied, 2);
+        let verdicts = build_target_verdicts(&profiles, &findings).expect("verdicts build");
+        assert!(verdicts
+            .iter()
+            .all(|verdict| verdict.verdict == Verdict::Pass));
+    }
+
+    #[test]
+    fn waiver_target_outside_the_finding_stays_unused_and_suppresses_nothing() {
+        let profiles = os_profiles(2);
+        let mut findings = vec![symbol_finding(&profiles[0].id)];
+        let mut waiver = policy_waiver("w-1");
+        waiver.targets = Some(vec![profiles[1].id.clone()]);
+        let policy = Policy {
+            waivers: vec![waiver],
+            ..Policy::default()
+        };
+        let usage = apply_policy(&profiles, &mut findings, &policy).expect("policy applies");
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].waiver, None);
+        assert_eq!(usage.waivers_applied, 0);
+        assert_eq!(usage.unused_waivers, ["w-1".to_string()]);
     }
 }
