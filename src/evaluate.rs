@@ -468,7 +468,7 @@ fn evaluate_object(
             FindingClass::UnsupportedInput,
             Severity::Warning,
             format!(
-                "architecture {} is not supported by Phase 6 (x86-64 only)",
+                "architecture {} is not analyzed (x86-64 only)",
                 elf.architecture
             ),
             None,
@@ -767,7 +767,7 @@ fn evaluate_needed(
                 FindingClass::UnsupportedRunpathToken,
                 Severity::Warning,
                 format!(
-                    "runpath token {token} is not supported by Phase 6 resolution; the search path may be wider than modeled"
+                    "runpath token {token} is not supported by runpath resolution; the search path may be wider than modeled"
                 ),
                 None,
                 target_ids(profiles, |p| {
@@ -782,7 +782,7 @@ fn evaluate_needed(
                 FindingClass::UnsupportedRunpathToken,
                 Severity::Warning,
                 format!(
-                    "runpath search path {path} is not supported by Phase 6 resolution; the search path may be wider than modeled"
+                    "runpath search path {path} is not supported by runpath resolution; the search path may be wider than modeled"
                 ),
                 None,
                 target_ids(profiles, |p| {

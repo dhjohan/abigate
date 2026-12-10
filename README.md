@@ -29,48 +29,37 @@ rhel8-x86_64  x86-64-v1                GLIBC_2.38                   FAIL    __is
 
 coverage: executable 5 B; decoded 5 B; uncovered 0 B; unknown instructions 0; functions 0; unresolved indirect edges 0
 coverage: note: fixtures/phase2/dynamic_glibc_2_38.elf: 5 executable byte(s) outside recovered functions (linear-swept)
-coverage: note: fixtures/phase2/dynamic_glibc_2_38.elf: Phase 5 follows direct call edges for startup reachability and reports CPUID/XGETBV/IFUNC idioms as UNKNOWN_DISPATCH, except the Phase 12 bounded direct-branch guard proof, whose proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH
+coverage: note: fixtures/phase2/dynamic_glibc_2_38.elf: direct call edges are followed for startup reachability, and CPUID/XGETBV/IFUNC idioms are reported as UNKNOWN_DISPATCH; the bounded direct-branch guard proof is the exception - its proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH
 
 finding: MissingSymbolVersion severity=Violation artifact=fixtures/phase2/dynamic_glibc_2_38.elf evidence=__isoc23_strtol@GLIBC_2.38 from libc.so.6 is not provided by target ABI
 ```
 
-And an archive that abigate refuses to call safe, because one symbol's
-availability is not in the dataset:
+And an AArch64 release binary, which abigate refuses to guess about - it
+analyzes x86-64 and says so, instead of rounding an unanalyzable input up
+to a pass:
 
 ```text
-$ abigate check fixtures/phase6/bundle_origin.tar --target rhel8 --cpu x86-64-v3
+$ abigate check fixtures/phase2/aarch64.elf --target rhel8
 abigate 0.1.3 | dataset 2026-12-05.1 | verdict INCOMPLETE
 
-artifact: app/bin/app.elf in fixtures/phase6/bundle_origin.tar (raw-elf, 1176 bytes)
-
-artifact: app/lib/libhelper.so.1 in fixtures/phase6/bundle_origin.tar (raw-elf, 1128 bytes)
-
-artifact: fixtures/phase6/bundle_origin.tar (tar, 10240 bytes)
+artifact: fixtures/phase2/aarch64.elf (raw-elf, 296 bytes)
 
 Target        CPU required / baseline  Runtime required / provided  Status      Root cause
-rhel8-x86_64  x86-64-v3                -                            INCOMPLETE  symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+rhel8-x86_64  x86-64-v1                -                            INCOMPLETE  architecture aarch64 is not analyzed (x86-64 only); artifact architecture aarch64 does not match requested target architecture(s)
 
-coverage: executable 10 B; decoded 10 B; uncovered 0 B; unknown instructions 0; functions 0; unresolved indirect edges 0
-coverage: archive entries 2; ELF objects 2
-coverage: note: app/bin/app.elf: 5 executable byte(s) outside recovered functions (linear-swept)
-coverage: note: app/lib/libhelper.so.1: 5 executable byte(s) outside recovered functions (linear-swept)
-coverage: note: fixtures/phase6/bundle_origin.tar: app/bin/app.elf: DT_NEEDED libhelper.so.1 resolved to bundled member via $ORIGIN (app/lib/libhelper.so.1)
-coverage: note: fixtures/phase6/bundle_origin.tar: tar archive enumerates 2 member(s)
+coverage: note: fixtures/phase2/aarch64.elf: direct call edges are followed for startup reachability, and CPUID/XGETBV/IFUNC idioms are reported as UNKNOWN_DISPATCH; the bounded direct-branch guard proof is the exception - its proven sites are reported as informational SAFE_DISPATCHED; every other dispatch site stays UNKNOWN_DISPATCH
 
-finding: AnalysisLimit severity=Warning artifact=fixtures/phase6/bundle_origin.tar object=app/bin/app.elf evidence=symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
+finding: UnsupportedInput severity=Warning artifact=fixtures/phase2/aarch64.elf evidence=architecture aarch64 is not analyzed (x86-64 only)
 
-finding: AnalysisLimit severity=Warning artifact=fixtures/phase6/bundle_origin.tar object=app/lib/libhelper.so.1 evidence=symbol memcpy@GLIBC_2.28 is not in the target symbol-availability dataset; only its GLIBC version requirement was checked
-
-finding: BundledDependency severity=Info artifact=fixtures/phase6/bundle_origin.tar object=app/bin/app.elf evidence=DT_NEEDED libhelper.so.1 resolved to a bundled member via $ORIGIN (app/lib/libhelper.so.1)
-
+finding: UnsupportedInput severity=Warning artifact=fixtures/phase2/aarch64.elf evidence=artifact architecture aarch64 does not match requested target architecture(s)
 ```
 
 `FAIL` names the symbol or instruction and where it came from. `INCOMPLETE`
 means the analysis could not prove compatibility, and abigate will not round
 that up to `PASS`; [Reading an INCOMPLETE](docs/incomplete.md) explains each
 cause and the gradual-adoption paths. Both sessions above are real output from
-the committed fixture corpus at abigate 0.1.3: reproduce them with
-`cargo run -- check <fixture> --target <target>` in a checkout.
+the committed fixture corpus at abigate 0.1.3 - reproduce them in a checkout
+with `cargo run -- check <fixture> --target <target>`.
 
 ## Install
 
