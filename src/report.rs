@@ -30,6 +30,7 @@ pub fn render_human(report: &Report) -> String {
     }
     render_scorecard(report, &mut out);
     render_coverage(&report.coverage, &mut out);
+    let split_keys = report.split_display_keys();
     for finding in &report.findings {
         let object = if finding.object_path == finding.artifact_path {
             String::new()
@@ -46,15 +47,24 @@ pub fn render_human(report: &Report) -> String {
             (None, Some(acknowledged)) => format!(" ack={acknowledged}"),
             (None, None) => String::new(),
         };
+        // A target-scoped waiver shows the same violation for two different sets
+        // of targets, so those rows name their targets. Every other row is
+        // unchanged, which keeps a policy-free report byte-identical.
+        let target_state = if split_keys.contains(&finding.display_key()) {
+            format!(" targets={}", finding.targets.join(","))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "finding: {:?} severity={:?} artifact={}{}{}{} evidence={}\n",
+            "finding: {:?} severity={:?} artifact={}{}{}{}{} evidence={}\n",
             finding.class,
             finding.severity,
             finding.artifact_path,
             object,
             layer,
             policy_state,
+            target_state,
             finding.evidence
         );
     }

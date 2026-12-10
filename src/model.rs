@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -206,7 +206,27 @@ impl Finding {
             self.id.as_str(),
         )
     }
+
+    /// The owned grouping key that identifies a finding in the human and HTML
+    /// renderings. A target-scoped waiver produces two groups with the same key
+    /// and different `targets`, so this is what the renderers compare to decide
+    /// whether a row's target list has to be restated.
+    #[must_use]
+    pub fn display_key(&self) -> DisplayKey {
+        (
+            self.class,
+            self.artifact_path.clone(),
+            self.object_path.clone(),
+            self.evidence.clone(),
+            self.id.clone(),
+        )
+    }
 }
+
+/// The display grouping key of a finding: class, artifact, object, evidence, and
+/// rule id. Findings sharing one key are the same finding shown for different
+/// target groups, so the renderers name each group's targets for exactly those.
+pub type DisplayKey = (FindingClass, String, String, String, String);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactSummary {
@@ -373,6 +393,25 @@ impl Report {
         }
         self.coverage.notes.sort();
         self.coverage.notes.dedup();
+    }
+
+    /// The display keys that more than one finding shares. A target-scoped
+    /// waiver splits one finding into a waived group per applied waiver plus an
+    /// unwaived group, so a shared key means the same violation is being shown
+    /// for different sets of targets and the human and HTML views have to restate
+    /// which targets each row covers. The set is empty for every report without
+    /// a split, so those renderings are byte-identical to before.
+    #[must_use]
+    pub fn split_display_keys(&self) -> BTreeSet<DisplayKey> {
+        let mut counts: BTreeMap<DisplayKey, usize> = BTreeMap::new();
+        for finding in &self.findings {
+            *counts.entry(finding.display_key()).or_insert(0) += 1;
+        }
+        counts
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(key, _)| key)
+            .collect()
     }
 
     fn compute_verdict(&self) -> Verdict {
@@ -564,6 +603,68 @@ mod tests {
             FindingClass::UnguardedIsa.rule_id(),
             FindingClass::StartupIsaUnsupported.rule_id()
         );
+    }
+
+    #[test]
+    fn split_display_keys_name_only_a_split_group() {
+        let split = Finding {
+            id: FindingClass::MissingSymbolVersion.rule_id().to_string(),
+            class: FindingClass::MissingSymbolVersion,
+            severity: Severity::Violation,
+            artifact_path: "app.tar".to_string(),
+            object_path: "app/_native.so".to_string(),
+            layer: None,
+            location: None,
+            evidence: "memcpy@GLIBC_2.38".to_string(),
+            requirement: None,
+            targets: vec!["rhel8-x86_64".to_string()],
+            waiver: None,
+            acknowledged: None,
+        };
+        let mut waived = split.clone();
+        waived.targets = vec!["ubuntu24.04-x86_64".to_string()];
+        waived.waiver = Some("w-1".to_string());
+        let unsplit = Finding {
+            id: FindingClass::UnknownDispatch.rule_id().to_string(),
+            class: FindingClass::UnknownDispatch,
+            evidence: "CPUID idiom".to_string(),
+            ..split.clone()
+        };
+        let report = Report::new(
+            "test-dataset",
+            PolicyEcho {
+                path: None,
+                sha256: None,
+                allow_incomplete: false,
+                require_static: false,
+                waivers: WaiverEcho::default(),
+                acknowledgments: AcknowledgmentEcho::default(),
+            },
+            vec![TargetVerdict {
+                target: "rhel8-x86_64".into(),
+                architecture: "x86_64".into(),
+                cpu: "x86-64-v1".into(),
+                abi_kind: "glibc".into(),
+                verdict: Verdict::Fail,
+                root_causes: vec![],
+                provisional: false,
+            }],
+            vec![ArtifactSummary {
+                logical_path: "app".into(),
+                source: "input".into(),
+                format: "raw".into(),
+                size_bytes: 1,
+            }],
+            vec![split, waived, unsplit],
+            AnalysisCoverage::default(),
+        );
+        let keys = report.split_display_keys();
+        assert_eq!(
+            keys.len(),
+            1,
+            "only the two groups that share a display key are split"
+        );
+        assert!(keys.contains(&report.findings[0].display_key()));
     }
 
     #[test]

@@ -383,6 +383,76 @@ fn unacknowledged_dispatch_still_exits_two() {
 }
 
 #[test]
+fn split_findings_name_their_targets_in_human_output() {
+    let scoped_policy = write_temp_policy(
+        "scoped-waiver-human",
+        r#"[[waiver]]
+id = "w-startup-rhel8"
+rule = "abigate.startup-isa-unsupported"
+object = "**/cpuid_dispatch.elf"
+feature = "avx2"
+targets = ["rhel8-x86_64"]
+reason = "audited: startup AVX2 use is behind a verified CPU check on the RHEL 8 deployment"
+"#,
+    );
+    let (code, stdout, stderr) = run(
+        &[
+            "check",
+            &cpuid_dispatch(),
+            "--target",
+            "rhel8,ubuntu24.04",
+            "--policy",
+            &scoped_policy,
+        ],
+        None,
+    );
+    assert_eq!(code, Some(1), "stderr was: {stderr}");
+    let lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("finding: StartupIsaUnsupported"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "one waived and one unwaived group: {stdout}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("targets=ubuntu24.04-x86_64") && !line.contains("waiver=")),
+        "the unwaived group must name its targets: {stdout}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.contains("waiver=w-startup-rhel8") && line.contains("targets=rhel8-x86_64")
+        }),
+        "the waived group must name its targets: {stdout}"
+    );
+}
+
+#[test]
+fn unscoped_waiver_human_output_names_no_targets() {
+    let (code, stdout, stderr) = run(
+        &[
+            "check",
+            &cpuid_dispatch(),
+            "--target",
+            "rhel8,ubuntu24.04",
+            "--policy",
+            &policy("cpuid_reviewed.toml"),
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "stderr was: {stderr}");
+    for line in stdout.lines().filter(|line| line.starts_with("finding:")) {
+        assert!(
+            !line.contains("targets="),
+            "an unscoped waiver keeps the aggregated finding line: {line}"
+        );
+    }
+}
+
+#[test]
 fn target_scoped_waiver_does_not_hide_other_targets_violations() {
     let scoped_policy = write_temp_policy(
         "scoped-waiver",
