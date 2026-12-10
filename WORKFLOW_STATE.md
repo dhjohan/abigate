@@ -209,6 +209,7 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 13+++++++++++++++ | fix-binstall-version-flag | #132 | merged | first real exercise of `verify_binstall` (run `48458688250`): cargo-binstall v1.29.0 parses `--version` as *pin-this-crate-version*, so the sanity check exited 2 before installing. All other channels in that run verified green; the check now runs `--help` and asserts the binary identifies itself. |
 | 13+++++++++++++++ | v0.1.3 launch | — | recorded | `v0.1.3` tagged and published 2026-12-10 after three tag re-cuts (tag immutability is enforced by the `release` tag ruleset with no bypass actor; the owner temporarily added one for the re-cut and it remains configured — decision pending whether to keep it as the documented admin escape hatch or remove it). Published on all five channels: GitHub release (attested assets + SHA256SUMS), PyPI `0.1.3` via trusted publishing, crates.io `0.1.3`, npm `abigate`/`@abigate/linux-x64`/`@abigate/linux-aarch64` `0.1.3` (owner OTP; `latest` dist-tag moved), and `ghcr.io/dhjohan/abigate` `0.1.3` + `latest` (digest `sha256:6bf8c8eddff88c50224a7f15dfa1c8d61ebcc4d9020ffe231ea43feab0424dc5`). Consumer verification run `48459795965` green: SHA256SUMS + attestations, the three fixture classes, `cargo install`, `npx`, `uvx`, and `cargo binstall` (prebuilt asset, 1.4s install, no compile). |
 | 13+++++++++++++++ | fix-target-scoped-waivers | [#144](https://github.com/dhjohan/abigate/pull/144) | merged | A waiver with a `targets` scope suppressed its finding for every target of that finding (`waiver_applies` accepted any overlap, `apply_policy` stored one finding-wide waiver id, and `build_target_verdicts` skips a waived finding for all targets), so a waiver reviewed for one distro could turn another distro's violation into `PASS`/`INCOMPLETE`. `waiver_applies_to_target` now decides per target and `apply_policy` partitions a multi-target finding into one waived group per applied waiver plus one unwaived group - no schema change, and unscoped waivers keep the aggregated form. Issue #143. |
+| 13+++++++++++++++ | release-v0.1.4 | #147 | merged | version 0.1.4 across the crate, three lockfiles, Python, npm root + platform manifests, Action examples, and README pins; no analyzer change. Carries `abigate inspect` (#139), the plain-language stdout wording and actionable no-target error (#140), the target-scoped waiver fix (#144), the split-group target rendering (#146), and the registry descriptions from #142. `src/inspect.rs`'s test no longer hardcodes the version. Gates, `cargo publish --dry-run`, and both runtime smokes green; both README hero sessions byte-identical to the 0.1.4 binary. |
 | v0.2 — AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
@@ -222,7 +223,14 @@ anonymous-pullable with the release-run digest. Next scope is **v0.2**
 `docs/phase-13/marketplace.md`.
 
 Target-scoped waivers were fixed in #144: a waiver naming one distro no longer
-suppresses the same finding's verdict for the other targets.
+suppresses the same finding's verdict for the other targets. #146 then made the
+split groups name their targets in the human and HTML renderings.
+
+**`v0.1.4` is prepared and awaiting the owner's tag.** The version bump (#147)
+carries `abigate inspect`, the stdout wording and actionable no-target error,
+and the two waiver fixes, and it is the first publish that makes the aligned
+registry descriptions from #142 visible. Tagging remains owner-side (tag
+push/delete is ruleset-blocked to the agent).
 
 Three items remain open, in priority order: issue #127 (the degraded
 `UNGUARDED_ISA` evidence example on large binaries, which also leaves 12

@@ -23,7 +23,7 @@ name: abigate
 description: Catch SIGILL and GLIBC version errors in your release artifacts before shipping.
 inputs:
   version:
-    description: 'abigate release version to use, e.g. 0.1.3. Required; there is no "latest" default.'
+    description: 'abigate release version to use, e.g. 0.1.4. Required; there is no "latest" default.'
     required: true
   targets:
     description: 'Comma-separated abigate target IDs passed to --target.'
