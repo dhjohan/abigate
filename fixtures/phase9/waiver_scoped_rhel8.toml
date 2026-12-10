@@ -1,0 +1,7 @@
+[[waiver]]
+id = "w-startup-rhel8"
+rule = "abigate.startup-isa-unsupported"
+object = "**/cpuid_dispatch.elf"
+feature = "avx2"
+targets = ["rhel8-x86_64"]
+reason = "audited: startup AVX2 use is behind a verified CPU check on the RHEL 8 deployment"

@@ -102,6 +102,10 @@ Notes that matter when writing waivers:
   bare `*`-only patterns are rejected unless `symbol` or `feature` is also
   named. Backslashes are normalized to `/`, so patterns authored on Linux
   match Windows-spelled paths.
+- `targets` restricts a waiver to the named targets. When a finding affects
+  several targets, the report keeps one waived group per applied waiver plus
+  an unwaived group for the remaining targets, so a waiver reviewed for one
+  distro never suppresses another distro's verdict.
 - Every waiver needs a non-empty `reason`, so a policy file is
   self-documenting in PR review.
 - A waiver naming a target that was not resolved for this run is an
