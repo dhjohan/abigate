@@ -13,7 +13,9 @@ pub mod error;
 pub mod evaluate;
 pub mod html;
 pub mod image;
+
 pub mod input;
+pub mod inspect;
 pub mod model;
 pub mod package;
 pub mod policy;
