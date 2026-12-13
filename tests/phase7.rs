@@ -230,8 +230,8 @@ fn wheel_is_recognized_and_nested_objects_are_named() {
         "--target",
         "rhel8",
     ]);
-    assert_eq!(code, Some(2));
-    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
     assert_eq!(report["artifacts"][0]["format"], "wheel");
     let paths: Vec<&str> = report["artifacts"]
         .as_array()
@@ -373,9 +373,9 @@ fn variant_declared_level_must_be_provided_by_the_target() {
         "--cpu",
         "x86-64-v3",
     ]);
-    assert_eq!(code, Some(2));
-    assert_eq!(report["verdict"], "INCOMPLETE");
-    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert!(!finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
 }
 
 #[test]
@@ -435,8 +435,8 @@ fn unsupported_variant_schema_major_is_incomplete_not_a_pass() {
 #[test]
 fn node_package_is_recognized_and_declarations_are_consistent() {
     let (code, report, _stderr) = check_json(&["check", &node("node_native"), "--target", "rhel8"]);
-    assert_eq!(code, Some(2));
-    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
     assert_eq!(report["artifacts"][0]["format"], "node-package");
     assert!(object_paths(&report).contains(&"prebuilds/linux-x64/addon.node"));
     assert!(find_finding(&report, "BUNDLED_DEPENDENCY").is_some());

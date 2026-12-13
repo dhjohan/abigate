@@ -15,20 +15,33 @@ from pathlib import Path
 import json
 
 SCHEMA = "abigate.targets/0.2.0"
-DATASET_VERSION = "2026-12-05.1"
-GENERATED_AT = "2026-12-05"
+DATASET_VERSION = "2026-12-13.1"
+GENERATED_AT = "2026-12-13"
+
+SOURCES = Path(__file__).with_name("sources")
 
 X86_64_V1 = ["cmov", "cx8", "fxsr", "mmx", "sse", "sse2"]
 X86_64_V2 = X86_64_V1 + ["cx16", "lahf_lm", "popcnt", "sse3", "sse4_1", "sse4_2", "ssse3"]
 X86_64_V3 = X86_64_V2 + ["avx", "avx2", "bmi1", "bmi2", "f16c", "fma", "lzcnt", "movbe", "osxsave", "xsave"]
 X86_64_V4 = X86_64_V3 + ["avx512bw", "avx512cd", "avx512dq", "avx512f", "avx512vl"]
 
+GLIBC_RUNTIME_LIBRARIES = [
+    "libc.so.6",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "libgcc_s.so.1",
+]
+LIBGCC_VERSIONS = ["3.0", "3.3", "4.2.0"]
+
 # Explicit provided-version sets. Older historical patch releases are included
 # because binaries can reference them directly (for example GLIBC_2.2.5).
 GLIBC_VERSIONS = [
     "2.0", "2.1", "2.1.1", "2.1.2", "2.1.3",
     "2.2", "2.2.1", "2.2.2", "2.2.3", "2.2.4", "2.2.5", "2.2.6",
-] + [f"2.{minor}" for minor in range(3, 44)]
+    "2.3", "2.3.2", "2.3.3", "2.3.4",
+] + [f"2.{minor}" for minor in range(4, 44)]
 GLIBCXX_VERSIONS = ["3.4"] + [f"3.4.{patch}" for patch in range(1, 35)]
 CXXABI_VERSIONS = ["1.3"] + [f"1.3.{patch}" for patch in range(1, 16)]
 
@@ -112,6 +125,7 @@ def glibc_profile(
                     "GLIBCXX": versions_up_to(GLIBCXX_VERSIONS, glibcxx),
                     "CXXABI": versions_up_to(CXXABI_VERSIONS, cxxabi),
                 },
+                "libgcc_s.so.1": {"GCC": LIBGCC_VERSIONS},
             },
             "maximum_versions": {"GLIBC": glibc, "GLIBCXX": glibcxx, "CXXABI": cxxabi},
         },
@@ -144,6 +158,15 @@ def musl_profile(profile_id: str, aliases: list[str], cpu_level: str, source: st
             notes,
         ),
     }
+
+
+def load_inventories() -> list[dict]:
+    if not SOURCES.is_dir():
+        return []
+    return [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(SOURCES.glob("*.json"))
+    ]
 
 
 def build() -> dict:
@@ -275,13 +298,26 @@ def build() -> dict:
             "musl has no glibc symbol-version ABI; musl targets are evaluated by linkage/interpreter, not GLIBC_* versions.",
         ),
     ]
+    inventories = load_inventories()
+    available = {inventory["id"] for inventory in inventories}
     for profile in profiles:
         if not profile["provenance"]["verified"]:
             profile["provisional"] = True
+        if profile["abi"]["kind"] != "glibc":
+            continue
+        profile["abi"]["provided_libraries"] = list(GLIBC_RUNTIME_LIBRARIES)
+        cited = []
+        ceiling = profile["abi"]["maximum_versions"]["GLIBC"]
+        if f"glibc-{ceiling}" in available:
+            cited.append(f"glibc-{ceiling}")
+        if "libgcc-gcc-13" in available:
+            cited.append("libgcc-gcc-13")
+        profile["abi"]["inventories"] = cited
     return {
         "schema_version": SCHEMA,
         "dataset_version": DATASET_VERSION,
         "generated_at": GENERATED_AT,
+        "symbol_inventories": inventories,
         "profiles": profiles,
     }
 

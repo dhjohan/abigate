@@ -61,14 +61,19 @@ pub struct InventoryLibrary {
 impl Dataset {
     pub fn embedded() -> Result<&'static Dataset> {
         static DATASET: OnceLock<std::result::Result<Dataset, String>> = OnceLock::new();
+        static VALIDATION: OnceLock<std::result::Result<(), String>> = OnceLock::new();
         let cell = DATASET.get_or_init(|| {
             serde_json::from_str(EMBEDDED_DATASET).map_err(|error| format!("{error}"))
         });
         let dataset = cell.as_ref().map_err(|message| {
             AppError::Config(format!("invalid embedded target dataset: {message}"))
         })?;
-        validate_dataset(dataset)?;
-        Ok(dataset)
+        match VALIDATION
+            .get_or_init(|| validate_dataset(dataset).map_err(|error| error.to_string()))
+        {
+            Ok(()) => Ok(dataset),
+            Err(message) => Err(AppError::Config(message.clone())),
+        }
     }
 
     #[must_use]
@@ -865,6 +870,11 @@ mod tests {
 
     fn dataset_with_inventory() -> Dataset {
         let mut dataset = Dataset::embedded().unwrap().clone();
+        dataset.symbol_inventories.clear();
+        for profile in &mut dataset.profiles {
+            profile.abi.provided_libraries.clear();
+            profile.abi.inventories.clear();
+        }
         dataset.symbol_inventories.push(inventory(
             "test-glibc",
             "libc.so.6",

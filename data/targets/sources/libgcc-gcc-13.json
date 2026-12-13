@@ -1,0 +1,37 @@
+{
+  "id": "libgcc-gcc-13",
+  "libraries": {
+    "libgcc_s.so.1": {
+      "namespace": "GCC",
+      "symbols": [
+        "_Unwind_Backtrace@GCC_3.3",
+        "_Unwind_DeleteException@GCC_3.0",
+        "_Unwind_FindEnclosingFunction@GCC_3.3",
+        "_Unwind_Find_FDE@GCC_3.0",
+        "_Unwind_ForcedUnwind@GCC_3.0",
+        "_Unwind_GetCFA@GCC_3.3",
+        "_Unwind_GetDataRelBase@GCC_3.0",
+        "_Unwind_GetGR@GCC_3.0",
+        "_Unwind_GetIP@GCC_3.0",
+        "_Unwind_GetIPInfo@GCC_4.2.0",
+        "_Unwind_GetLanguageSpecificData@GCC_3.0",
+        "_Unwind_GetRegionStart@GCC_3.0",
+        "_Unwind_GetTextRelBase@GCC_3.0",
+        "_Unwind_RaiseException@GCC_3.0",
+        "_Unwind_Resume@GCC_3.0",
+        "_Unwind_Resume_or_Rethrow@GCC_3.3",
+        "_Unwind_SetGR@GCC_3.0",
+        "_Unwind_SetIP@GCC_3.0",
+        "_Unwind_SjLj_ForcedUnwind@GCC_3.0",
+        "_Unwind_SjLj_RaiseException@GCC_3.0",
+        "_Unwind_SjLj_Register@GCC_3.0",
+        "_Unwind_SjLj_Resume@GCC_3.0",
+        "_Unwind_SjLj_Resume_or_Rethrow@GCC_3.3",
+        "_Unwind_SjLj_Unregister@GCC_3.0"
+      ]
+    }
+  },
+  "method": "libgcc version script _Unwind entries (libgcc/libgcc-std.ver.in)",
+  "source_url": "https://ftp.gnu.org/gnu/gcc/gcc-13.2.0/gcc-13.2.0.tar.xz",
+  "tarball_sha256": "e275e76442a6067341a27f04c5c6b83d8613144004c0413528863dc6b5c743da"
+}

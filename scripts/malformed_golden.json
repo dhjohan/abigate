@@ -461,7 +461,7 @@
   },
   "20261205-181-path": {
     "exit": 1,
-    "findings": 5,
+    "findings": 3,
     "verdict": "FAIL"
   },
   "20261205-182-magic": {
@@ -561,7 +561,7 @@
   },
   "20261205-2-zstdwrap": {
     "exit": 1,
-    "findings": 3,
+    "findings": 1,
     "verdict": "FAIL"
   },
   "20261205-20-path": {
@@ -606,13 +606,13 @@
   },
   "20261205-207-gzipwrap": {
     "exit": 2,
-    "findings": 3,
+    "findings": 1,
     "verdict": "INCOMPLETE"
   },
   "20261205-208-path": {
-    "exit": 2,
-    "findings": 3,
-    "verdict": "INCOMPLETE"
+    "exit": 0,
+    "findings": 1,
+    "verdict": "PASS"
   },
   "20261205-209-polyglot": {
     "exit": 2,
@@ -971,7 +971,7 @@
   },
   "20261205-43-zstdwrap": {
     "exit": 1,
-    "findings": 2,
+    "findings": 1,
     "verdict": "FAIL"
   },
   "20261205-44-zstdwrap": {
@@ -1256,7 +1256,7 @@
   },
   "20261205-95-gzipwrap": {
     "exit": 1,
-    "findings": 2,
+    "findings": 1,
     "verdict": "FAIL"
   },
   "20261205-96-path": {
