@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, Result};
 
-pub const TARGET_DATASET_SCHEMA: &str = "abigate.targets/0.1.0-alpha.1";
+pub const TARGET_DATASET_SCHEMA: &str = "abigate.targets/0.2.0";
 
 /// CLI keyword that expands to every verified profile. Provisional profiles
 /// are excluded because they force `INCOMPLETE` by construction; naming one
@@ -14,12 +14,48 @@ pub const ALL_TARGETS: &str = "all";
 
 const EMBEDDED_DATASET: &str = include_str!("../data/targets/dataset.json");
 
+/// Libraries a glibc target guarantees at runtime. Deliberately narrow: a
+/// distro target does not imply that a deployment image carries an arbitrary
+/// shared library, so only the C runtime family and the compiler runtime are
+/// modeled.
+pub const GLIBC_RUNTIME_LIBRARIES: [&str; 6] = [
+    "libc.so.6",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "libgcc_s.so.1",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dataset {
     pub schema_version: String,
     pub dataset_version: String,
     pub generated_at: String,
+    #[serde(default)]
+    pub symbol_inventories: Vec<SymbolInventory>,
     pub profiles: Vec<TargetProfile>,
+}
+
+/// One cited upstream release's exported-symbol inventory. Profiles point at
+/// these by id, so the data grows with distinct upstream releases rather than
+/// with profiles times symbols. Every entry carries the source citation the
+/// provenance gate requires.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolInventory {
+    pub id: String,
+    pub source_url: String,
+    pub tarball_sha256: String,
+    pub method: String,
+    #[serde(default)]
+    pub libraries: BTreeMap<String, InventoryLibrary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryLibrary {
+    pub namespace: String,
+    #[serde(default)]
+    pub symbols: Vec<String>,
 }
 
 impl Dataset {
@@ -52,6 +88,33 @@ impl Dataset {
                     && profile.cpu.id == cpu_id
             })
             .map(|profile| &profile.cpu)
+    }
+
+    /// Whether a cited inventory for this profile provides the exact
+    /// `symbol@RAW_VERSION` token (or the bare symbol when no version was
+    /// requested). Exact match only: an inventory entry is evidence for that
+    /// one token, never for a prefix or a family.
+    #[must_use]
+    pub fn provides_import(
+        &self,
+        profile: &TargetProfile,
+        soname: &str,
+        symbol: &str,
+        raw_version: Option<&str>,
+    ) -> bool {
+        let token = match raw_version {
+            Some(version) => format!("{symbol}@{version}"),
+            None => symbol.to_string(),
+        };
+        profile.abi.inventories.iter().any(|inventory_id| {
+            self.symbol_inventories.iter().any(|inventory| {
+                &inventory.id == inventory_id
+                    && inventory
+                        .libraries
+                        .get(soname)
+                        .is_some_and(|library| library.symbols.iter().any(|entry| entry == &token))
+            })
+        })
     }
 
     /// Resolve CLI target IDs/aliases and apply an optional CPU override to
@@ -147,6 +210,10 @@ pub struct AbiBaseline {
     pub provided_symbol_versions: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub maximum_versions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provided_libraries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inventories: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +234,14 @@ impl AbiBaseline {
             .get(soname)
             .and_then(|namespaces| namespaces.get(namespace))
             .is_some_and(|versions| versions.iter().any(|provided| provided == version))
+    }
+
+    /// Whether the target's runtime guarantees this library.
+    #[must_use]
+    pub fn provides_library(&self, soname: &str) -> bool {
+        self.provided_libraries
+            .iter()
+            .any(|provided| provided == soname)
     }
 }
 
@@ -197,7 +272,7 @@ fn parse_version(version: &str) -> Option<Vec<u64>> {
         .collect()
 }
 
-fn validate_abi_versions(profile: &TargetProfile) -> Result<()> {
+fn validate_abi_versions(dataset: &Dataset, profile: &TargetProfile) -> Result<()> {
     match profile.abi.kind {
         AbiKind::Glibc => {
             if profile.abi.provided_symbol_versions.is_empty()
@@ -208,6 +283,14 @@ fn validate_abi_versions(profile: &TargetProfile) -> Result<()> {
                     profile.id
                 )));
             }
+            for library in &profile.abi.provided_libraries {
+                if !GLIBC_RUNTIME_LIBRARIES.contains(&library.as_str()) {
+                    return Err(AppError::Config(format!(
+                        "target {} declares provided library {library}, which is outside the modeled glibc runtime set",
+                        profile.id
+                    )));
+                }
+            }
         }
         AbiKind::Musl | AbiKind::None => {
             if !profile.abi.provided_symbol_versions.is_empty()
@@ -215,6 +298,12 @@ fn validate_abi_versions(profile: &TargetProfile) -> Result<()> {
             {
                 return Err(AppError::Config(format!(
                     "target {} with ABI {:?} must not declare glibc symbol versions",
+                    profile.id, profile.abi.kind
+                )));
+            }
+            if !profile.abi.provided_libraries.is_empty() || !profile.abi.inventories.is_empty() {
+                return Err(AppError::Config(format!(
+                    "target {} with ABI {:?} must not declare runtime libraries or symbol inventories",
                     profile.id, profile.abi.kind
                 )));
             }
@@ -294,6 +383,137 @@ fn validate_abi_versions(profile: &TargetProfile) -> Result<()> {
             )));
         }
     }
+    let mut cited = BTreeSet::new();
+    for inventory_id in &profile.abi.inventories {
+        if !cited.insert(inventory_id) {
+            return Err(AppError::Config(format!(
+                "target {} cites inventory {inventory_id} more than once",
+                profile.id
+            )));
+        }
+        let inventory = dataset
+            .symbol_inventories
+            .iter()
+            .find(|inventory| &inventory.id == inventory_id)
+            .ok_or_else(|| {
+                AppError::Config(format!(
+                    "target {} cites unknown symbol inventory {inventory_id}",
+                    profile.id
+                ))
+            })?;
+        for (soname, library) in &inventory.libraries {
+            if !profile.abi.provides_library(soname) {
+                return Err(AppError::Config(format!(
+                    "target {} cites inventory {inventory_id} for {soname}, but does not declare that library as provided",
+                    profile.id
+                )));
+            }
+            for token in &library.symbols {
+                let Some((_, raw_version)) = token.rsplit_once('@') else {
+                    return Err(AppError::Config(format!(
+                        "inventory {inventory_id} has an unversioned symbol {token} for {soname}; only versioned tokens are modeled"
+                    )));
+                };
+                let prefix = format!("{}_", library.namespace);
+                let Some(version) = raw_version.strip_prefix(&prefix) else {
+                    return Err(AppError::Config(format!(
+                        "inventory {inventory_id} symbol {token} does not carry the {prefix} namespace prefix"
+                    )));
+                };
+                if !profile
+                    .abi
+                    .provides_symbol(soname, &library.namespace, version)
+                {
+                    return Err(AppError::Config(format!(
+                        "inventory {inventory_id} claims {token} for {soname}, which target {} does not provide",
+                        profile.id
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_inventories(dataset: &Dataset) -> Result<()> {
+    let mut ids = BTreeSet::new();
+    for inventory in &dataset.symbol_inventories {
+        if inventory.id.trim().is_empty() {
+            return Err(AppError::Config(
+                "symbol inventory id must not be empty".into(),
+            ));
+        }
+        if !ids.insert(inventory.id.clone()) {
+            return Err(AppError::Config(format!(
+                "duplicate symbol inventory id: {}",
+                inventory.id
+            )));
+        }
+        if inventory.source_url.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "symbol inventory {} must cite a source URL",
+                inventory.id
+            )));
+        }
+        if inventory.tarball_sha256.len() != 64
+            || !inventory
+                .tarball_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(AppError::Config(format!(
+                "symbol inventory {} must record a lowercase hex sha256",
+                inventory.id
+            )));
+        }
+        if inventory.method.trim().is_empty() {
+            return Err(AppError::Config(format!(
+                "symbol inventory {} must record its extraction method",
+                inventory.id
+            )));
+        }
+        if inventory.libraries.is_empty() {
+            return Err(AppError::Config(format!(
+                "symbol inventory {} lists no libraries",
+                inventory.id
+            )));
+        }
+        for (soname, library) in &inventory.libraries {
+            if soname.trim().is_empty() || soname.contains('/') {
+                return Err(AppError::Config(format!(
+                    "symbol inventory {} has an invalid SONAME {soname:?}",
+                    inventory.id
+                )));
+            }
+            if library.namespace.trim().is_empty() {
+                return Err(AppError::Config(format!(
+                    "symbol inventory {} has an empty namespace for {soname}",
+                    inventory.id
+                )));
+            }
+            if library.symbols.is_empty() {
+                return Err(AppError::Config(format!(
+                    "symbol inventory {} lists no symbols for {soname}",
+                    inventory.id
+                )));
+            }
+            let mut symbols = BTreeSet::new();
+            for symbol in &library.symbols {
+                if symbol.trim().is_empty() {
+                    return Err(AppError::Config(format!(
+                        "symbol inventory {} has an empty symbol for {soname}",
+                        inventory.id
+                    )));
+                }
+                if !symbols.insert(symbol) {
+                    return Err(AppError::Config(format!(
+                        "symbol inventory {} has duplicate symbol {symbol} for {soname}",
+                        inventory.id
+                    )));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -309,6 +529,7 @@ fn validate_dataset(dataset: &Dataset) -> Result<()> {
             "target dataset version/generated_at must not be empty".into(),
         ));
     }
+    validate_inventories(dataset)?;
 
     let mut ids = BTreeSet::new();
     for profile in &dataset.profiles {
@@ -382,7 +603,7 @@ fn validate_dataset(dataset: &Dataset) -> Result<()> {
                 return Err(AppError::Config(format!("duplicate target alias: {alias}")));
             }
         }
-        validate_abi_versions(profile)?;
+        validate_abi_versions(dataset, profile)?;
     }
     Ok(())
 }
@@ -624,5 +845,132 @@ mod tests {
             .find(|profile| profile.id == "cpu:x86-64-v1")
             .expect("CPU baselines are part of all");
         assert_eq!(cpu_v1.cpu.id, "x86-64-v1");
+    }
+
+    fn inventory(id: &str, soname: &str, namespace: &str, symbols: &[&str]) -> SymbolInventory {
+        SymbolInventory {
+            id: id.to_string(),
+            source_url: "https://example.invalid/source.tar.xz".to_string(),
+            tarball_sha256: "a".repeat(64),
+            method: "test extraction".to_string(),
+            libraries: BTreeMap::from([(
+                soname.to_string(),
+                InventoryLibrary {
+                    namespace: namespace.to_string(),
+                    symbols: symbols.iter().map(ToString::to_string).collect(),
+                },
+            )]),
+        }
+    }
+
+    fn dataset_with_inventory() -> Dataset {
+        let mut dataset = Dataset::embedded().unwrap().clone();
+        dataset.symbol_inventories.push(inventory(
+            "test-glibc",
+            "libc.so.6",
+            "GLIBC",
+            &["memcpy@GLIBC_2.14"],
+        ));
+        let profile = dataset
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == "rhel8-x86_64")
+            .expect("rhel8 profile");
+        profile.abi.provided_libraries.push("libc.so.6".to_string());
+        profile.abi.inventories.push("test-glibc".to_string());
+        dataset
+    }
+
+    #[test]
+    fn inventory_lookup_is_exact_and_profile_scoped() {
+        let dataset = dataset_with_inventory();
+        let rhel8 = dataset.find_profile("rhel8").unwrap().clone();
+        assert!(dataset.provides_import(&rhel8, "libc.so.6", "memcpy", Some("GLIBC_2.14")));
+        assert!(!dataset.provides_import(&rhel8, "libc.so.6", "memcpy", Some("GLIBC_2.2.5")));
+        assert!(!dataset.provides_import(&rhel8, "libm.so.6", "memcpy", Some("GLIBC_2.14")));
+        assert!(!dataset.provides_import(&rhel8, "libc.so.6", "strcmp", Some("GLIBC_2.14")));
+        let debian = dataset.find_profile("debian12").unwrap().clone();
+        assert!(!dataset.provides_import(&debian, "libc.so.6", "memcpy", Some("GLIBC_2.14")));
+    }
+
+    #[test]
+    fn deleting_one_inventory_entry_removes_the_proof() {
+        let mut dataset = dataset_with_inventory();
+        let rhel8 = dataset.find_profile("rhel8").unwrap().clone();
+        assert!(dataset.provides_import(&rhel8, "libc.so.6", "memcpy", Some("GLIBC_2.14")));
+        let inventory = dataset
+            .symbol_inventories
+            .iter_mut()
+            .find(|inventory| inventory.id == "test-glibc")
+            .expect("test inventory");
+        inventory
+            .libraries
+            .get_mut("libc.so.6")
+            .expect("libc inventory")
+            .symbols
+            .retain(|symbol| symbol != "memcpy@GLIBC_2.14");
+        assert!(!dataset.provides_import(&rhel8, "libc.so.6", "memcpy", Some("GLIBC_2.14")));
+    }
+
+    #[test]
+    fn validation_rejects_an_inventory_symbol_outside_the_profile_ceiling() {
+        let mut dataset = dataset_with_inventory();
+        dataset
+            .symbol_inventories
+            .iter_mut()
+            .find(|inventory| inventory.id == "test-glibc")
+            .expect("test inventory")
+            .libraries
+            .get_mut("libc.so.6")
+            .expect("libc inventory")
+            .symbols
+            .push("future@GLIBC_9.99".to_string());
+        let error = validate_dataset(&dataset).unwrap_err();
+        assert!(error.to_string().contains("does not provide"), "{error}");
+    }
+
+    #[test]
+    fn validation_rejects_a_library_outside_the_runtime_set() {
+        let mut dataset = dataset_with_inventory();
+        let profile = dataset
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == "rhel8-x86_64")
+            .expect("rhel8 profile");
+        profile
+            .abi
+            .provided_libraries
+            .push("libssl.so.3".to_string());
+        let error = validate_dataset(&dataset).unwrap_err();
+        assert!(error.to_string().contains("outside the modeled"), "{error}");
+    }
+
+    #[test]
+    fn validation_rejects_an_unknown_inventory_reference() {
+        let mut dataset = dataset_with_inventory();
+        let profile = dataset
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == "rhel8-x86_64")
+            .expect("rhel8 profile");
+        profile.abi.inventories.push("absent-inventory".to_string());
+        let error = validate_dataset(&dataset).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown symbol inventory"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn validation_rejects_a_musl_profile_with_a_glibc_inventory() {
+        let mut dataset = dataset_with_inventory();
+        let profile = dataset
+            .profiles
+            .iter_mut()
+            .find(|profile| profile.id == "alpine-x86_64")
+            .expect("alpine profile");
+        profile.abi.inventories.push("test-glibc".to_string());
+        let error = validate_dataset(&dataset).unwrap_err();
+        assert!(error.to_string().contains("must not declare"), "{error}");
     }
 }

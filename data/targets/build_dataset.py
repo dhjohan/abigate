@@ -14,7 +14,7 @@ are never dropped and never silently promoted.
 from pathlib import Path
 import json
 
-SCHEMA = "abigate.targets/0.1.0-alpha.1"
+SCHEMA = "abigate.targets/0.2.0"
 DATASET_VERSION = "2026-12-05.1"
 GENERATED_AT = "2026-12-05"
 
