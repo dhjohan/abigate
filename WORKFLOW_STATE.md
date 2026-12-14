@@ -107,11 +107,13 @@ Not implemented yet:
 - system-library provisioning for non-core `DT_NEEDED` outside packages;
 - `GLIBCXX`/`CXXABI` and musl symbol inventories;
 - AArch64 and Go `.gopclntab`;
-- publishing: the release pipeline, the consumers' wrappers, and their verification gates are built and rehearsed, but no registry trusted publisher is configured and no release has been cut (manual prerequisites and runbook: `docs/phase-11/README.md`).
+- publishing: PyPI/GitHub release/ghcr are fully pipeline-driven and were proven by the v0.2.0 tag run; crates.io and npm still publish owner-side by hand (crates.io has no OIDC path in cargo; npm trusted publishing is not configured), with `verify-release.yml` as the consumer-side proof per release.
 
 ## Latest verification
 
-Phase 14 (target runtime model, `0.2.0`) is merged on `main` as `8282145`
+**v0.2.0 (2026-12-14) is tagged and published.** Tag run `49202257040` completed green (musl x86_64/aarch64 assets, SHA256SUMS, PyPI wheels, ghcr, GitHub release). Consumer verification run `49206790296` green: release download, `sha256sum -c`, build-provenance attestations (sigstore), x86_64 binary on the three fixture classes, `cargo install abigate@0.2.0`, `npx abigate@0.2.0`, `uvx abigate@0.2.0`. `verify_binstall` was not enabled for that run — the binstall path is unverified for 0.2.0 specifically (last verified for 0.1.4, run `48459795965`; the `[package.metadata.binstall]` template did not change). Release notes follow the draft with the runtime-model summary; the Marketplace listing shows `v0.2.0` as Latest.
+
+Phase 14 (target runtime model, `0.2.0`) was merged on `main` as `8282145`
 (#148). Locally on Windows before the PR, Rust 1.100.1, 2026-12-13/14:
 `python scripts/check.py` green (all suites; malformed gate 256 cases / 0
 violations; dataset provenance 23 profiles, 8 inventories, 25,873 tokens;
@@ -230,33 +232,43 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 14 | `phase-14-release-v0.2.0` | [#148](https://github.com/dhjohan/abigate/pull/148) | merged | Target runtime model, shipped as `0.2.0`: cited upstream symbol inventories for the glibc runtime family and libgcc, `provided_libraries` limited to the guaranteed runtime, exact `symbol@VERSION` evaluation inside the ABI-ceiling intersection. Five commits (schema → data and evaluation → release → nightly drift gate → docs). Fully modeled dynamic artifacts can now reach `PASS`; AArch64 roadmap relabeled v0.3. |
 | 13+++++++++++++++ | release-v0.1.4 | #147 | merged | version 0.1.4 across the crate, three lockfiles, Python, npm root + platform manifests, Action examples, and README pins; no analyzer change. Carries `abigate inspect` (#139), the plain-language stdout wording and actionable no-target error (#140), the target-scoped waiver fix (#144), the split-group target rendering (#146), and the registry descriptions from #142. `src/inspect.rs`'s test no longer hardcodes the version. Gates, `cargo publish --dry-run`, and both runtime smokes green; both README hero sessions byte-identical to the 0.1.4 binary. |
 | 14 - target runtime model | done | `src/targets.rs` inventories and runtime-library model, `src/evaluate.rs` exact-token evaluation, pinned `data/targets/sources/` snapshots, `data/targets/fetch_sources.py`, provenance gate extension, and docs/phase-14. Merged as `8282145` (#148); CI `qualification` green. Ships as `0.2.0`. |
+| v0.2.0 | `v0.2.0` | — | recorded | `v0.2.0` tagged 2026-12-14 by the owner (tag pushes are agent-blocked). Tag run `49202257040` completed green: version-gate, build (x86_64/aarch64 musl + dogfood), package-assets, and the `release`-environment approvers; PyPI four wheels via trusted publishing, ghcr image, GitHub release with both musl assets and `SHA256SUMS`. Consumer verification run `49206790296` green: release download, `sha256sum -c`, build-provenance attestations through the sigstore chain, x86_64 binary on the three fixture classes (note the FAIL fixture now reports the runtime-model reason: the wheel declares a glibc 2.17 ceiling against `__isoc23_strtol@GLIBC_2.38`), and `cargo install` (crates.io), `npx`, `uvx` installs all PASS. `verify_binstall` was **not** enabled for this run, so the cargo-binstall prebuilt path was not re-verified for 0.2.0 — the binstall template is unchanged from v0.1.4 (verified then, run `48459795965`). Marketplace listing re-attached and verified: <https://github.com/marketplace/actions/abigate> shows `v0.2.0` as Latest (continuous-integration / code-quality). crates.io and npm were published by the owner by hand as recorded deviations; PyPI/GitHub release/ghcr are fully pipeline-driven. Dataset `2026-12-13.1`; exit codes, report schema, waivers and acknowledgments unchanged. First release whose verdicts change: fully modeled dynamic glibc/C artifacts now reach `PASS`. |
 | v0.3 - AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 14 (target runtime model, `0.2.0`) is merged as `8282145` (#148); the
-dataset carries cited upstream symbol inventories for the glibc runtime family
-and libgcc, and a fully modeled dynamic artifact can reach `PASS`. On `main` the
-CI `qualification` job is green, so the release-blocking gate has passed for
-this change; local Windows runs of the full `scripts/check.py` remain the
-reference record (see "Latest verification"). The next action is the owner's
-`v0.2.0` tag and publish decision: `PYPI_PUBLISH` is `true`, while
-`CRATES_IO_PUBLISH` and `NPM_PUBLISH` are `false`, so crates.io and npm still
-ship owner-side (recorded deviations) and PyPI/ghcr/GitHub release publish
-automatically. The phase record is `docs/phase-14/plan.md` and
-`docs/phase-14/README.md`. After that, v0.3 is the AArch64 + Go milestone.
+`v0.2.0` is released and verified (tag `49202257040`; consumer verification
+`49206790296`; Marketplace listing live). The release pipeline is unchanged:
+`PYPI_PUBLISH` is `true`, so PyPI/ghcr/GitHub release publish on tag;
+`CRATES_IO_PUBLISH` and `NPM_PUBLISH` remain `false` and the owner publishes
+crates.io and npm by hand (recorded deviations).
+
+Three small items are carried forward:
+
+- **`verify_binstall` for v0.2.0**: the consumer verification run did not
+  enable it, so the cargo-binstall prebuilt path is unverified for this
+  version specifically. One `gh workflow run verify-release.yml -f tag=v0.2.0
+  -f verify_binstall=true` (plus `-f crates_version=0.2.0 -f verify_pypi=true
+  -f verify_npm=true` to re-confirm all four channels) closes it; the result
+  belongs in the next state note.
+- The verification log shows `serde`/`serde_core`/`serde_derive` 1.0.229
+  (pulled by our `Cargo.lock`) are yanked from crates.io, so `cargo install
+  abigate@0.2.0` warns. A `cargo update -p serde -p serde_json` (plus the lockfile)
+  should ride in the next release or a small PR; `cargo deny` has advisories
+  green today, so this is hygiene, not a gate.
+- The `verify-release` fixture-class FAIL example now reports the runtime-model
+  message for the wheel's glibc 2.17 ceiling, which is the new runtime model
+  doing its job on a release artifact — worth keeping as-is.
+
+Next milestone: **v0.3 — AArch64 + Go `.gopclntab`** (see
+`docs/phase-14/README.md` for what v0.2 deliberately excludes; branch from
+updated `main`).
 
 Target-scoped waivers were fixed in #144: a waiver naming one distro no longer
 suppresses the same finding's verdict for the other targets. #146 then made the
 split groups name their targets in the human and HTML renderings.
 
-**`v0.1.4` is prepared and awaiting the owner's tag.** The version bump (#147)
-carries `abigate inspect`, the stdout wording and actionable no-target error,
-and the two waiver fixes, and it is the first publish that makes the aligned
-registry descriptions from #142 visible. Tagging remains owner-side (tag
-push/delete is ruleset-blocked to the agent).
-
-Three items remain open, in priority order: issue #127 (the degraded
+Three standing items remain open, in priority order: issue #127 (the degraded
 `UNGUARDED_ISA` evidence example on large binaries, which also leaves 12
 findings uncorroborated in the corpus); the launch post, which stays gated on
 a named finding's upstream notification window (aggregates are already public
