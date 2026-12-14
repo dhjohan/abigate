@@ -21,6 +21,7 @@ Exit-code and stream contract: successful commands and allowed incomplete checks
 | Multiple artifacts and targets | `abigate check <artifact-a> <artifact-b> --target <target-a>,<target-b>` | The process returns the overall gate exit code for the selected artifacts; every artifact and resolved target appears in the report; each finding lists every affected target ID. |
 | Target set expansion | `abigate check <artifact> --target all` | Expands to every verified OS target and CPU baseline; provisional profiles are excluded and can still be named explicitly; unknown non-keyword targets remain exit-2 configuration errors. |
 | ABI loader and glibc symbol compatibility | `abigate check <dynamic-elf> --target <os-target>` | glibc/musl loader mismatch produces `LINKAGE_POLICY_VIOLATION` and exit `1`; missing symbol versions produce `MISSING_SYMBOL_VERSION` and exit `1`; `GLIBC_PRIVATE` is handled separately. |
+| Target runtime model | `abigate check <dynamic-elf> --target <os-target>` | An import is provided only when a cited upstream inventory contains the exact `symbol@VERSION` token and the profile provides that version node; invented tokens, libraries outside the glibc runtime, and targets without an inventory keep their `INCOMPLETE` findings, while a fully modeled artifact reaches `PASS`. |
 | Declared CPU ISA requirement | `abigate check <gnu-property-elf> --target <cpu-or-os-target>` | Declared-level mismatch produces `DECLARED_ISA_UNSUPPORTED` and exit `1` with required features and the target baseline. |
 | Observed CPU ISA requirement | `abigate check <x86-64-elf> --target <target>` | Unsupported instructions outside startup paths produce `UNGUARDED_ISA` and exit `1` with instruction-level evidence and the "may fault if executed" wording. Instructions whose CPU features carry no requirement (baseline features on every x86-64 CPU, and CET IBT markers `endbr64`/`endbr32`, which are NOPs without IBT) produce no finding. |
 | Startup-path classification | `abigate check <elf-with-entry-init_array-init-or-eh_frame> --target <target>` | Startup-reachable unsupported instructions produce `STARTUP_ISA_UNSUPPORTED` and exit `1`; ordinary functions do not get this stronger class. |
@@ -49,7 +50,10 @@ These conditions are illustrative of observable proof. Automated proof is mapped
 ## Runtime verification examples
 
 - `cargo run -- check fixtures/phase2/static_no_interp.elf --target rhel8` expects `PASS`, exit `0`.
-- `cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04` expects `FAIL` for RHEL 8 and `INCOMPLETE` for Ubuntu 24.04, because symbol-level availability is explicitly reported as unmodeled; overall exit `1`.
+- `cargo run -- check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8,ubuntu24.04` expects `FAIL` for RHEL 8 and `PASS` for Ubuntu 24.04, because the Ubuntu inventory contains `__isoc23_strtol@GLIBC_2.38`; overall exit `1`.
+- `cargo run -- check fixtures/phase2/dynamic_modeled.elf --target rhel8,debian12,ubuntu24.04` expects `PASS`, exit `0`: every import is a cited upstream token the profiles provide.
+- `cargo run -- check fixtures/phase2/dynamic_libgcc_unwind.elf --target rhel8` expects `PASS`, exit `0`: `_Unwind_Resume@GCC_3.0` is in the cited libgcc inventory.
+- `cargo run -- check fixtures/phase2/dynamic_glibc_2_28.elf --target rhel8` expects `INCOMPLETE`, strict exit `2`: the fixture's `memcpy@GLIBC_2.28` is an invented token no inventory contains.
 - `cargo run -- check fixtures/phase2/not_elf.bin --target rhel8` expects `INCOMPLETE`, strict exit `2`; `--allow-incomplete` makes the same case exit `0`.
 - `cargo run -- check fixtures/phase2/dynamic_glibc_2_28.elf --target rhel8 --require-static` expects `LINKAGE_POLICY_VIOLATION` and exit `1`.
 - `cargo run -- check fixtures/phase2/truncated.elf --target rhel8 --allow-incomplete` expects a controlled malformed-ELF error and exit `2`.
@@ -80,6 +84,7 @@ cargo test --test phase8
 | Multiple artifacts and targets | `tests/cli.rs::multiple_artifacts_have_separate_findings`, `tests/cli.rs::duplicate_cli_targets_are_deduplicated` |
 | Target set expansion | `tests/cli.rs::target_all_expands_to_verified_profiles`, `src/targets.rs` unit tests `all_expands_to_verified_profiles_only` and `all_deduplicates_with_explicit_targets_and_applies_cpu_override` |
 | ABI loader and glibc symbol compatibility | `tests/phase2.rs::glibc_2_28_passes_rhel8_and_fails_al2`, `tests/phase2.rs::glibc_2_38_fails_rhel8_and_passes_ubuntu24`, `tests/phase2.rs::glibcxx_and_cxxabi_are_evaluated_independently`, `tests/phase2.rs::glibc_private_is_a_dedicated_violation`, `tests/phase2.rs::linkage_rules_separate_glibc_and_musl_loaders` |
+| Target runtime model | `tests/phase2.rs::modeled_runtime_reaches_pass_for_a_real_glibc_artifact`, `tests/phase2.rs::libgcc_unwind_import_is_provided_by_the_target_model`, `tests/phase2.rs::an_invented_symbol_token_stays_incomplete`, `src/targets.rs::inventory_lookup_is_exact_and_profile_scoped`, `src/targets.rs::deleting_one_inventory_entry_removes_the_proof`, `src/targets.rs::validation_rejects_an_inventory_symbol_outside_the_profile_ceiling`, `src/targets.rs::validation_rejects_a_library_outside_the_runtime_set` |
 | Declared CPU ISA requirement | `tests/phase2.rs::gnu_property_v3_fails_v2_and_passes_v3_and_rhel10`, `tests/phase2.rs::no_gnu_property_does_not_fail_declared_isa` |
 | Observed CPU ISA requirement | `tests/phase3.rs::avx2_text_fails_v2_with_evidence_and_passes_v3`, `tests/phase3.rs::avx512_text_fails_v3_and_passes_v4`, `tests/phase3.rs::rdtscp_is_incomplete_not_silent_pass`, `tests/phase3.rs::evidence_points_at_the_unsupported_instruction_not_the_first_mapped_one` |
 | Startup-path classification | `tests/phase4.rs::avx2_in_entry_function_is_startup_violation`, `tests/phase4.rs::avx2_in_normal_function_is_unguarded_not_startup`, `tests/phase4.rs::init_array_constructor_is_startup_reachable`, `tests/phase5.rs::direct_call_edge_makes_helper_startup_reachable`, `tests/phase5.rs::transitive_call_edges_extend_startup_reachability` |
@@ -121,7 +126,7 @@ cargo test --test phase8
 - `src/ehframe.rs` `.eh_frame` FDE recovery with caps and controlled malformed-input handling.
 - `src/evaluate.rs` policy evaluation, findings, per-target verdicts, coverage.
 - `src/model.rs` report, finding, requirement, location, and coverage contracts.
-- `src/targets.rs` embedded target dataset schema, validation, lookup, and resolution.
+- `src/targets.rs` embedded target dataset schema, validation, lookup, and resolution, including the cited symbol inventories and the runtime-library model.
 - `scripts/check.py` unified verification gate.
 - `deny.toml` dependency bans, license, and source policy for the CI supply-chain check.
 - `.github/workflows/nightly.yml` scheduled regression reporting for the static and runtime integration gate.
@@ -129,7 +134,8 @@ cargo test --test phase8
 - `clippy.toml` disallowed methods/types, test-only lint carve-outs, and explicit pedantic exceptions.
 - `tests/`, `fixtures/`, `data/targets/`, and `spikes/` are test, fixture, dataset, and dependency-proof support; the independently pinned dependency spike is checked by `scripts/check.py`.
 - `scripts/mutate_fixtures.py` and `scripts/check_malformed.py` - the seeded malformed-input gate: a deterministic adversarial corpus (git-blob seed bytes, host-independent) plus the invariant checker (exit set, no panic markers, recomputed verdict, wall-clock guard) with a committed golden-verdict file; `scripts/minimize_case.py` delta-debugs a violation to its smallest reproducer.
-- `scripts/verify_dataset_provenance.py` - every embedded target profile is verified against a recorded source or marked provisional; the gate fails when a profile is neither, so an uncited ABI ceiling can never be silently trusted. Verified profiles offer a compatibility verdict; provisional ones force `INCOMPLETE`.
+- `scripts/verify_dataset_provenance.py` - every embedded target profile is verified against a recorded source or marked provisional; the gate fails when a profile is neither, so an uncited ABI ceiling can never be silently trusted. It also validates every cited symbol inventory, the runtime-library whitelist, and the ceiling intersection. Verified profiles offer a compatibility verdict; provisional ones force `INCOMPLETE`.
+- `data/targets/fetch_sources.py` - the documented refresh path for the committed symbol-inventory snapshots: it downloads each pinned upstream tarball, verifies its SHA-256, extracts the x86_64 inventories, and writes deterministic JSON. It is deliberately never run by `scripts/check.py`, so the gate stays offline.
 - `scripts/check_action_pins.py` - every third-party GitHub Action reference in both workflows is an `owner/repo@<40-hex-sha>` with a version comment on a committed allowlist, so workflows run reviewed action code rather than mutable tags.
 - `scripts/verify_qualification.py` and `fixtures/phase10/qualification/` - the real-toolchain qualification gate: committed sources plus a pinned build half (runs on Linux only, writes nothing into the repository), and a comparison half that checks exit code, verdict, required/forbidden findings, structural finding fields, function recovery, and provenance (toolchain records, per-fixture flags, sha256 cross-check) against hand-authored expectations whose facts are toolchain/dataset properties, never abigate output. Wired as the release-blocking `qualification` CI job.
 - `spikes/ruzstd-bench` — the Phase 10 ruzstd decode benchmark: measures the production streaming-decode call shape under the byte budget, records numbers in `spikes/ruzstd-bench/BENCHMARKS.md`, and pins the budget and corruption semantics in tests. It is a measurement tool, not production code, and is not part of the unified gate.
@@ -206,4 +212,5 @@ Boundaries:
 ## Not implemented yet
 
 - AArch64 and Go `.gopclntab`
+- `GLIBCXX`/`CXXABI` and musl symbol inventories
 - stable public Rust library API and semantic-version guarantees

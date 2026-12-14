@@ -57,6 +57,30 @@ jobs:
         if: always()
         run: rm -f unified-check.log cargo-deny.log
 
+  verify-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Re-download the pinned inventories and compare the committed snapshots
+        run: |
+          set -o pipefail
+          python3 data/targets/fetch_sources.py 2>&1 | tee sources.log
+          git diff --exit-code -- data/targets/sources
+      - name: Upload drift log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nightly-source-drift
+          path: sources.log
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Clean up drift log
+        if: always()
+        run: rm -f sources.log
+
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -88,7 +112,7 @@ jobs:
           retention-days: 14
 
   report:
-    needs: [verify, fuzz]
+    needs: [verify, verify-sources, fuzz]
     if: failure()
     runs-on: ubuntu-latest
     timeout-minutes: 10

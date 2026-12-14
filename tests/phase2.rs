@@ -75,6 +75,52 @@ fn glibc_2_28_passes_rhel8_and_fails_al2() {
 }
 
 #[test]
+fn modeled_runtime_reaches_pass_for_a_real_glibc_artifact() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("dynamic_modeled.elf"),
+        "--target",
+        "rhel8,debian12,ubuntu24.04",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+    for target in ["rhel8-x86_64", "debian12-x86_64", "ubuntu24.04-x86_64"] {
+        assert_eq!(
+            target_verdict(&report, target)["verdict"],
+            "PASS",
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn libgcc_unwind_import_is_provided_by_the_target_model() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("dynamic_libgcc_unwind.elf"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn an_invented_symbol_token_stays_incomplete() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("dynamic_glibc_2_28.elf"),
+        "--target",
+        "rhel8",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(report["verdict"], "INCOMPLETE");
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
+}
+
+#[test]
 fn glibc_2_38_fails_rhel8_and_passes_ubuntu24() {
     let (code, report, _stderr) = check_json(&[
         "check",
@@ -86,7 +132,7 @@ fn glibc_2_38_fails_rhel8_and_passes_ubuntu24() {
     assert_eq!(target_verdict(&report, "rhel8-x86_64")["verdict"], "FAIL");
     assert_eq!(
         target_verdict(&report, "ubuntu24.04-x86_64")["verdict"],
-        "INCOMPLETE"
+        "PASS"
     );
     let finding = &report["findings"][0];
     assert_eq!(finding["class"], "MISSING_SYMBOL_VERSION");

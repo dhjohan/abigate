@@ -964,7 +964,11 @@ fn html_matches_the_json_findings_and_verdicts() {
             target["target"]
         );
     }
-    assert!(html.contains("2026-12-05"), "dataset version missing");
+    let dataset_version = report["dataset_version"].as_str().expect("dataset version");
+    assert!(
+        html.contains(dataset_version),
+        "dataset version {dataset_version} missing from HTML"
+    );
 }
 
 // Windows forbids the characters `<>:"|?*` in file names, so a hostile path

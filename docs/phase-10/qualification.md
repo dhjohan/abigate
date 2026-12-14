@@ -357,3 +357,31 @@ is installed (Phase 10 environment constraints). Consequences:
 * WSL is a first-class target: the script is stdlib-only, the build script is
   plain bash plus apt, and nothing in either half depends on a Windows path. A
   later local distro install works without rewriting anything.
+
+### The CI corpus artifact
+
+Because building the corpus is the only Linux-only part, every `ci.yml` run
+uploads it as an artifact named `qualification-corpus` (`if: always()`, 7-day
+retention): the built `*.elf` files and `provenance.json` from
+`$RUNNER_TEMP/qualification`.
+
+On any host with Python 3.11+ and an abigate binary, the comparison half then
+runs without a Linux toolchain:
+
+```sh
+# Download the artifact from the failed (or any) run page:
+# Actions -> the run -> Artifacts -> qualification-corpus.zip, then extract it
+# (the ELFs and provenance.json sit at the zip root).
+cargo build --locked            # the binary under test; Linux is not required
+python3 scripts/verify_qualification.py \
+  --fixtures fixtures/phase10/qualification \
+  --built ./qualification-corpus \
+  --binary target/debug/abigate
+```
+
+Three caveats: the artifact expires after 7 days, so download it while the
+run exists; the comparison then verifies *your* binary against the CI-built
+corpus (the CI job stays the release gate, this is diagnosis or spot-checks);
+and `provenance.json` is re-hashed on every run, so a stale or tampered corpus
+fails closed rather than passing silently. This path exists for the
+"v0.2.0 qualification job is red and I am not on Linux" case.

@@ -335,6 +335,27 @@ def main() -> None:
     write(out / "dynamic_glibc_2_28.elf", dynamic_glibc_2_28)
 
     write(
+        out / "dynamic_modeled.elf",
+        build_elf(
+            interp=GLIBC_LOADER,
+            needed=["libc.so.6"],
+            imports=[
+                ("memcpy", "GLIBC_2.14", "libc.so.6"),
+                ("strtol", "GLIBC_2.2.5", "libc.so.6"),
+            ],
+        ),
+    )
+
+    write(
+        out / "dynamic_libgcc_unwind.elf",
+        build_elf(
+            interp=GLIBC_LOADER,
+            needed=["libgcc_s.so.1", "libc.so.6"],
+            imports=[("_Unwind_Resume", "GCC_3.0", "libgcc_s.so.1")],
+        ),
+    )
+
+    write(
         out / "dynamic_glibc_2_38.elf",
         build_elf(
             interp=GLIBC_LOADER,

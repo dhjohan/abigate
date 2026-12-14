@@ -30,12 +30,12 @@ byte was decoded cleanly; the unknown is the point, not a parser failure.
 
 | Report says | Meaning | Usual next step |
 |---|---|---|
-| `AnalysisLimit` (`abigate.analysis-limit`) | The analysis stopped short: undecodable bytes, a capped section or function, an unsupported version namespace, or a symbol whose availability is not in the dataset. | Check the evidence text; narrow the artifact if a cap was hit; report a symbol-coverage gap. |
+| `AnalysisLimit` (`abigate.analysis-limit`) | The analysis stopped short: undecodable bytes, a capped section or function, an unsupported version namespace, or a symbol outside the cited upstream inventories. | Check the evidence text; narrow the artifact if a cap was hit; report a symbol-coverage gap. |
 | `ResourceLimit` (`abigate.resource-limit`) | A deterministic cap or the `--deadline-seconds` budget ran out. | Narrow the input, or raise the deadline when the artifact is genuinely large. |
 | `UnknownDispatch` (`abigate.unknown-dispatch`) | A CPUID/XGETBV/IFUNC idiom was found, and guarded execution could not be proven. | Audit the site, then use a scoped acknowledgment; otherwise keep the `INCOMPLETE`. |
-| `UnresolvedDependency` (`abigate.unresolved-dependency`) | A package's `DT_NEEDED` is not present in the artifact and cannot be resolved through its runpath. | Ship the dependency in the package, or check the runpath layout. |
+| `UnresolvedDependency` (`abigate.unresolved-dependency`) | A package's `DT_NEEDED` is not present in the artifact, cannot be resolved through its runpath, and is not part of the target's modeled runtime. | Ship the dependency in the package, check the runpath layout, or pick a target whose runtime provides it. |
 | `UnsupportedRunpathToken` (`abigate.unsupported-runpath-token`) | The runpath uses a token abigate cannot expand on this architecture. | Use a supported `$ORIGIN`, `$LIB`, or `${PLATFORM}` layout. |
-| `UnsupportedInput` (`abigate.unsupported-input`) | The input is outside the supported analysis: a non-x86 ELF (AArch64 is v0.2 scope), an unknown container layout, or similar. | Check the honest-limits section; AArch64 artifacts are `INCOMPLETE` by design today. |
+| `UnsupportedInput` (`abigate.unsupported-input`) | The input is outside the supported analysis: a non-x86 ELF (AArch64 is v0.3 scope), an unknown container layout, or similar. | Check the honest-limits section; AArch64 artifacts are `INCOMPLETE` by design today. |
 | A provisional target | The target profile's ABI numbers are not yet verified against a recorded source, so the evaluator refuses to trust them. | Pick a verified target, or wait for the profile to be verified. `python scripts/verify_dataset_provenance.py` lists verified and provisional profiles. |
 | Unversioned musl imports | Musl does not carry the versioned-symbol model glibc does; some presence questions stay unanswered. | Read the evidence; this is a structural limit, not a pass. |
 

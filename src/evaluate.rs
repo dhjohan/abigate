@@ -219,6 +219,11 @@ pub fn evaluate(
     let mut coverage = AnalysisCoverage::default();
     let mut totals = CoverageTotals::default();
     let all_targets = target_ids(profiles, |_| true);
+    let context = EvaluateContext {
+        dataset,
+        profiles,
+        policy,
+    };
     for artifact in artifacts {
         for note in &artifact.notes {
             coverage.notes.push(format!("{}: {note}", artifact.path));
@@ -319,13 +324,12 @@ pub fn evaluate(
                 ObjectPaths::with_layer(&path, &object.object_path, object.layer.as_deref());
             evaluate_declared_isa(profiles, &paths, &object.elf, &mut findings, dataset);
             evaluate_object(
-                profiles,
+                &context,
                 &paths,
                 object,
                 &mut findings,
                 &mut coverage,
                 &mut totals,
-                policy,
             );
         }
     }
@@ -479,15 +483,23 @@ fn apply_policy(
     })
 }
 
+struct EvaluateContext<'a> {
+    dataset: &'a Dataset,
+    profiles: &'a [TargetProfile],
+    policy: &'a Policy,
+}
+
 fn evaluate_object(
-    profiles: &[TargetProfile],
+    context: &EvaluateContext<'_>,
     paths: &ObjectPaths,
     object: &AnalyzedObject,
     findings: &mut Vec<Finding>,
     coverage: &mut AnalysisCoverage,
     totals: &mut CoverageTotals,
-    policy: &Policy,
 ) {
+    let dataset = context.dataset;
+    let profiles = context.profiles;
+    let policy = context.policy;
     let elf = &object.elf;
 
     if !elf.architecture_supported {
@@ -635,7 +647,7 @@ fn evaluate_object(
     }
 
     evaluate_needed(profiles, paths, object, findings);
-    evaluate_imports(profiles, paths, elf, findings);
+    evaluate_imports(dataset, profiles, paths, elf, findings);
     evaluate_linkage(profiles, paths, elf, findings);
     evaluate_static_policy(profiles, paths, elf, findings, policy.require_static);
     evaluate_observed_isa(profiles, paths, elf, findings, coverage);
@@ -774,7 +786,9 @@ fn evaluate_needed(
                     ),
                     None,
                     target_ids(profiles, |p| {
-                        p.kind == TargetKind::Os && p.architecture == elf.architecture
+                        p.kind == TargetKind::Os
+                            && p.architecture == elf.architecture
+                            && !p.abi.provides_library(&edge.soname)
                     }),
                 ),
                 DependencyState::Unresolved => push_finding(
@@ -783,12 +797,14 @@ fn evaluate_needed(
                     FindingClass::UnresolvedDependency,
                     Severity::Warning,
                     format!(
-                        "DT_NEEDED {} is not bundled in the package and target system provisioning is not modeled in Phase 6",
+                        "DT_NEEDED {} is not bundled in the package and target system provisioning is not modeled",
                         edge.soname
                     ),
                     None,
                     target_ids(profiles, |p| {
-                        p.kind == TargetKind::Os && p.architecture == elf.architecture
+                        p.kind == TargetKind::Os
+                            && p.architecture == elf.architecture
+                            && !p.abi.provides_library(&edge.soname)
                     }),
                 ),
             }
@@ -835,17 +851,20 @@ fn evaluate_needed(
             FindingClass::AnalysisLimit,
             Severity::Warning,
             format!(
-                "unresolved DT_NEEDED {needed}; raw-file dependency resolution applies to archive packages in Phase 6"
+                "unresolved DT_NEEDED {needed}; the target runtime model does not list it as provided"
             ),
             None,
             target_ids(profiles, |p| {
-                p.kind == TargetKind::Os && p.architecture == elf.architecture
+                p.kind == TargetKind::Os
+                    && p.architecture == elf.architecture
+                    && !p.abi.provides_library(needed)
             }),
         );
     }
 }
 
 fn evaluate_imports(
+    dataset: &Dataset,
     profiles: &[TargetProfile],
     paths: &ObjectPaths,
     elf: &ElfFacts,
@@ -949,41 +968,73 @@ fn evaluate_imports(
                         affected,
                     );
                 }
-                if !supported.is_empty() {
+                let unmodeled: Vec<String> = supported
+                    .iter()
+                    .filter(|id| {
+                        profiles
+                            .iter()
+                            .find(|profile| &profile.id == *id)
+                            .is_none_or(|profile| {
+                                !dataset.provides_import(
+                                    profile,
+                                    &import.soname,
+                                    &import.symbol,
+                                    Some(&version.raw),
+                                )
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if !unmodeled.is_empty() {
                     push_finding(
                         findings,
                         paths,
                         FindingClass::AnalysisLimit,
                         Severity::Warning,
                         format!(
-                            "symbol {}@{} is not in the target symbol-availability dataset; only its {} version requirement was checked",
+                            "symbol {}@{} is not in the cited symbol inventory; only its {} version requirement was checked",
                             import.symbol, version.raw, namespace
                         ),
                         None,
-                        supported,
+                        unmodeled,
                     );
                 }
             }
             VersionKind::Unsupported => {
-                push_finding(
-                    findings,
-                    paths,
-                    FindingClass::AnalysisLimit,
-                    Severity::Warning,
-                    format!(
-                        "unsupported symbol version namespace {} for {}@{} from {}",
-                        version.namespace.as_deref().unwrap_or("<unknown>"),
-                        import.symbol,
-                        version.raw,
-                        import.soname
-                    ),
-                    None,
-                    target_ids(profiles, |p| {
-                        p.kind == TargetKind::Os
-                            && p.abi.kind == AbiKind::Glibc
-                            && p.architecture == elf.architecture
-                    }),
-                );
+                let unmodeled: Vec<String> = glibc_os_targets
+                    .iter()
+                    .filter(|id| {
+                        profiles
+                            .iter()
+                            .find(|profile| &profile.id == *id)
+                            .is_none_or(|profile| {
+                                !dataset.provides_import(
+                                    profile,
+                                    &import.soname,
+                                    &import.symbol,
+                                    Some(&version.raw),
+                                )
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if !unmodeled.is_empty() {
+                    push_finding(
+                        findings,
+                        paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "unsupported symbol version namespace {} for {}@{} from {}",
+                            version.namespace.as_deref().unwrap_or("<unknown>"),
+                            import.symbol,
+                            version.raw,
+                            import.soname
+                        ),
+                        None,
+                        unmodeled,
+                    );
+                }
             }
         }
     }
@@ -2429,14 +2480,19 @@ mod tests {
         let mut findings = Vec::new();
         let mut coverage = AnalysisCoverage::default();
         let mut totals = CoverageTotals::default();
+        let policy = Policy::default();
+        let context = EvaluateContext {
+            dataset,
+            profiles: &profiles,
+            policy: &policy,
+        };
         evaluate_object(
-            &profiles,
+            &context,
             &paths,
             &object,
             &mut findings,
             &mut coverage,
             &mut totals,
-            &Policy::default(),
         );
         assert!(findings
             .iter()
