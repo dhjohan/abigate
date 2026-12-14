@@ -10,7 +10,7 @@ welcome through an issue.
 
 | Tool | What it answers | What it does not cover |
 |---|---|---|
-| **abigate** | Can this Linux ELF, archive, wheel, Node package, or image run on this architecture + CPU level + OS/ABI target? Gives `PASS` / `FAIL` / `INCOMPLETE` per target with instruction and symbol evidence, and never executes the artifact. | Kernel syscall floors, AArch64 artifacts (v0.2), ABI diffs between two library versions. |
+| **abigate** | Can this Linux ELF, archive, wheel, Node package, or image run on this architecture + CPU level + OS/ABI target? Gives `PASS` / `FAIL` / `INCOMPLETE` per target with instruction and symbol evidence, and never executes the artifact. | Kernel syscall floors, AArch64 artifacts (v0.3), ABI diffs between two library versions. |
 | **linux-abi-scan** (`rustcommons/linux-abi-tools`) | Does this x86_64 ELF satisfy a distro preset or an explicit glibc/kernel floor? Std-only Rust. | CPU ISA scanning, formats other than ELF, verdicts for archives/wheels/images. |
 | **elfx86exts** | Which x86 CPU instruction-set extensions this ELF or Mach-O uses. | Any target policy or verdict, symbol/glibc checks, archives, packages. Links Capstone (C). |
 | **auditwheel** (PyPA) | Is this Python wheel manylinux/musllinux compliant, and can it be repaired? Checks external shared libraries and symbol versions. | Non-wheel artifacts, CPU instruction scans; repair needs Linux, Python, and `patchelf`. |
@@ -40,8 +40,8 @@ welcome through an issue.
   syscall requirements; abigate currently checks glibc/musl symbol floors and
   CPU ISA, not kernel versions. If syscall floors are your question, use that
   tool today.
-- **AArch64 artifacts.** They are `INCOMPLETE` by design until v0.2
-  (`.gopclntab` support is also v0.2). The release binary runs on aarch64
+- **AArch64 artifacts.** They are `INCOMPLETE` by design until v0.3
+  (`.gopclntab` support is also v0.3). The release binary runs on aarch64
   hosts, but it analyzes x86-64 inputs.
 - **ABI diffs between library versions.** That is libabigail's and
   abi-compliance-checker's job.

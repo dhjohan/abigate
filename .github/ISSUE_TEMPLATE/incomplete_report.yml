@@ -38,7 +38,7 @@ body:
         - label: ANALYSIS_LIMIT (undecodable bytes, capped section, unsupported namespace)
         - label: RESOURCE_LIMIT (deadline or size cap)
         - label: Unresolved dependency or unsupported runpath token
-        - label: Non-x86 ELF such as AArch64 (v0.2 scope)
+        - label: Non-x86 ELF such as AArch64 (v0.3 scope)
         - label: Unversioned musl imports
         - label: Other, explained below
   - type: textarea

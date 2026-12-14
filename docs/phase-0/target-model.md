@@ -58,6 +58,35 @@ Each target profile is stored in a versioned JSON dataset with:
 6. musl targets use musl linkage semantics. They must not be evaluated as glibc symbol-version targets.
 7. A CPU-only target performs CPU and declared-metadata checks but no glibc/musl ABI check.
 
+## Runtime model
+
+A profile may declare the runtime libraries it guarantees and cite upstream
+symbol inventories:
+
+- `provided_libraries` lists the libraries the target's runtime provides. It
+  is deliberately limited to the glibc runtime family
+  (`libc`, `libm`, `libpthread`, `libdl`, `librt`) plus `libgcc_s`. It does not
+  claim that a deployment image carries an arbitrary shared library.
+- `inventories` cites `symbol_inventories` entries, each pinned to an upstream
+  release tarball by URL and SHA-256 and carrying one namespace per library.
+
+An import is satisfied only when the exact `symbol@RAW_VERSION` token appears
+in a cited inventory **and** the profile provides that version node. Exact
+soname and exact token matching are required; there are no prefixes, globs, or
+"probably present" rules. An import outside the inventories stays
+`ANALYSIS_LIMIT`, and a library outside `provided_libraries` stays
+`UNRESOLVED_DEPENDENCY`. Missing data is never a pass.
+
+A `PASS` therefore asserts that the artifact's requirements are provided by the
+cited upstream releases within the profile's recorded ABI ceiling. It does not
+assert that every machine running the distro carries the same library build;
+distro-specific symbol removal is a documented residual risk, and vendor
+backports can only produce the conservative `INCOMPLETE`, never a false pass.
+
+Inventories are refreshed by `data/targets/fetch_sources.py`, which verifies
+the pinned tarball hashes before extracting. The normal gate never downloads
+anything: it regenerates `dataset.json` from the committed snapshots.
+
 ## Version comparison
 
 Symbol versions are compared as numeric component tuples, not lexicographically:

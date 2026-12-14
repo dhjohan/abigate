@@ -20,7 +20,7 @@ A glibc floor that breaks RHEL 8, found without running the binary:
 
 ```text
 $ abigate check fixtures/phase2/dynamic_glibc_2_38.elf --target rhel8
-abigate 0.1.4 | dataset 2026-12-05.1 | verdict FAIL
+abigate 0.2.0 | dataset 2026-12-13.1 | verdict FAIL
 
 artifact: fixtures/phase2/dynamic_glibc_2_38.elf (raw-elf, 1048 bytes)
 
@@ -40,7 +40,7 @@ to a pass:
 
 ```text
 $ abigate check fixtures/phase2/aarch64.elf --target rhel8
-abigate 0.1.4 | dataset 2026-12-05.1 | verdict INCOMPLETE
+abigate 0.2.0 | dataset 2026-12-13.1 | verdict INCOMPLETE
 
 artifact: fixtures/phase2/aarch64.elf (raw-elf, 296 bytes)
 
@@ -58,16 +58,16 @@ finding: UnsupportedInput severity=Warning artifact=fixtures/phase2/aarch64.elf 
 means the analysis could not prove compatibility, and abigate will not round
 that up to `PASS`; [Reading an INCOMPLETE](docs/incomplete.md) explains each
 cause and the gradual-adoption paths. Both sessions above are real output from
-the committed fixture corpus at abigate 0.1.4 - reproduce them in a checkout
+the committed fixture corpus at abigate 0.2.0 - reproduce them in a checkout
 with `cargo run -- check <fixture> --target <target>`.
 
 ## Install
 
 ```sh
-cargo install abigate --version 0.1.4 --locked        # crates.io
-cargo binstall abigate@0.1.4                         # crates.io, prebuilt (no compile)
-uvx abigate@0.1.4 --version                          # PyPI
-npx abigate@0.1.4 --version                          # npm
+cargo install abigate --version 0.2.0 --locked        # crates.io
+cargo binstall abigate@0.2.0                         # crates.io, prebuilt (no compile)
+uvx abigate@0.2.0 --version                          # PyPI
+npx abigate@0.2.0 --version                          # npm
 ```
 
 Checksummed, provenance-attested binaries for Linux x86_64 and aarch64 are attached to every [GitHub release](https://github.com/dhjohan/abigate/releases). A `FROM scratch` container image with just the static x86_64 binary is published to ghcr.io on every release (see [Run from the container image](#run-from-the-container-image)).
@@ -281,9 +281,9 @@ Human output and JSON are the only stdout payloads; diagnostics go to stderr.
 ## In CI
 
 ```yaml
-- uses: dhjohan/abigate@v0.1.4
+- uses: dhjohan/abigate@v0.2.0
   with:
-    version: 0.1.4
+    version: 0.2.0
     artifact: ./dist/myapp.tar.gz
     targets: rhel8,debian12,x86-64-v2
   env:
@@ -296,7 +296,7 @@ The version is pinned deliberately here, as everywhere else in this README: rele
 
 | Input | Required | Default | Meaning |
 |---|---|---|---|
-| `version` | yes | — | Release version to use, e.g. `0.1.4`. There is no `latest` default |
+| `version` | yes | — | Release version to use, e.g. `0.2.0`. There is no `latest` default |
 | `artifact` | yes | — | Artifact path(s), one per line; blank lines ignored, paths with spaces kept verbatim |
 | `targets` | no | `rhel8` | Comma-separated target IDs passed to `--target` |
 | `checks` | no | `check` | abigate subcommand to run |
@@ -308,16 +308,16 @@ The version is pinned deliberately here, as everywhere else in this README: rele
 Every release also pushes `ghcr.io/dhjohan/abigate:<version>` — a `FROM scratch` image containing only the static x86_64 binary (no loader, no shell; abigate never executes artifacts and makes no network requests):
 
 ```sh
-docker run --rm -v "$PWD:/w" -w /w ghcr.io/dhjohan/abigate:0.1.4 check ./dist/myapp.tar.gz --target rhel8,debian12,x86-64-v2
+docker run --rm -v "$PWD:/w" -w /w ghcr.io/dhjohan/abigate:0.2.0 check ./dist/myapp.tar.gz --target rhel8,debian12,x86-64-v2
 ```
 
 The workspace is mounted at `/w` so `--json` / `--sarif` / `--html` reports can be written back to it. The container runs as root by default, so pass `--user "$(id -u):$(id -g)"` when the workspace is not root-writable. `ghcr.io/dhjohan/abigate:latest` tracks the newest stable (non-prerelease) tag; pin the version tag in real pipelines, as everywhere else in this README.
 
 ## Honest limits
 
-- **Analysis coverage is x86-64 ELF for now.** Release binaries run on x86_64 and aarch64 Linux hosts, but analyzing AArch64 artifacts and Go `.gopclntab` is the next milestone (v0.2); today those inputs are `INCOMPLETE`, not passes.
+- **Analysis coverage is x86-64 ELF for now.** Release binaries run on x86_64 and aarch64 Linux hosts, but analyzing AArch64 artifacts and Go `.gopclntab` is the next milestone (v0.3); today those inputs are `INCOMPLETE`, not passes.
 - **Dispatch is conservative** by design: CPUID/IFUNC paths report `UNKNOWN_DISPATCH` rather than a fabricated "safe". abigate recognizes a bounded subset of direct-branch CPUID/XGETBV dispatch guards - where a conditional branch on a CPUID or XGETBV result provably gates every requirement-bearing instruction of a recovered function - and reports those proven sites as informational `SAFE_DISPATCHED` evidence that never changes a verdict. IFUNC, global-memory, interprocedural, indirect, startup, unrecovered, truncated, capped, and deadline-exhausted dispatch all stay `UNKNOWN_DISPATCH`.
-- **Unknowns stay loud**: unversioned musl imports and some symbol-presence questions surface as `INCOMPLETE`, not as passes.
+- **Unknowns stay loud**: unversioned musl imports and symbols outside the cited glibc/libgcc inventories surface as `INCOMPLETE`, not as passes.
 - **This is compatibility evidence, not a universal runtime-safety guarantee.** It proves what was analyzed; it never executes the artifact to prove what will happen on a specific machine.
 
 ## Docs and support
