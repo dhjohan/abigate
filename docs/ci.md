@@ -9,7 +9,7 @@ branch/PR process itself.
 | Workflow | Trigger | Jobs |
 |---|---|---|
 | `.github/workflows/ci.yml` | push/PR to `main` | `build`, `msrv`, `release-smoke` |
-| `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `fuzz`, `report` |
+| `.github/workflows/nightly.yml` | schedule (`0 3 * * *`) + manual dispatch | `verify`, `verify-sources`, `fuzz`, `report` |
 | `.github/workflows/release.yml` | `v*` tags, PRs touching the pipeline, manual dispatch | `version-gate`, `build`, `package-assets` (+ `publish` on tags only) |
 
 The `build` job id is part of the branch-protection required-check
@@ -50,14 +50,18 @@ and the binary links and starts. It does not publish or upload anything.
 
 `verify` reruns the unified gate and the cargo-deny checks on a schedule
 and uploads `unified-check.log` / `cargo-deny.log` as an artifact on
-failure. `fuzz` runs five bounded libFuzzer campaigns (120 s per target,
+failure. `verify-sources` re-downloads every pinned inventory tarball
+through `data/targets/fetch_sources.py` (which verifies each recorded
+SHA-256) and fails when the committed snapshots no longer reproduce, so a
+snapshot edited without its citation is caught; the log is uploaded as
+`nightly-source-drift` on failure. `fuzz` runs five bounded libFuzzer campaigns (120 s per target,
 `-max_len=4096`, `elf_parse`, `analyze_classified`, `archive_extract`,
 `ehframe_fde`, `package_meta`) from the `fuzz/` crate with a nightly
 toolchain and `cargo-fuzz` pinned with `--locked --version 0.13.2`; on
 failure it uploads `fuzz/artifacts/` as `fuzz-crash-artifacts` (14-day
 retention). cargo-fuzz writes crash artifacts under `fuzz/artifacts/<target>/`
 by default, so the workflow passes no `-artifact_prefix` override. `report`
-(needs `verify` and `fuzz`, runs only on failure) opens or comments on the
+(needs `verify`, `verify-sources`, and `fuzz`, runs only on failure) opens or comments on the
 `nightly-regression` issue; it is the only job anywhere with
 `issues: write`. The fuzz job hunts panics, timeouts, and OOM only — it does
 not check verdict correctness, which stays with the malformed-input gate,
@@ -113,7 +117,7 @@ never to drop the lock; the first such failure (2026-12-06, cargo-fuzz
 ## Permissions and timeouts
 
 Every job declares `timeout-minutes` (ci build 45, ci msrv 30, ci
-release-smoke 20, nightly verify 60, nightly fuzz 25, nightly report 10,
+release-smoke 20, nightly verify 60, nightly verify-sources 30, nightly fuzz 25, nightly report 10,
 release version-check 5, release build 45, release package-assets 15,
 release publish 15). A hung verification — including a pathological artifact
 that stalls analysis (see the known gap below) — is therefore bounded by the
