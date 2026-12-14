@@ -1,6 +1,6 @@
 # WORKFLOW_STATE.md
 
-Last updated: **2026-12-10**
+Last updated: **2026-12-14**
 
 Repository: `dhjohan/abigate` (public)  
 Integration branch: `main`  
@@ -111,17 +111,23 @@ Not implemented yet:
 
 ## Latest verification
 
-Phase 14 (target runtime model, `0.2.0`) on `phase-14-symbol-inventory`,
-2026-12-13, Rust 1.100.1: `python scripts/check.py` green (all suites;
-malformed gate 256 cases / 0 violations; provenance 23 profiles, 8 inventories,
-25,873 tokens; package contents 33 files). Runtime smokes:
+Phase 14 (target runtime model, `0.2.0`) is merged on `main` as `8282145`
+(#148). Locally on Windows before the PR, Rust 1.100.1, 2026-12-13/14:
+`python scripts/check.py` green (all suites; malformed gate 256 cases / 0
+violations; dataset provenance 23 profiles, 8 inventories, 25,873 tokens;
+package contents 33 files; action pins, policy parity, release-version gate
+green). Runtime smokes:
 `static_no_interp.elf --target rhel8` PASS exit 0;
 `dynamic_modeled.elf --target rhel8` PASS exit 0;
 `dynamic_libgcc_unwind.elf --target rhel8` PASS exit 0;
 `dynamic_glibc_2_38.elf --target ubuntu24.04` PASS exit 0 and `--target rhel8`
 FAIL exit 1; `dynamic_glibc_2_28.elf --target rhel8` INCOMPLETE exit 2.
+On the PR and on the merge commit CI ran the full `build`/`msrv`/`qualification`
+/`release-smoke`/`action-check` set and the release rehearsal: all green
+(`qualification` pass on the Linux runner, ~31s; the release rehearsal skipped
+only the actual publish jobs, as designed).
 
-On `main` at 24bb4d2 (Phase 10 merged, the post-Phase-10 follow-ups #70–#74, and Phase 11 PRs #81–#90), locally with Rust `1.100.1` on 2026-12-07,
+Earlier record. On `main` at 24bb4d2 (Phase 10 merged, the post-Phase-10 follow-ups #70–#74, and Phase 11 PRs #81–#90), locally with Rust `1.100.1` on 2026-12-07,
 `python scripts/check.py` passed with:
 
 ```text
@@ -221,17 +227,23 @@ Linux-target dependency purity audit: `cargo tree --locked --all-features --targ
 | 13+++++++++++++++ | fix-binstall-version-flag | #132 | merged | first real exercise of `verify_binstall` (run `48458688250`): cargo-binstall v1.29.0 parses `--version` as *pin-this-crate-version*, so the sanity check exited 2 before installing. All other channels in that run verified green; the check now runs `--help` and asserts the binary identifies itself. |
 | 13+++++++++++++++ | v0.1.3 launch | — | recorded | `v0.1.3` tagged and published 2026-12-10 after three tag re-cuts (tag immutability is enforced by the `release` tag ruleset with no bypass actor; the owner temporarily added one for the re-cut and it remains configured — decision pending whether to keep it as the documented admin escape hatch or remove it). Published on all five channels: GitHub release (attested assets + SHA256SUMS), PyPI `0.1.3` via trusted publishing, crates.io `0.1.3`, npm `abigate`/`@abigate/linux-x64`/`@abigate/linux-aarch64` `0.1.3` (owner OTP; `latest` dist-tag moved), and `ghcr.io/dhjohan/abigate` `0.1.3` + `latest` (digest `sha256:6bf8c8eddff88c50224a7f15dfa1c8d61ebcc4d9020ffe231ea43feab0424dc5`). Consumer verification run `48459795965` green: SHA256SUMS + attestations, the three fixture classes, `cargo install`, `npx`, `uvx`, and `cargo binstall` (prebuilt asset, 1.4s install, no compile). |
 | 13+++++++++++++++ | fix-target-scoped-waivers | [#144](https://github.com/dhjohan/abigate/pull/144) | merged | A waiver with a `targets` scope suppressed its finding for every target of that finding (`waiver_applies` accepted any overlap, `apply_policy` stored one finding-wide waiver id, and `build_target_verdicts` skips a waived finding for all targets), so a waiver reviewed for one distro could turn another distro's violation into `PASS`/`INCOMPLETE`. `waiver_applies_to_target` now decides per target and `apply_policy` partitions a multi-target finding into one waived group per applied waiver plus one unwaived group - no schema change, and unscoped waivers keep the aggregated form. Issue #143. |
+| 14 | `phase-14-release-v0.2.0` | [#148](https://github.com/dhjohan/abigate/pull/148) | merged | Target runtime model, shipped as `0.2.0`: cited upstream symbol inventories for the glibc runtime family and libgcc, `provided_libraries` limited to the guaranteed runtime, exact `symbol@VERSION` evaluation inside the ABI-ceiling intersection. Five commits (schema → data and evaluation → release → nightly drift gate → docs). Fully modeled dynamic artifacts can now reach `PASS`; AArch64 roadmap relabeled v0.3. |
 | 13+++++++++++++++ | release-v0.1.4 | #147 | merged | version 0.1.4 across the crate, three lockfiles, Python, npm root + platform manifests, Action examples, and README pins; no analyzer change. Carries `abigate inspect` (#139), the plain-language stdout wording and actionable no-target error (#140), the target-scoped waiver fix (#144), the split-group target rendering (#146), and the registry descriptions from #142. `src/inspect.rs`'s test no longer hardcodes the version. Gates, `cargo publish --dry-run`, and both runtime smokes green; both README hero sessions byte-identical to the 0.1.4 binary. |
-| 14 - target runtime model | in progress | `phase-14-contract` (schema, validation, lookup) and stacked `phase-14-symbol-inventory` (pinned glibc/libgcc inventories, evaluation wiring, docs); ships as `0.2.0`. |
+| 14 - target runtime model | done | `src/targets.rs` inventories and runtime-library model, `src/evaluate.rs` exact-token evaluation, pinned `data/targets/sources/` snapshots, `data/targets/fetch_sources.py`, provenance gate extension, and docs/phase-14. Merged as `8282145` (#148); CI `qualification` green. Ships as `0.2.0`. |
 | v0.3 - AArch64 + Go | not started | yaxpeax-arm, getauxval, `.gopclntab` |
 
 ## Next action
 
-Phase 14 (target runtime model, `0.2.0`) is implemented on the stacked branches
-`phase-14-contract` and `phase-14-symbol-inventory`: the dataset carries cited
-upstream symbol inventories for the glibc runtime family and libgcc, and a
-fully modeled dynamic artifact can now reach `PASS`. The remaining work is the
-owner's review and tag; the phase record is `docs/phase-14/plan.md` and
+Phase 14 (target runtime model, `0.2.0`) is merged as `8282145` (#148); the
+dataset carries cited upstream symbol inventories for the glibc runtime family
+and libgcc, and a fully modeled dynamic artifact can reach `PASS`. On `main` the
+CI `qualification` job is green, so the release-blocking gate has passed for
+this change; local Windows runs of the full `scripts/check.py` remain the
+reference record (see "Latest verification"). The next action is the owner's
+`v0.2.0` tag and publish decision: `PYPI_PUBLISH` is `true`, while
+`CRATES_IO_PUBLISH` and `NPM_PUBLISH` are `false`, so crates.io and npm still
+ship owner-side (recorded deviations) and PyPI/ghcr/GitHub release publish
+automatically. The phase record is `docs/phase-14/plan.md` and
 `docs/phase-14/README.md`. After that, v0.3 is the AArch64 + Go milestone.
 
 Target-scoped waivers were fixed in #144: a waiver naming one distro no longer
