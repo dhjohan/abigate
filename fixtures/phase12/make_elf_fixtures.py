@@ -431,7 +431,74 @@ def compiler_shaped_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
     asm.emit("xor ecx, ecx", xor_ecx_ecx())
     asm.emit("cpuid leaf 7", cpuid())
     asm.emit("and ebx, avx2", and_reg_imm8("ebx", 0x20))
-    asm.branch("jne skip leaf7", bytes([0x0F, 0x85]), "skip")
+    asm.branch("je skip leaf7", bytes([0x0F, 0x84]), "skip")
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    asm.label("skip")
+    asm.emit("ret skip", RET)
+    return asm.assemble()
+
+
+def wrong_polarity_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """The taken edge is the bit-clear path: `test`/`jz body` proves nothing."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("test ebx, bmi2", bytes([0xF7, 0xC3, 0x00, 0x01, 0x00, 0x00]))
+    asm.branch("jz body", bytes([0x0F, 0x84]), "body")
+    asm.emit("ret skip path", RET)
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    return asm.assemble()
+
+
+def bt_wrong_branch_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """`bt` sets CF, so a ZF branch after it does not test the bit."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("bt ebx, bmi2", bytes([0x0F, 0xBA, 0xE3, 0x08]))
+    asm.branch("jz body", bytes([0x0F, 0x84]), "body")
+    asm.emit("ret skip path", RET)
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    return asm.assemble()
+
+
+def clobbered_register_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """The CPUID result is overwritten from the stack before the bit test."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("mov ebx, [rsp]", bytes([0x8B, 0x1C, 0x24]))
+    asm.emit("test ebx, bmi2", bytes([0xF7, 0xC3, 0x00, 0x01, 0x00, 0x00]))
+    asm.branch("je skip", bytes([0x0F, 0x84]), "skip")
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    asm.label("skip")
+    asm.emit("ret skip", RET)
+    return asm.assemble()
+
+
+def mid_block_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """A BMI2 guard whose body starts with a NOP, so `body + 1` is a boundary."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("bt ebx, bmi2", bytes([0x0F, 0xBA, 0xE3, 0x08]))
+    asm.branch("jnc skip", bytes([0x0F, 0x83]), "skip")
     asm.label("body")
     for index, chunk in enumerate(body):
         asm.emit(f"body {index}", chunk)
@@ -594,6 +661,37 @@ def main() -> int:
         build_elf(
             [("dispatch_avx2", code(canonical_os_and_avx2_guard([AVX2])))],
             init_array=[BASE_ADDR],
+        ),
+    )
+    # Negative: the guarded body sits on the bit-clear (taken) edge.
+    write(
+        "guard_wrong_polarity.elf",
+        build_elf([("dispatch_wrong_polarity", code(wrong_polarity_guard([PDEP])))], entry=0),
+    )
+    # Negative: `bt` paired with a ZF branch does not test the carry bit.
+    write(
+        "guard_bt_wrong_branch.elf",
+        build_elf([("dispatch_bt_wrong", code(bt_wrong_branch_guard([PDEP])))], entry=0),
+    )
+    # Negative: the tested register was overwritten after CPUID.
+    write(
+        "guard_clobbered_register.elf",
+        build_elf(
+            [("dispatch_clobbered", code(clobbered_register_guard([PDEP])))], entry=0
+        ),
+    )
+    # Negative: a call from elsewhere lands in the middle of the guarded block.
+    guard, labels = mid_block_guard([bytes([0x90]), PDEP])
+    body_address = BASE_ADDR + labels["body"] + 1
+    caller_at = BASE_ADDR + ((len(guard) + 15) // 16) * 16
+    write(
+        "guard_mid_block_entry.elf",
+        build_elf(
+            [
+                ("dispatch_mid_block", guard),
+                ("caller", caller_of(body_address, caller_at)),
+            ],
+            entry=0,
         ),
     )
     return 0

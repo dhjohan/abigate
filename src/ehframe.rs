@@ -1,21 +1,27 @@
 use gimli::read::{CieOrFde, UnwindSection};
 use gimli::{BaseAddresses, EhFrame, LittleEndian};
 
+use crate::deadline::Deadline;
 use crate::error::{elf_input_error as input_error, Result};
 use crate::input::MAX_FUNCTIONS;
 
 pub fn fde_ranges(data: &[u8]) -> Result<(Vec<(u64, u64)>, bool)> {
-    fde_ranges_with_limit(data, MAX_FUNCTIONS, None)
+    fde_ranges_with_limit(data, MAX_FUNCTIONS, None, None)
 }
 
-pub fn fde_ranges_with_base(data: &[u8], section_addr: u64) -> Result<(Vec<(u64, u64)>, bool)> {
-    fde_ranges_with_limit(data, MAX_FUNCTIONS, Some(section_addr))
+pub fn fde_ranges_with_base(
+    data: &[u8],
+    section_addr: u64,
+    deadline: &Deadline,
+) -> Result<(Vec<(u64, u64)>, bool)> {
+    fde_ranges_with_limit(data, MAX_FUNCTIONS, Some(section_addr), Some(deadline))
 }
 
 fn fde_ranges_with_limit(
     data: &[u8],
     max_functions: u64,
     section_addr: Option<u64>,
+    deadline: Option<&Deadline>,
 ) -> Result<(Vec<(u64, u64)>, bool)> {
     let mut eh_frame = EhFrame::new(data, LittleEndian);
     eh_frame.set_address_size(8);
@@ -26,7 +32,15 @@ fn fde_ranges_with_limit(
     let mut entries = eh_frame.entries(&bases);
     let mut ranges = Vec::new();
     let mut truncated = false;
+    let mut entries_seen = 0u64;
     loop {
+        if entries_seen.is_multiple_of(64) && deadline.is_some_and(Deadline::expired) {
+            return Err(input_error(
+                "eh_frame entry",
+                "analysis deadline exceeded while traversing .eh_frame",
+            ));
+        }
+        entries_seen = entries_seen.saturating_add(1);
         let entry = entries
             .next()
             .map_err(|error| input_error("eh_frame entry", error))?;
@@ -172,7 +186,7 @@ mod tests {
     #[test]
     fn fde_cap_truncates_and_reports_truncation() {
         let data = sample_eh_frame_many(&[(0x1000, 0x10), (0x2000, 0x10), (0x3000, 0x10)]);
-        let (ranges, truncated) = fde_ranges_with_limit(&data, 2, None).unwrap();
+        let (ranges, truncated) = fde_ranges_with_limit(&data, 2, None, None).unwrap();
         assert!(truncated);
         assert_eq!(ranges, vec![(0x1000, 0x1010), (0x2000, 0x2010)]);
         let (ranges, truncated) = fde_ranges(&data).unwrap();
@@ -185,7 +199,8 @@ mod tests {
         let section_addr = 0x20_0000u64;
         let target_addr = 0x40_1000u64;
         let data = sample_pcrel_eh_frame(section_addr, target_addr, 0x20);
-        let (ranges, truncated) = fde_ranges_with_base(&data, section_addr).unwrap();
+        let (ranges, truncated) =
+            fde_ranges_with_base(&data, section_addr, &Deadline::disabled()).unwrap();
         assert!(!truncated);
         assert_eq!(ranges, vec![(target_addr, target_addr + 0x20)]);
     }
@@ -203,9 +218,19 @@ mod tests {
         let section_addr = 0x20_0000u64;
         let target_addr = 0x40_1000u64;
         let data = sample_pcrel_eh_frame(section_addr, target_addr, 0x20);
-        let (ranges, truncated) = fde_ranges_with_base(&data, section_addr + 0x1000).unwrap();
+        let (ranges, truncated) =
+            fde_ranges_with_base(&data, section_addr + 0x1000, &Deadline::disabled()).unwrap();
         assert!(!truncated);
         assert_eq!(ranges, vec![(target_addr + 0x1000, target_addr + 0x1020)]);
+    }
+
+    #[test]
+    fn expired_deadline_stops_traversal() {
+        let data = sample_eh_frame(0x1000, 0x20);
+        let err = fde_ranges_with_base(&data, 0, &Deadline::from_seconds(0))
+            .expect_err("expired deadline is a controlled error");
+        assert!(err.to_string().contains("deadline"), "{err}");
+        assert_eq!(err.exit_code(), 2);
     }
 
     #[test]

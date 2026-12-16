@@ -164,11 +164,51 @@ fn register_name(register: Register) -> &'static str {
 /// operand must resolve to the same CPUID output register.
 fn widened_register(register: Register) -> Register {
     match register {
-        Register::AL | Register::AX | Register::AH => Register::EAX,
-        Register::BL | Register::BX | Register::BH => Register::EBX,
-        Register::CL | Register::CX | Register::CH => Register::ECX,
-        Register::DL | Register::DX | Register::DH => Register::EDX,
+        Register::AL | Register::AX | Register::EAX | Register::RAX => Register::EAX,
+        Register::BL | Register::BX | Register::EBX | Register::RBX => Register::EBX,
+        Register::CL | Register::CX | Register::ECX | Register::RCX => Register::ECX,
+        Register::DL | Register::DX | Register::EDX | Register::RDX => Register::EDX,
         other => other,
+    }
+}
+
+fn full_width_register(register: Register) -> bool {
+    matches!(
+        register,
+        Register::EAX
+            | Register::EBX
+            | Register::ECX
+            | Register::EDX
+            | Register::RAX
+            | Register::RBX
+            | Register::RCX
+            | Register::RDX
+    )
+}
+
+fn register_width_bits(register: Register) -> u32 {
+    match register {
+        Register::AL
+        | Register::BL
+        | Register::CL
+        | Register::DL
+        | Register::AH
+        | Register::BH
+        | Register::CH
+        | Register::DH
+        | Register::SIL
+        | Register::DIL
+        | Register::BPL
+        | Register::SPL => 8,
+        Register::AX
+        | Register::BX
+        | Register::CX
+        | Register::DX
+        | Register::SI
+        | Register::DI
+        | Register::BP
+        | Register::SP => 16,
+        _ => 32,
     }
 }
 
@@ -520,8 +560,20 @@ fn reachable_without_edge(graph: &BlockGraph, removed: Option<(usize, usize)>) -
 #[derive(Clone)]
 struct RegisterState {
     values: BTreeMap<Register, RegOrigin>,
+    inverted: BTreeSet<Register>,
     eax_immediate: Option<u64>,
     ecx_immediate: Option<u64>,
+}
+
+fn clear_register(state: &mut RegisterState, register: Register) {
+    let canonical = widened_register(register);
+    state.values.remove(&canonical);
+    state.inverted.remove(&canonical);
+    match canonical {
+        Register::EAX => state.eax_immediate = None,
+        Register::ECX => state.ecx_immediate = None,
+        _ => {}
+    }
 }
 
 fn advance_register_state(
@@ -530,74 +582,285 @@ fn advance_register_state(
     event: usize,
 ) {
     match instruction.mnemonic {
+        Mnemonic::Cpuid => {
+            state.values = BTreeMap::new();
+            state.inverted = BTreeSet::new();
+            for register in [Register::EAX, Register::EBX, Register::ECX, Register::EDX] {
+                state.values.insert(
+                    register,
+                    RegOrigin {
+                        kind: RegOriginKind::Cpuid,
+                        event,
+                        register,
+                    },
+                );
+            }
+            state.eax_immediate = None;
+            state.ecx_immediate = None;
+        }
+        Mnemonic::Xgetbv => {
+            state.values = BTreeMap::new();
+            state.inverted = BTreeSet::new();
+            for register in [Register::EAX, Register::EDX] {
+                state.values.insert(
+                    register,
+                    RegOrigin {
+                        kind: RegOriginKind::Xgetbv,
+                        event,
+                        register,
+                    },
+                );
+            }
+            state.eax_immediate = None;
+        }
+        Mnemonic::Call | Mnemonic::Syscall => {
+            for register in [Register::EAX, Register::EBX, Register::ECX, Register::EDX] {
+                state.values.remove(&register);
+                state.inverted.remove(&register);
+            }
+            state.eax_immediate = None;
+            state.ecx_immediate = None;
+        }
         Mnemonic::Mov => {
-            if let (Some(destination), Some(source)) = (
-                register_operand(instruction, 0),
-                register_operand(instruction, 1),
-            ) {
-                if let Some(origin) = state.values.get(&source).copied() {
-                    state.values.insert(destination, origin);
-                } else {
-                    state.values.remove(&destination);
+            if let Some(destination) = register_operand(instruction, 0) {
+                let destination_canonical = widened_register(destination);
+                let source = register_operand(instruction, 1);
+                let linked =
+                    full_width_register(destination) && source.is_some_and(full_width_register);
+                let source_origin = match source {
+                    Some(source) if linked => state
+                        .values
+                        .get(&widened_register(source))
+                        .copied()
+                        .map(|origin| RegOrigin {
+                            register: destination_canonical,
+                            ..origin
+                        }),
+                    _ => None,
+                };
+                let source_inverted = source_origin.is_some()
+                    && source.is_some_and(|source| {
+                        linked && state.inverted.contains(&widened_register(source))
+                    });
+                let old_eax_immediate = state.eax_immediate;
+                let saved_ecx_immediate = state.ecx_immediate;
+                clear_register(state, destination);
+                if let Some(origin) = source_origin {
+                    state.values.insert(destination_canonical, origin);
+                    if source_inverted {
+                        state.inverted.insert(destination_canonical);
+                    }
+                }
+                match source {
+                    Some(source) => {
+                        if matches!(destination, Register::EAX | Register::RAX) {
+                            state.eax_immediate = if matches!(source, Register::EAX | Register::RAX)
+                            {
+                                old_eax_immediate
+                            } else if matches!(source, Register::ECX | Register::RCX) {
+                                saved_ecx_immediate
+                            } else {
+                                None
+                            };
+                        }
+                        if matches!(destination, Register::ECX | Register::RCX) {
+                            state.ecx_immediate = if matches!(source, Register::ECX | Register::RCX)
+                            {
+                                saved_ecx_immediate
+                            } else if matches!(source, Register::EAX | Register::RAX) {
+                                old_eax_immediate
+                            } else {
+                                None
+                            };
+                        }
+                    }
+                    None => {
+                        if let Some(value) = immediate_operand(instruction, 1) {
+                            if matches!(destination, Register::EAX | Register::RAX) {
+                                state.eax_immediate = Some(value);
+                            }
+                            if matches!(destination, Register::ECX | Register::RCX) {
+                                state.ecx_immediate = Some(value);
+                            }
+                        }
+                    }
                 }
             }
         }
-        // `push` writes memory only, and `not` inverts a register without losing where
-        // it came from, so the inverted value still carries the CPUID origin and
-        // the following `and`/`test` can be read as a predicate over the
-        // original bits. Neither disturbs the value map.
-        Mnemonic::Push | Mnemonic::Not => {}
+        Mnemonic::Xchg => {
+            let first = register_operand(instruction, 0);
+            let second = register_operand(instruction, 1);
+            if let (Some(first), Some(second)) = (first, second) {
+                if full_width_register(first) && full_width_register(second) {
+                    let first_canonical = widened_register(first);
+                    let second_canonical = widened_register(second);
+                    let first_origin =
+                        state
+                            .values
+                            .get(&first_canonical)
+                            .copied()
+                            .map(|origin| RegOrigin {
+                                register: second_canonical,
+                                ..origin
+                            });
+                    let second_origin =
+                        state
+                            .values
+                            .get(&second_canonical)
+                            .copied()
+                            .map(|origin| RegOrigin {
+                                register: first_canonical,
+                                ..origin
+                            });
+                    let first_inverted = state.inverted.contains(&first_canonical);
+                    let second_inverted = state.inverted.contains(&second_canonical);
+                    let old_eax_immediate = state.eax_immediate;
+                    let saved_ecx_immediate = state.ecx_immediate;
+                    clear_register(state, first);
+                    clear_register(state, second);
+                    if let Some(origin) = first_origin {
+                        state.values.insert(second_canonical, origin);
+                        if first_inverted {
+                            state.inverted.insert(second_canonical);
+                        }
+                    }
+                    if let Some(origin) = second_origin {
+                        state.values.insert(first_canonical, origin);
+                        if second_inverted {
+                            state.inverted.insert(first_canonical);
+                        }
+                    }
+                    if matches!(first, Register::EAX | Register::RAX) {
+                        state.eax_immediate = if matches!(second, Register::EAX | Register::RAX) {
+                            old_eax_immediate
+                        } else if matches!(second, Register::ECX | Register::RCX) {
+                            saved_ecx_immediate
+                        } else {
+                            None
+                        };
+                    } else if matches!(second, Register::EAX | Register::RAX) {
+                        state.eax_immediate = if matches!(first, Register::ECX | Register::RCX) {
+                            saved_ecx_immediate
+                        } else {
+                            None
+                        };
+                    }
+                    if matches!(first, Register::ECX | Register::RCX) {
+                        state.ecx_immediate = if matches!(second, Register::ECX | Register::RCX) {
+                            saved_ecx_immediate
+                        } else if matches!(second, Register::EAX | Register::RAX) {
+                            old_eax_immediate
+                        } else {
+                            None
+                        };
+                    } else if matches!(second, Register::ECX | Register::RCX) {
+                        state.ecx_immediate = if matches!(first, Register::EAX | Register::RAX) {
+                            old_eax_immediate
+                        } else {
+                            None
+                        };
+                    }
+                } else {
+                    clear_register(state, first);
+                    clear_register(state, second);
+                }
+            } else {
+                if let Some(register) = first {
+                    clear_register(state, register);
+                }
+                if let Some(register) = second {
+                    clear_register(state, register);
+                }
+            }
+        }
+        Mnemonic::Push | Mnemonic::Test | Mnemonic::Cmp | Mnemonic::Bt => {}
+        Mnemonic::Not => {
+            if let Some(destination) = register_operand(instruction, 0) {
+                if full_width_register(destination) {
+                    let canonical = widened_register(destination);
+                    if state.values.contains_key(&canonical) {
+                        if state.inverted.contains(&canonical) {
+                            state.inverted.remove(&canonical);
+                        } else {
+                            state.inverted.insert(canonical);
+                        }
+                    }
+                    match canonical {
+                        Register::EAX => state.eax_immediate = None,
+                        Register::ECX => state.ecx_immediate = None,
+                        _ => {}
+                    }
+                } else {
+                    clear_register(state, destination);
+                }
+            }
+        }
+        Mnemonic::Xor => {
+            if let Some(destination) = register_operand(instruction, 0) {
+                clear_register(state, destination);
+                if register_operand(instruction, 1) == Some(destination) {
+                    match destination {
+                        Register::EAX | Register::RAX => state.eax_immediate = Some(0),
+                        Register::ECX | Register::RCX => state.ecx_immediate = Some(0),
+                        _ => {}
+                    }
+                }
+            }
+        }
         _ => {
             if let Some(destination) = register_operand(instruction, 0) {
-                state.values.remove(&destination);
+                clear_register(state, destination);
             }
-            if instruction.mnemonic == Mnemonic::Xor
-                && register_operand(instruction, 0) == register_operand(instruction, 1)
-            {
-                match register_operand(instruction, 0) {
-                    Some(Register::EAX) => state.eax_immediate = Some(0),
-                    Some(Register::ECX) => state.ecx_immediate = Some(0),
-                    _ => {}
+            if matches!(
+                instruction.mnemonic,
+                Mnemonic::Mul | Mnemonic::Imul | Mnemonic::Div | Mnemonic::Idiv
+            ) {
+                clear_register(state, Register::EAX);
+                clear_register(state, Register::EDX);
+            }
+            if matches!(
+                instruction.mnemonic,
+                Mnemonic::Cbw | Mnemonic::Cwde | Mnemonic::Cdqe | Mnemonic::Xlatb
+            ) {
+                clear_register(state, Register::EAX);
+            }
+            if matches!(
+                instruction.mnemonic,
+                Mnemonic::Cwd | Mnemonic::Cdq | Mnemonic::Cqo
+            ) {
+                clear_register(state, Register::EDX);
+            }
+            if matches!(
+                instruction.mnemonic,
+                Mnemonic::Movsb
+                    | Mnemonic::Movsw
+                    | Mnemonic::Movsd
+                    | Mnemonic::Movsq
+                    | Mnemonic::Cmpsb
+                    | Mnemonic::Cmpsw
+                    | Mnemonic::Cmpsd
+                    | Mnemonic::Cmpsq
+                    | Mnemonic::Scasb
+                    | Mnemonic::Scasw
+                    | Mnemonic::Scasd
+                    | Mnemonic::Scasq
+                    | Mnemonic::Lodsb
+                    | Mnemonic::Lodsw
+                    | Mnemonic::Lodsd
+                    | Mnemonic::Lodsq
+                    | Mnemonic::Stosb
+                    | Mnemonic::Stosw
+                    | Mnemonic::Stosd
+                    | Mnemonic::Stosq
+            ) {
+                clear_register(state, Register::EAX);
+                clear_register(state, Register::ECX);
+            }
+            if instruction.mnemonic == Mnemonic::Xadd {
+                if let Some(register) = register_operand(instruction, 1) {
+                    clear_register(state, register);
                 }
             }
-        }
-    }
-    if instruction.mnemonic == Mnemonic::Mov {
-        match (
-            register_operand(instruction, 0),
-            immediate_operand(instruction, 1),
-        ) {
-            (Some(Register::EAX), Some(value)) => state.eax_immediate = Some(value),
-            (Some(Register::ECX), Some(value)) => state.ecx_immediate = Some(value),
-            _ => {}
-        }
-    }
-    if instruction.mnemonic == Mnemonic::Cpuid {
-        state.values = BTreeMap::new();
-        for register in [Register::EAX, Register::EBX, Register::ECX, Register::EDX] {
-            state.values.insert(
-                register,
-                RegOrigin {
-                    kind: RegOriginKind::Cpuid,
-                    event,
-                    register,
-                },
-            );
-        }
-        state.eax_immediate = None;
-        state.ecx_immediate = None;
-    }
-    if instruction.mnemonic == Mnemonic::Xgetbv {
-        state.values = BTreeMap::new();
-        for register in [Register::EAX, Register::EDX] {
-            state.values.insert(
-                register,
-                RegOrigin {
-                    kind: RegOriginKind::Xgetbv,
-                    event,
-                    register,
-                },
-            );
         }
     }
 }
@@ -607,6 +870,7 @@ struct PredicateSite {
     branch_index: usize,
     origin: RegOrigin,
     bit_mask: u32,
+    pass_when_taken: bool,
 }
 
 impl PredicateSite {
@@ -647,10 +911,11 @@ fn predicate_site(
     let tests_zero = matches!(branch.mnemonic, Mnemonic::Je | Mnemonic::Jne);
     let tests_equality = tests_zero;
 
-    let site = |origin: RegOrigin, bit_mask: u32| PredicateSite {
+    let site = |origin: RegOrigin, bit_mask: u32, pass_when_taken: bool| PredicateSite {
         branch_index,
         origin,
         bit_mask,
+        pass_when_taken,
     };
 
     for anchor in (first..branch_index).rev() {
@@ -658,14 +923,24 @@ fn predicate_site(
         let state = states.get(anchor)?;
         if anchor + 1 == branch_index {
             if instruction.mnemonic == Mnemonic::Bt {
-                // `bt reg, imm` carries the bit index, not a mask.
-                if let Some(tested) = register_operand(instruction, 0) {
-                    if let Some(bit) = mask_operand(instruction, 1) {
-                        if bit < 32 {
-                            let mask = 1u32 << bit;
-                            if let Some(origin) = state.values.get(&tested).copied() {
-                                if predicate_evidence(origin, tested, mask, events).is_some() {
-                                    return Some(site(origin, mask));
+                // `bt reg, imm` carries the bit index in CF; only the carry
+                // branches read it, every other condition is undefined here.
+                let carry_pass = match branch.mnemonic {
+                    Mnemonic::Jb => Some(true),
+                    Mnemonic::Jae => Some(false),
+                    _ => None,
+                };
+                if let Some(carry_pass) = carry_pass {
+                    if let Some(tested) = register_operand(instruction, 0) {
+                        if let Some(bit) = mask_operand(instruction, 1) {
+                            if bit < register_width_bits(tested) {
+                                let mask = 1u32 << bit;
+                                let widened = widened_register(tested);
+                                let inverted = state.inverted.contains(&widened);
+                                if let Some(origin) = state.values.get(&widened).copied() {
+                                    if predicate_evidence(origin, widened, mask, events).is_some() {
+                                        return Some(site(origin, mask, carry_pass ^ inverted));
+                                    }
                                 }
                             }
                         }
@@ -686,21 +961,17 @@ fn predicate_site(
                     mask_operand(instruction, 1),
                 ) {
                     let widened = widened_register(tested);
-                    let inverted = anchor > 0
-                        && decoded.get(anchor - 1).is_some_and(|previous| {
-                            previous.mnemonic == Mnemonic::Not
-                                && register_operand(previous, 0)
-                                    .is_some_and(|register| widened_register(register) == widened)
-                        });
+                    let inverted = state.inverted.contains(&widened);
                     let usable = if inverted {
                         mask != 0
                     } else {
-                        mask != 0 && mask.is_power_of_two()
+                        mask.is_power_of_two()
                     };
                     if usable {
                         if let Some(origin) = state.values.get(&widened).copied() {
                             if predicate_evidence(origin, widened, mask, events).is_some() {
-                                return Some(site(origin, mask));
+                                let pass_when_taken = (branch.mnemonic == Mnemonic::Jne) ^ inverted;
+                                return Some(site(origin, mask, pass_when_taken));
                             }
                         }
                     }
@@ -717,17 +988,22 @@ fn predicate_site(
                             && register_operand(shifted, 0) == Some(tested)
                         {
                             if let Some(bit) = mask_operand(shifted, 1) {
-                                if bit < 32 {
+                                if bit < register_width_bits(tested) {
                                     // The register still holds the CPUID result
                                     // before the shift consumes it.
+                                    let widened = widened_register(tested);
+                                    let shifted_state = states.get(anchor - 1)?;
+                                    let inverted = shifted_state.inverted.contains(&widened);
                                     if let Some(origin) =
-                                        states.get(anchor - 1)?.values.get(&tested).copied()
+                                        shifted_state.values.get(&widened).copied()
                                     {
                                         let mask = 1u32 << bit;
-                                        if predicate_evidence(origin, tested, mask, events)
+                                        if predicate_evidence(origin, widened, mask, events)
                                             .is_some()
                                         {
-                                            return Some(site(origin, mask));
+                                            let pass_when_taken =
+                                                (branch.mnemonic == Mnemonic::Jne) ^ inverted;
+                                            return Some(site(origin, mask, pass_when_taken));
                                         }
                                     }
                                 }
@@ -747,9 +1023,12 @@ fn predicate_site(
                 let tested = register_operand(instruction, 0);
                 if let (Some(mask), Some(compared), Some(tested)) = (mask, compared, tested) {
                     if mask == compared && register_operand(compare, 0) == Some(tested) {
-                        if let Some(origin) = state.values.get(&tested).copied() {
-                            if predicate_evidence(origin, tested, mask, events).is_some() {
-                                return Some(site(origin, mask));
+                        let widened = widened_register(tested);
+                        let inverted = state.inverted.contains(&widened);
+                        if let Some(origin) = state.values.get(&widened).copied() {
+                            if predicate_evidence(origin, widened, mask, events).is_some() {
+                                let pass_when_taken = (branch.mnemonic == Mnemonic::Je) ^ inverted;
+                                return Some(site(origin, mask, pass_when_taken));
                             }
                         }
                     }
@@ -1025,8 +1304,9 @@ fn block_of_address(graph: &BlockGraph, address: u64) -> Option<usize> {
 }
 
 /// True when the guarded region can be entered without a predicate: the object
-/// has an unresolved indirect edge, a block starts another recovered function,
-/// or a direct call from outside the guarded region targets it.
+/// has an unresolved indirect edge, a recovered function starts anywhere inside
+/// a guarded block, or a direct call from outside the guarded region targets
+/// any address inside one.
 fn alternate_entry(
     graph: &BlockGraph,
     guarded: &BTreeSet<usize>,
@@ -1039,11 +1319,18 @@ fn alternate_entry(
         let Some(start) = graph.block_start.get(*block).copied() else {
             return true;
         };
-        if context.function_starts.contains(&start) {
+        let Some(end) = graph.block_end.get(*block).copied() else {
+            return true;
+        };
+        if context
+            .function_starts
+            .iter()
+            .any(|function_start| *function_start >= start && *function_start < end)
+        {
             return true;
         }
         for (caller, target) in context.call_edges {
-            if target != &start {
+            if *target < start || *target >= end {
                 continue;
             }
             let inside = block_of_address(graph, *caller)
@@ -1102,6 +1389,7 @@ pub fn prove_guard(unit: &GuardUnit<'_>, context: &GuardContext<'_>) -> Option<G
 
     let mut state = RegisterState {
         values: BTreeMap::new(),
+        inverted: BTreeSet::new(),
         eax_immediate: None,
         ecx_immediate: None,
     };
@@ -1133,24 +1421,20 @@ pub fn prove_guard(unit: &GuardUnit<'_>, context: &GuardContext<'_>) -> Option<G
         if chosen.len() != subset.len() {
             continue;
         }
-        for polarities in 0..(1u32 << chosen.len()) {
-            evaluated += 1;
-            if evaluated > MAX_GUARD_HYPOTHESES {
-                break 'subsets;
-            }
-            let taken: Vec<bool> = (0..chosen.len())
-                .map(|position| polarities & (1u32 << position) != 0)
-                .collect();
-            if let Some(hypothesis) =
-                evaluate_hypothesis(&decoded, &graph, &chosen, &taken, &events, context)
-            {
-                let replace = match &best {
-                    None => true,
-                    Some(current) => hypothesis.better_than(current),
-                };
-                if replace {
-                    best = Some(hypothesis);
-                }
+        evaluated += 1;
+        if evaluated > MAX_GUARD_HYPOTHESES {
+            break 'subsets;
+        }
+        let taken: Vec<bool> = chosen.iter().map(|site| site.pass_when_taken).collect();
+        if let Some(hypothesis) =
+            evaluate_hypothesis(&decoded, &graph, &chosen, &taken, &events, context)
+        {
+            let replace = match &best {
+                None => true,
+                Some(current) => hypothesis.better_than(current),
+            };
+            if replace {
+                best = Some(hypothesis);
             }
         }
     }

@@ -145,6 +145,8 @@ impl ObjectPaths {
 #[derive(Clone, Debug, Default)]
 struct CoverageTotals {
     saturated: BTreeSet<String>,
+    functions_total_estimate_seen: bool,
+    functions_total_estimate_missing_objects: Vec<String>,
 }
 
 impl CoverageTotals {
@@ -331,6 +333,17 @@ pub fn evaluate(
                 &mut coverage,
                 &mut totals,
             );
+        }
+    }
+
+    if totals.functions_total_estimate_seen
+        && !totals.functions_total_estimate_missing_objects.is_empty()
+    {
+        coverage.functions_total_estimate = None;
+        for object_path in &totals.functions_total_estimate_missing_objects {
+            coverage.notes.push(format!(
+                "{object_path}: no symbol table; the aggregate function total estimate is incomplete"
+            ));
         }
     }
 
@@ -607,24 +620,17 @@ fn evaluate_object(
             scan.unresolved_indirect_edges,
             "unresolved_indirect_edges",
         );
-        let mut saw_total_estimate = false;
-        let mut missing_total_estimate = false;
         if let Some(estimate) = scan.functions_total_estimate {
-            saw_total_estimate = true;
+            totals.functions_total_estimate_seen = true;
             totals.add_optional_u32(
                 &mut coverage.functions_total_estimate,
                 estimate,
                 "functions_total_estimate",
             );
         } else {
-            missing_total_estimate = true;
-        }
-        if saw_total_estimate && missing_total_estimate {
-            coverage.functions_total_estimate = None;
-            coverage.notes.push(format!(
-                "{}: no symbol table; the aggregate function total estimate is incomplete",
-                object.object_path
-            ));
+            totals
+                .functions_total_estimate_missing_objects
+                .push(object.object_path.clone());
         }
         if scan.duplicate_functions > 0 {
             coverage.notes.push(format!(
@@ -999,10 +1005,25 @@ fn evaluate_imports(
                         unmodeled,
                     );
                 }
+                if namespace != "GLIBC" && !musl_os_targets.is_empty() {
+                    push_finding(
+                        findings,
+                        paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "symbol {}@{} from {} requires {} symbol versioning, which is not modeled for musl targets; its availability is unproven",
+                            import.symbol, version.raw, import.soname, namespace
+                        ),
+                        None,
+                        musl_os_targets.clone(),
+                    );
+                }
             }
             VersionKind::Unsupported => {
                 let unmodeled: Vec<String> = glibc_os_targets
                     .iter()
+                    .chain(musl_os_targets.iter())
                     .filter(|id| {
                         profiles
                             .iter()

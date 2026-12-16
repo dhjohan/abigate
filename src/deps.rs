@@ -199,16 +199,24 @@ fn expand_runpath(entry: &str, object_dir: &str, architecture: &str) -> RunpathE
         None
     } else if expanded.starts_with('/') {
         let mut parts: Vec<&str> = Vec::new();
+        let mut escaped = false;
         for segment in expanded.split('/') {
             match segment {
                 "" | "." => {}
                 ".." => {
-                    parts.pop();
+                    if parts.pop().is_none() {
+                        escaped = true;
+                    }
                 }
                 other => parts.push(other),
             }
         }
-        Some(format!("/{}", parts.join("/")))
+        if escaped {
+            unsupported_path = Some(entry.to_string());
+            None
+        } else {
+            Some(format!("/{}", parts.join("/")))
+        }
     } else if origin_expanded {
         normalize_segments(&expanded)
     } else {
@@ -462,6 +470,25 @@ mod tests {
             &index,
         )
         .expect("resolution succeeds");
+        assert_eq!(
+            report.edges.first().map(|edge| edge.state.clone()),
+            Some(DependencyState::PresentElsewhere)
+        );
+    }
+
+    #[test]
+    fn absolute_path_escape_above_root_is_unsupported() {
+        let index = index(&["app", "lib/libhelper.so.1"]);
+        let report = resolve(
+            &["libhelper.so.1".to_string()],
+            &[],
+            &["/../lib".to_string()],
+            "app",
+            "x86_64",
+            &index,
+        )
+        .expect("resolution succeeds");
+        assert!(report.unsupported_paths.contains(&"/../lib".to_string()));
         assert_eq!(
             report.edges.first().map(|edge| edge.state.clone()),
             Some(DependencyState::PresentElsewhere)

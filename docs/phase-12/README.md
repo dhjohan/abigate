@@ -40,12 +40,19 @@ proof, and the site keeps its `UNKNOWN_DISPATCH` finding.
    unresolved indirect edge refuses every proof in that object.
 5. **A recognized predicate.** The conditional branch is gated by one of the
    recognized encodings over a CPUID or XGETBV result:
-   - `bt reg, imm` then a conditional branch;
+   - `bt reg, imm` then `jb`/`jae` (the carry branches `bt` defines);
    - `test reg, imm` with a single-bit mask, then `je`/`jne`;
    - `and reg, imm; cmp reg, imm` (or `test`/`cmp`) then `je`/`jne`;
    - `shr reg, imm; test reg, 1` then `je`/`jne`.
+   Only the branch edge on which the tested bit is provably set counts: the
+   pass polarity is derived from the flag each encoding sets and from the
+   branch mnemonic, inverted when the register was inverted with `not`, and
+   a multi-bit mask without the `not`/`cmp` equality shape proves nothing.
    The tested register must trace back through `mov` propagation to a CPUID
-   output register, or to `EAX`/`EDX` after `xgetbv`. The leaf, subleaf and
+   output register, or to `EAX`/`EDX` after `xgetbv`, with every intervening
+   write modeled: any other write to the register, a call, or a
+   partial-register write breaks the trace, and any write to `EAX`/`ECX`
+   invalidates a remembered leaf/subleaf immediate. The leaf, subleaf and
    register must be in the curated table, and **every** set bit of the mask
    must map to a dataset feature; a bit outside the table proves nothing.
 6. **A feature set that covers the use.** Every requirement-bearing
@@ -59,9 +66,10 @@ proof, and the site keeps its `UNKNOWN_DISPATCH` finding.
    must include an `xgetbv` predicate that proves those bits. A
    CPUID-only AVX2 check proves nothing, because the OS may not have enabled
    the YMM state.
-8. **No alternate entry.** A guarded block must not start another recovered
-   function, and must not be the target of a direct call from outside the
-   guarded region.
+8. **No alternate entry.** A guarded block must not contain the start of
+   another recovered function anywhere inside it, and must not be the target
+   (at any address inside it, not only its first instruction) of a direct
+   call from outside the guarded region.
 9. **Startup paths are never proven.** A function in the startup set —
    `_start`, `_init`, `.init`, `.init_array`, or startup-reachable through a
    direct call edge — is skipped, so a startup-reachable guard keeps the
@@ -134,9 +142,14 @@ meaning), `guard_uncurated_bit` (a bit with no curated feature),
 AVX-512), `guard_global_memory` (a load from a CPU-model word),
 `guard_indirect_jump` (indirect flow inside the region),
 `guard_alternate_entry` (the guarded block is also a call target),
-`guard_unrecovered` (no `.eh_frame` and no symbol table), and `guard_startup`
-(startup-reachable through `.init_array`). `guard_unguarded_use` proves its
-guarded function while an unguarded sibling keeps the violation.
+`guard_unrecovered` (no `.eh_frame` and no symbol table), `guard_startup`
+(startup-reachable through `.init_array`), `guard_wrong_polarity` (the body
+sits on the bit-clear edge of the branch), `guard_bt_wrong_branch` (`bt`
+followed by a ZF branch), `guard_clobbered_register` (the tested register is
+overwritten after CPUID), and `guard_mid_block_entry` (a call from elsewhere
+lands inside the guarded block, past its first instruction).
+`guard_unguarded_use` proves its guarded function while an unguarded sibling
+keeps the violation.
 
 `tests/phase12.rs` is the compiled-CLI suite for both directions, including
 `SARIF`/`HTML` rendering and byte-identical repeated runs.

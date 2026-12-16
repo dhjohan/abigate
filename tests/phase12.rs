@@ -71,6 +71,10 @@ const UNPROVEN: &[&str] = &[
     "guard_alternate_entry.elf",
     "guard_unrecovered.elf",
     "guard_startup.elf",
+    "guard_wrong_polarity.elf",
+    "guard_bt_wrong_branch.elf",
+    "guard_clobbered_register.elf",
+    "guard_mid_block_entry.elf",
 ];
 
 #[test]
