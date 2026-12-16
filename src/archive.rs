@@ -503,14 +503,14 @@ fn read_tar(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
                     .notes
                     .push("tar long link metadata members are not extracted".to_string());
             }
-            b'x' => {
+            b'x' | b'X' => {
                 let overrides = parse_pax_records(member_data)?;
                 if overrides.path.is_some() {
                     pending_name = overrides.path.map(String::into_bytes);
                 }
                 pending_size = overrides.size;
             }
-            b'g' | b'X' => {
+            b'g' => {
                 global_overrides = parse_pax_records(member_data)?;
             }
             _ => {
@@ -991,6 +991,7 @@ fn read_zip(data: &[u8], budget: ArchiveBudget) -> Result<ArchiveContents> {
             ));
         };
         let Some(path) = normalize_member_path(&name) else {
+            contents.incomplete = true;
             contents.members.push(ArchiveMember {
                 path: name.clone(),
                 kind: MemberKind::Skipped,
@@ -1442,6 +1443,30 @@ mod tests {
     }
 
     #[test]
+    fn solaris_x_header_applies_to_the_next_member_only() {
+        let record = b"10 size=8\n";
+        let mut archive = Vec::new();
+        archive.extend(tar_header("PaxHeaders/X", record.len() as u64, b'X'));
+        archive.extend_from_slice(record);
+        archive.extend(std::iter::repeat_n(0u8, TAR_BLOCK - record.len()));
+        archive.extend(tar_header("one.bin", 0, b'0'));
+        archive.extend_from_slice(b"ONEBIN!!");
+        archive.extend(std::iter::repeat_n(0u8, TAR_BLOCK - 8));
+        archive.extend(tar_header("two.bin", 4, b'0'));
+        archive.extend_from_slice(b"two!");
+        archive.extend(std::iter::repeat_n(0u8, TAR_BLOCK - 4));
+        archive.extend(std::iter::repeat_n(0u8, TAR_BLOCK * 2));
+        let contents = read_tar(&archive, budget()).expect("solaris X tar parses");
+        assert_eq!(contents.members.len(), 2);
+        let first = &contents.members[0];
+        assert_eq!(first.path, "one.bin");
+        assert_eq!(first.data, b"ONEBIN!!");
+        let second = &contents.members[1];
+        assert_eq!(second.path, "two.bin");
+        assert_eq!(second.data, b"two!");
+    }
+
+    #[test]
     fn pax_records_are_length_prefixed_and_declare_overrides() {
         let record = b"20 path=bin/app.elf\n10 size=8\n";
         let overrides = parse_pax_records(record).expect("valid pax records");
@@ -1497,6 +1522,31 @@ mod tests {
             Some(b"APPBIN01".as_slice())
         );
         assert!(!contents.incomplete);
+    }
+
+    #[test]
+    fn unsafe_zip_member_paths_mark_the_archive_incomplete() {
+        let zip = build_zip(&[
+            TestZipEntry::stored("app/good.elf", b"GOOD"),
+            TestZipEntry::stored("../evil.so", b"EVIL"),
+        ]);
+        let contents = read_zip(&zip, budget()).expect("zip parses");
+        assert!(contents.incomplete);
+        let regular: Vec<&str> = contents
+            .members
+            .iter()
+            .filter(|member| member.kind == MemberKind::Regular)
+            .map(|member| member.path.as_str())
+            .collect();
+        assert_eq!(regular, ["app/good.elf"]);
+        assert!(contents.members.iter().any(|member| {
+            member.path == "../evil.so"
+                && member
+                    .skip_reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("unsafe")
+        }));
     }
 
     #[test]

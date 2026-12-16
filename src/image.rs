@@ -582,6 +582,32 @@ fn resolve_image(
                 ));
                 break 'image_layers;
             }
+            let ancestors = ancestor_file_paths(&state, &path);
+            if let Some(ancestor) = ancestors
+                .iter()
+                .find(|ancestor| state.get(*ancestor).is_some_and(|f| f.layer == layer.label))
+            {
+                record.unresolved.push(format!(
+                    "layer {} carries conflicting file and directory entries at {path}; {ancestor} is a file in the same layer and cannot be its directory",
+                    layer.label
+                ));
+                continue;
+            }
+            let removed_ancestors = remove_ancestor_files(&mut state, &ancestors, &layer.label);
+            if removed_ancestors.entries > 0 {
+                total_bytes = total_bytes.saturating_sub(removed_ancestors.bytes);
+                record.notes.push(format!(
+                    "layer {} replaces a lower-layer file at {} with a directory; {} lower-layer member(s) were removed",
+                    layer.label,
+                    ancestors.join(", "),
+                    removed_ancestors.entries
+                ));
+                record.unresolved.push(format!(
+                    "layer {} replaces a lower-layer file at {}; filesystem type resolution is incomplete",
+                    layer.label,
+                    ancestors.join(", ")
+                ));
+            }
             let removed_descendants = remove_descendants(&mut state, &path, &layer.label);
             if removed_descendants.entries > 0 {
                 total_bytes = total_bytes.saturating_sub(removed_descendants.bytes);
@@ -653,6 +679,45 @@ fn remove_tree(
                 }
         })
         .map(|(path, _)| path.clone())
+        .collect();
+    let mut removed = RemovedTree {
+        entries: 0,
+        bytes: 0,
+    };
+    for path in victims {
+        if let Some(file) = state.remove(&path) {
+            removed.entries += 1;
+            removed.bytes = removed.bytes.saturating_add(file.data.len() as u64);
+        }
+    }
+    removed
+}
+
+fn ancestor_file_paths(state: &BTreeMap<String, ImageFile>, path: &str) -> Vec<String> {
+    let mut ancestors = Vec::new();
+    for (position, _) in path.match_indices('/') {
+        if let Some(ancestor) = path.get(..position) {
+            if state.contains_key(ancestor) {
+                ancestors.push(ancestor.to_string());
+            }
+        }
+    }
+    ancestors
+}
+
+fn remove_ancestor_files(
+    state: &mut BTreeMap<String, ImageFile>,
+    ancestors: &[String],
+    current_layer: &str,
+) -> RemovedTree {
+    let victims: Vec<String> = ancestors
+        .iter()
+        .filter(|ancestor| {
+            state
+                .get(*ancestor)
+                .is_some_and(|file| file.layer != current_layer)
+        })
+        .cloned()
         .collect();
     let mut removed = RemovedTree {
         entries: 0,
@@ -976,6 +1041,44 @@ mod tests {
             .unresolved
             .iter()
             .any(|reason| reason.contains("directory")));
+    }
+
+    #[test]
+    fn upper_file_below_a_lower_layer_file_replaces_the_ancestor() {
+        let layer_one = tar_bytes(&[("app/x", b"lower")]);
+        let layer_two = tar_bytes(&[("app/x/y", b"upper")]);
+        let members = docker_members(
+            &[("l1/layer.tar", &layer_one), ("l2/layer.tar", &layer_two)],
+            &["l1/layer.tar", "l2/layer.tar"],
+        );
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let paths: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["app/x/y"]);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("lower-layer file")));
+    }
+
+    #[test]
+    fn same_layer_file_below_a_file_is_rejected() {
+        let layer = tar_bytes(&[("app/a", b"first"), ("app/a/b", b"second")]);
+        let members = docker_members(&[("l1/layer.tar", &layer)], &["l1/layer.tar"]);
+        let resolution = resolve(ImageFormat::Docker, &members).expect("docker resolves");
+        let paths: Vec<&str> = resolution.images[0]
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["app/a"]);
+        assert!(resolution
+            .unresolved
+            .iter()
+            .any(|reason| reason.contains("cannot be its directory")));
     }
 
     #[test]

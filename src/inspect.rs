@@ -164,11 +164,7 @@ pub fn inspect(analyzed: &AnalyzedArtifact) -> InspectionArtifact {
     InspectionArtifact {
         logical_path: analyzed.path.clone(),
         format: analyzed.format.to_string(),
-        size_bytes: analyzed
-            .objects
-            .first()
-            .map(|object| object.size_bytes)
-            .unwrap_or_default(),
+        size_bytes: analyzed.size_bytes,
         objects,
         notes: analyzed.notes.clone(),
         unresolved: analyzed.unresolved.clone(),
@@ -320,6 +316,7 @@ mod tests {
     fn analyzed() -> AnalyzedArtifact {
         AnalyzedArtifact {
             path: "dist/myapp".to_string(),
+            size_bytes: 4096,
             format: "raw-elf",
             objects: vec![AnalyzedObject {
                 object_path: "dist/myapp".to_string(),
@@ -341,6 +338,7 @@ mod tests {
     #[test]
     fn floors_group_by_namespace_and_version() {
         let inspection = inspect(&analyzed());
+        assert_eq!(inspection.size_bytes, 4096);
         let object = &inspection.objects[0];
         let glibc = object
             .floors

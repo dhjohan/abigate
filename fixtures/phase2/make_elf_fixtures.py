@@ -407,6 +407,15 @@ def main() -> None:
     )
 
     write(
+        out / "dynamic_musl_glibcxx.elf",
+        build_elf(
+            interp=MUSL_LOADER,
+            needed=["libstdc++.so.6"],
+            imports=[("_ZN3foo3barEv", "GLIBCXX_3.4.32", "libstdc++.so.6")],
+        ),
+    )
+
+    write(
         out / "static_no_interp.elf",
         build_elf(etype=ET_EXEC, with_dynamic=False),
     )

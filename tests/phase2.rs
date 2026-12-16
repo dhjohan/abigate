@@ -213,6 +213,27 @@ fn linkage_rules_separate_glibc_and_musl_loaders() {
 }
 
 #[test]
+fn glibcxx_imports_on_musl_targets_are_incomplete_not_a_pass() {
+    let (code, report, _stderr) = check_json(&[
+        "check",
+        &fixture("dynamic_musl_glibcxx.elf"),
+        "--target",
+        "alpine",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_eq!(
+        target_verdict(&report, "alpine-x86_64")["verdict"],
+        "INCOMPLETE"
+    );
+    assert!(finding_classes(&report).contains(&"ANALYSIS_LIMIT"));
+    assert!(
+        report.to_string().contains("not modeled for musl"),
+        "findings: {}",
+        report["findings"]
+    );
+}
+
+#[test]
 fn static_no_interp_passes_abi_and_cpu_targets() {
     let (code, report, _stderr) = check_json(&[
         "check",

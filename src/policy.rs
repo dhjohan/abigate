@@ -670,13 +670,6 @@ impl Lexer {
                 self.lex_escape(&mut text, multiline)?;
                 continue;
             }
-            if quote == '\'' && character == '\\' && !multiline {
-                return Err(PolicyError::at(
-                    self.line,
-                    self.col,
-                    "literal strings cannot use escape sequences; use a basic string",
-                ));
-            }
             text.push(character);
             self.advance();
         }
@@ -846,16 +839,22 @@ fn classify_value_token(token: &str) -> ParseResult<Tok> {
             ),
         ));
     }
-    let normalized: String = digits.chars().filter(|c| *c != '_').collect();
+    if digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+        || (digits.starts_with('0') && digits.len() > 1)
+    {
+        return Err(PolicyError::at(
+            0,
+            0,
+            format!(
+                "integer \"{token}\" is not valid TOML; leading zeros and misplaced underscores are not allowed"
+            ),
+        ));
+    }
+    let normalized: String = token.chars().filter(|c| *c != '_').collect();
     match normalized.parse::<i64>() {
-        Ok(value) => {
-            let signed = if token.starts_with('-') {
-                -value
-            } else {
-                value
-            };
-            Ok(Tok::Int(signed))
-        }
+        Ok(value) => Ok(Tok::Int(value)),
         Err(_) => Err(PolicyError::at(
             0,
             0,
@@ -1055,8 +1054,9 @@ impl Parser {
     fn parse_array(&mut self) -> ParseResult<Value> {
         self.bump(Mode::Value)?;
         let mut items: Vec<Value> = Vec::new();
+        let mut expect_value = true;
         loop {
-            while matches!(self.current.0, Tok::Newline | Tok::Comma) {
+            while matches!(self.current.0, Tok::Newline) {
                 self.bump(Mode::Value)?;
             }
             match self.current.0 {
@@ -1071,18 +1071,25 @@ impl Parser {
                     self.bump(Mode::Value)?;
                     break;
                 }
-                _ => {}
-            }
-            items.push(self.parse_value()?);
-            match self.current.0 {
-                Tok::Comma | Tok::Newline | Tok::RBracket => {}
-                _ => {
+                Tok::Comma => {
+                    let (line, col) = self.here();
+                    if expect_value {
+                        return Err(PolicyError::at(line, col, "expected a value before ,"));
+                    }
+                    self.bump(Mode::Value)?;
+                    expect_value = true;
+                }
+                _ if !expect_value => {
                     let (line, col) = self.here();
                     return Err(PolicyError::at(
                         line,
                         col,
                         "expected , or ] after an array value",
                     ));
+                }
+                _ => {
+                    items.push(self.parse_value()?);
+                    expect_value = false;
                 }
             }
         }
@@ -1092,9 +1099,18 @@ impl Parser {
     fn parse_inline_table(&mut self) -> ParseResult<Value> {
         self.bump(Mode::Key)?;
         let mut table: Table = BTreeMap::new();
+        let mut after_comma = false;
         loop {
             match self.current.0 {
                 Tok::RBrace => {
+                    if after_comma {
+                        let (line, col) = self.here();
+                        return Err(PolicyError::at(
+                            line,
+                            col,
+                            "trailing commas are not allowed in inline tables",
+                        ));
+                    }
                     self.bump(Mode::Value)?;
                     break;
                 }
@@ -1148,6 +1164,7 @@ impl Parser {
             match self.current.0 {
                 Tok::Comma => {
                     self.bump(Mode::Key)?;
+                    after_comma = true;
                 }
                 Tok::RBrace => {
                     self.bump(Mode::Value)?;
@@ -2052,6 +2069,45 @@ reason = "runtime CPU check"
         assert!(error_message("x = 1\nx = 2\n").contains("duplicate key"));
         assert!(error_message("targets = [1, 2]\n").contains("must be an array of quoted strings"));
         assert!(error_message("[[waiver]]\n[[waiver]]\n").contains("requires an \"id\""));
+    }
+
+    #[test]
+    fn toml_grammar_rejects_malformed_arrays_tables_and_integers() {
+        assert!(error_message("targets = [, \"rhel8\"]\n").contains("expected a value before ,"));
+        assert!(error_message("targets = [\"rhel8\",,]\n").contains("expected a value before ,"));
+        assert!(
+            error_message("targets = [\"rhel8\"\n\"ubuntu24.04\"]\n").contains("expected , or ]")
+        );
+        assert!(error_message("x = { a = 1, }\n").contains("trailing commas"));
+        assert!(error_message("x = 1__0\n").contains("not valid TOML"));
+        assert!(error_message("x = _1\n").contains("not valid TOML"));
+        assert!(error_message("x = 01\n").contains("not valid TOML"));
+        assert!(error_message("x = 1_\n").contains("not valid TOML"));
+        assert!(parse("targets = [\"rhel8\",]\n").is_ok());
+        let document =
+            parse_document("win = 'C:\\tools\\app'\nbig = 1_000\nmin = -9223372036854775808\n")
+                .expect("valid literal string and integers parse");
+        assert_eq!(
+            document.get("win").and_then(|entry| match &entry.value {
+                Value::Str(text) => Some(text.as_str()),
+                _ => None,
+            }),
+            Some("C:\\tools\\app")
+        );
+        assert_eq!(
+            document.get("big").and_then(|entry| match &entry.value {
+                Value::Int(value) => Some(*value),
+                _ => None,
+            }),
+            Some(1_000)
+        );
+        assert_eq!(
+            document.get("min").and_then(|entry| match &entry.value {
+                Value::Int(value) => Some(*value),
+                _ => None,
+            }),
+            Some(i64::MIN)
+        );
     }
 
     #[test]

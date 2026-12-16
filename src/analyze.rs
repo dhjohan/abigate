@@ -40,6 +40,7 @@ pub struct PackageSummary {
 #[derive(Clone, Debug)]
 pub struct AnalyzedArtifact {
     pub path: String,
+    pub size_bytes: u64,
     pub format: &'static str,
     pub objects: Vec<AnalyzedObject>,
     pub package: Option<PackageSummary>,
@@ -68,6 +69,7 @@ pub fn analyze(
             }
             Ok(AnalyzedArtifact {
                 path: path.display().to_string(),
+                size_bytes: bytes.len() as u64,
                 format: format.as_str(),
                 objects: vec![AnalyzedObject {
                     object_path: path.display().to_string(),
@@ -90,6 +92,7 @@ pub fn analyze(
         }
         InputFormat::Unsupported => Ok(AnalyzedArtifact {
             path: path.display().to_string(),
+            size_bytes: bytes.len() as u64,
             format: format.as_str(),
             objects: Vec::new(),
             package: None,
@@ -477,6 +480,7 @@ fn analyze_image(
     path: &Path,
     image_format: image::ImageFormat,
     contents: &archive::ArchiveContents,
+    size_bytes: u64,
     deadline: Deadline,
 ) -> Result<AnalyzedArtifact> {
     let path_string = path.display().to_string();
@@ -499,6 +503,7 @@ fn analyze_image(
         };
         return Ok(AnalyzedArtifact {
             path: path_string,
+            size_bytes,
             format: image_format.format(),
             objects: Vec::new(),
             package: None,
@@ -576,6 +581,7 @@ fn analyze_image(
     ));
     Ok(AnalyzedArtifact {
         path: path_string,
+        size_bytes,
         format: image_format.format(),
         objects,
         package: None,
@@ -599,6 +605,7 @@ fn analyze_package(
         let limit_note = deadline_note(deadline, &path_string);
         return Ok(AnalyzedArtifact {
             path: path_string,
+            size_bytes: bytes.len() as u64,
             format: format.as_str(),
             objects: Vec::new(),
             package: None,
@@ -615,7 +622,7 @@ fn analyze_package(
     }
     let contents = archive::extract(bytes, format, &bare_name(path, format))?;
     if let Some(image_format) = image::detect(&contents.members) {
-        return analyze_image(path, image_format, &contents, deadline);
+        return analyze_image(path, image_format, &contents, bytes.len() as u64, deadline);
     }
     let mut notes: Vec<String> = contents.notes.clone();
     let mut unresolved: Vec<String> = Vec::new();
@@ -702,6 +709,7 @@ fn analyze_package(
     let elf_member_count = objects.len();
     Ok(AnalyzedArtifact {
         path: path_string,
+        size_bytes: bytes.len() as u64,
         format: artifact_format,
         objects,
         package: Some(PackageSummary {

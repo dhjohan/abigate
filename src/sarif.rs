@@ -242,7 +242,10 @@ fn build_run_properties(report: &Report) -> Value {
     if let Some(sha256) = report.policy.sha256.as_deref() {
         properties.insert("policy_sha256".to_string(), json!(sha256));
     }
-    properties.insert("exit_code".to_string(), json!(report.exit_code(false)));
+    properties.insert(
+        "exit_code".to_string(),
+        json!(report.exit_code(report.policy.allow_incomplete)),
+    );
     Value::Object(properties)
 }
 
@@ -658,6 +661,22 @@ mod tests {
             .expect("run properties object");
         assert!(bare_properties.get("policy_path").is_none());
         assert!(bare_properties.get("policy_sha256").is_none());
+    }
+
+    #[test]
+    fn run_exit_code_property_honors_allow_incomplete() {
+        let mut report = sample_report(vec![sample_finding(
+            FindingClass::AnalysisLimit,
+            Severity::Warning,
+        )]);
+        report.policy.allow_incomplete = true;
+        assert_eq!(report.exit_code(false), 2);
+        assert_eq!(report.exit_code(true), 0);
+        let document = to_sarif(&report);
+        let properties = first_run(&document)
+            .get("properties")
+            .expect("run properties object");
+        assert_eq!(properties.get("exit_code").and_then(Value::as_i64), Some(0));
     }
 
     #[test]

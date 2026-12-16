@@ -40,14 +40,30 @@ proof, and the site keeps its `UNKNOWN_DISPATCH` finding.
    unresolved indirect edge refuses every proof in that object.
 5. **A recognized predicate.** The conditional branch is gated by one of the
    recognized encodings over a CPUID or XGETBV result:
-   - `bt reg, imm` then a conditional branch;
+   - `bt reg, imm` then `jb`/`jae` (the carry branches `bt` defines);
    - `test reg, imm` with a single-bit mask, then `je`/`jne`;
    - `and reg, imm; cmp reg, imm` (or `test`/`cmp`) then `je`/`jne`;
    - `shr reg, imm; test reg, 1` then `je`/`jne`.
-   The tested register must trace back through `mov` propagation to a CPUID
-   output register, or to `EAX`/`EDX` after `xgetbv`. The leaf, subleaf and
-   register must be in the curated table, and **every** set bit of the mask
-   must map to a dataset feature; a bit outside the table proves nothing.
+   Only the branch edge on which the tested bit is provably set counts: the
+   pass polarity is derived from the flag each encoding sets and from the
+   branch mnemonic, inverted when the register was inverted with `not`, and
+   a multi-bit mask without the `not`/`cmp` equality shape proves nothing.
+   After a `not`, the `and`/`cmp` inequality edge proves the original bits
+   were set only for a single-bit mask (the inequality means *some* inverted
+   bit cleared, which for several bits proves nothing about all of them), and
+   only through `and`, which applied the mask before comparing. The tested
+   register must trace back through `mov`/`xchg` propagation to a CPUID
+   output register, or to the `EAX` low half after `xgetbv` (the `EDX` high
+   half carries no low XCR0 state bits), with every intervening write
+   modeled: propagation preserves which architectural output produced the
+   value, never relabels it as the destination register's output, and any
+   other write to the register — including a write to any alias of its
+   parent register, high-byte registers included — a call, or a
+   partial-register write breaks the trace. Any write to `EAX`/`ECX`
+   invalidates a remembered leaf/subleaf immediate. The leaf, subleaf and
+   output register must be in the curated table, and **every** set bit of the
+   mask must map to a dataset feature; a bit outside the table or outside
+   the tested operand's width proves nothing.
 6. **A feature set that covers the use.** Every requirement-bearing
    instruction — an instruction whose mapped features are outside the
    x86-64-v1 baseline — must be reachable only through a subset of the
@@ -59,9 +75,10 @@ proof, and the site keeps its `UNKNOWN_DISPATCH` finding.
    must include an `xgetbv` predicate that proves those bits. A
    CPUID-only AVX2 check proves nothing, because the OS may not have enabled
    the YMM state.
-8. **No alternate entry.** A guarded block must not start another recovered
-   function, and must not be the target of a direct call from outside the
-   guarded region.
+8. **No alternate entry.** A guarded block must not contain the start of
+   another recovered function anywhere inside it, and must not be the target
+   (at any address inside it, not only its first instruction) of a direct
+   call from outside the guarded region.
 9. **Startup paths are never proven.** A function in the startup set —
    `_start`, `_init`, `.init`, `.init_array`, or startup-reachable through a
    direct call edge — is skipped, so a startup-reachable guard keeps the
@@ -123,8 +140,10 @@ capability/OS-state/feature chain), `guard_bt_avx2` (the `bt`/`jnc` shape),
 `guard_avx512` (the four XCR0 state bits), `guard_bmi2` and
 `guard_shift_bmi2` (capability only, no OS state required),
 `guard_extended_lzcnt` (the `0x8000_0001` leaf), `guard_multi_use_avx2` (three
-guarded uses), and `guard_with_baseline_neighbour` (a guarded dispatcher beside
-an ordinary baseline function).
+guarded uses), `guard_with_baseline_neighbour` (a guarded dispatcher beside
+an ordinary baseline function), `guard_mov_provenance` (the leaf-7 result
+moved to another register and tested there), and `guard_xgetbv_mov` (the
+`xgetbv` low half moved before testing).
 
 Negative objects, each of which must keep the unproven finding and never report
 `SAFE_DISPATCHED`: `guard_missing_os_state` (no OS-state predicate),
@@ -134,9 +153,19 @@ meaning), `guard_uncurated_bit` (a bit with no curated feature),
 AVX-512), `guard_global_memory` (a load from a CPU-model word),
 `guard_indirect_jump` (indirect flow inside the region),
 `guard_alternate_entry` (the guarded block is also a call target),
-`guard_unrecovered` (no `.eh_frame` and no symbol table), and `guard_startup`
-(startup-reachable through `.init_array`). `guard_unguarded_use` proves its
-guarded function while an unguarded sibling keeps the violation.
+`guard_unrecovered` (no `.eh_frame` and no symbol table), `guard_startup`
+(startup-reachable through `.init_array`), `guard_wrong_polarity` (the body
+sits on the bit-clear edge of the branch), `guard_bt_wrong_branch` (`bt`
+followed by a ZF branch), `guard_clobbered_register` (the tested register is
+overwritten after CPUID), `guard_mid_block_entry` (a call from elsewhere
+lands inside the guarded block, past its first instruction),
+`guard_mov_provenance_wrong` (a different CPUID output moved into the tested
+register), `guard_high_byte_clobber` (a write to `BH` clobbers the tested
+`EBX`), `guard_inverted_multibit_cmp` (an inverted two-bit `and`/`cmp`
+inequality, which proves any bit rather than both), and
+`guard_xgetbv_high_half` (the OS-state test reads the `EDX` high half).
+`guard_unguarded_use` proves its guarded function while an unguarded sibling
+keeps the violation.
 
 `tests/phase12.rs` is the compiled-CLI suite for both directions, including
 `SARIF`/`HTML` rendering and byte-identical repeated runs.

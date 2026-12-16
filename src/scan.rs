@@ -572,7 +572,7 @@ pub(crate) fn scan_executable_regions<'data>(
     let mut eh_frame_present = false;
     if let Some((data, section_addr)) = eh_frame {
         eh_frame_present = true;
-        match ehframe::fde_ranges_with_base(data, section_addr) {
+        match ehframe::fde_ranges_with_base(data, section_addr, &deadline) {
             Ok((ranges, truncated)) => {
                 scan.eh_frame_truncated = truncated;
                 scan.functions_capped = truncated;
@@ -650,7 +650,7 @@ pub(crate) fn scan_executable_regions<'data>(
             }
         }
     }
-    scan.has_eh_frame = !functions.is_empty();
+    scan.has_eh_frame = eh_frame_present;
     scan.init_array_partial = init_array_partial;
     scan.functions = functions;
 

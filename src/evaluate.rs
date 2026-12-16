@@ -145,6 +145,8 @@ impl ObjectPaths {
 #[derive(Clone, Debug, Default)]
 struct CoverageTotals {
     saturated: BTreeSet<String>,
+    functions_total_estimate_seen: bool,
+    functions_total_estimate_missing_objects: Vec<String>,
 }
 
 impl CoverageTotals {
@@ -331,6 +333,17 @@ pub fn evaluate(
                 &mut coverage,
                 &mut totals,
             );
+        }
+    }
+
+    if totals.functions_total_estimate_seen
+        && !totals.functions_total_estimate_missing_objects.is_empty()
+    {
+        coverage.functions_total_estimate = None;
+        for object_path in &totals.functions_total_estimate_missing_objects {
+            coverage.notes.push(format!(
+                "{object_path}: no symbol table; the aggregate function total estimate is incomplete"
+            ));
         }
     }
 
@@ -607,24 +620,17 @@ fn evaluate_object(
             scan.unresolved_indirect_edges,
             "unresolved_indirect_edges",
         );
-        let mut saw_total_estimate = false;
-        let mut missing_total_estimate = false;
         if let Some(estimate) = scan.functions_total_estimate {
-            saw_total_estimate = true;
+            totals.functions_total_estimate_seen = true;
             totals.add_optional_u32(
                 &mut coverage.functions_total_estimate,
                 estimate,
                 "functions_total_estimate",
             );
         } else {
-            missing_total_estimate = true;
-        }
-        if saw_total_estimate && missing_total_estimate {
-            coverage.functions_total_estimate = None;
-            coverage.notes.push(format!(
-                "{}: no symbol table; the aggregate function total estimate is incomplete",
-                object.object_path
-            ));
+            totals
+                .functions_total_estimate_missing_objects
+                .push(object.object_path.clone());
         }
         if scan.duplicate_functions > 0 {
             coverage.notes.push(format!(
@@ -999,10 +1005,25 @@ fn evaluate_imports(
                         unmodeled,
                     );
                 }
+                if namespace != "GLIBC" && !musl_os_targets.is_empty() {
+                    push_finding(
+                        findings,
+                        paths,
+                        FindingClass::AnalysisLimit,
+                        Severity::Warning,
+                        format!(
+                            "symbol {}@{} from {} requires {} symbol versioning, which is not modeled for musl targets; its availability is unproven",
+                            import.symbol, version.raw, import.soname, namespace
+                        ),
+                        None,
+                        musl_os_targets.clone(),
+                    );
+                }
             }
             VersionKind::Unsupported => {
                 let unmodeled: Vec<String> = glibc_os_targets
                     .iter()
+                    .chain(musl_os_targets.iter())
                     .filter(|id| {
                         profiles
                             .iter()
@@ -2508,6 +2529,71 @@ mod tests {
                 && finding
                     .evidence
                     .contains(".eh_frame yielded no usable executable range")));
+    }
+
+    fn object_with_estimate(path: &str, estimate: Option<u32>) -> AnalyzedObject {
+        AnalyzedObject {
+            object_path: path.to_string(),
+            size_bytes: 0,
+            elf: ElfFacts {
+                architecture: "x86_64".to_string(),
+                architecture_supported: true,
+                instruction_scan: Some(crate::scan::InstructionScan {
+                    functions_total_estimate: estimate,
+                    has_eh_frame: true,
+                    ..crate::scan::InstructionScan::default()
+                }),
+                ..ElfFacts::default()
+            },
+            dependencies: crate::deps::DependencyReport::default(),
+            layer: None,
+        }
+    }
+
+    fn artifact_with_objects(objects: Vec<AnalyzedObject>) -> AnalyzedArtifact {
+        AnalyzedArtifact {
+            path: "bundle.tar".to_string(),
+            size_bytes: 0,
+            format: "raw-elf",
+            objects,
+            package: None,
+            wheel: None,
+            node: None,
+            image: None,
+            notes: Vec::new(),
+            unresolved: Vec::new(),
+            resource_limits: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mixed_objects_reset_the_aggregate_function_estimate() {
+        let dataset = Dataset::embedded().expect("embedded dataset");
+        let profiles = vec![os_profile()];
+        let policy = Policy::default();
+
+        let mixed = artifact_with_objects(vec![
+            object_with_estimate("a.elf", Some(3)),
+            object_with_estimate("b.elf", None),
+        ]);
+        let evaluation = evaluate(dataset, &profiles, &[mixed], &policy).expect("evaluate");
+        assert_eq!(evaluation.coverage.functions_total_estimate, None);
+        assert!(evaluation.coverage.notes.iter().any(|note| {
+            note.contains("b.elf")
+                && note.contains("aggregate function total estimate is incomplete")
+        }));
+
+        let complete = artifact_with_objects(vec![
+            object_with_estimate("a.elf", Some(3)),
+            object_with_estimate("b.elf", Some(4)),
+        ]);
+        let evaluation = evaluate(dataset, &profiles, &[complete], &policy).expect("evaluate");
+        assert_eq!(evaluation.coverage.functions_total_estimate, Some(7));
+        assert!(!evaluation
+            .coverage
+            .notes
+            .iter()
+            .any(|note| note.contains("aggregate function total estimate is incomplete")));
     }
 
     #[test]
