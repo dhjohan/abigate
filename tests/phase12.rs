@@ -55,6 +55,8 @@ const PROVEN: &[&str] = &[
     "guard_extended_lzcnt.elf",
     "guard_with_baseline_neighbour.elf",
     "guard_compiler_shapes.elf",
+    "guard_mov_provenance.elf",
+    "guard_xgetbv_mov.elf",
 ];
 
 /// Every object whose dispatch must stay unproven. Two fixtures are absent by
@@ -75,6 +77,10 @@ const UNPROVEN: &[&str] = &[
     "guard_bt_wrong_branch.elf",
     "guard_clobbered_register.elf",
     "guard_mid_block_entry.elf",
+    "guard_mov_provenance_wrong.elf",
+    "guard_high_byte_clobber.elf",
+    "guard_inverted_multibit_cmp.elf",
+    "guard_xgetbv_high_half.elf",
 ];
 
 #[test]

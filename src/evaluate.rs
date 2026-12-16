@@ -2531,6 +2531,71 @@ mod tests {
                     .contains(".eh_frame yielded no usable executable range")));
     }
 
+    fn object_with_estimate(path: &str, estimate: Option<u32>) -> AnalyzedObject {
+        AnalyzedObject {
+            object_path: path.to_string(),
+            size_bytes: 0,
+            elf: ElfFacts {
+                architecture: "x86_64".to_string(),
+                architecture_supported: true,
+                instruction_scan: Some(crate::scan::InstructionScan {
+                    functions_total_estimate: estimate,
+                    has_eh_frame: true,
+                    ..crate::scan::InstructionScan::default()
+                }),
+                ..ElfFacts::default()
+            },
+            dependencies: crate::deps::DependencyReport::default(),
+            layer: None,
+        }
+    }
+
+    fn artifact_with_objects(objects: Vec<AnalyzedObject>) -> AnalyzedArtifact {
+        AnalyzedArtifact {
+            path: "bundle.tar".to_string(),
+            size_bytes: 0,
+            format: "raw-elf",
+            objects,
+            package: None,
+            wheel: None,
+            node: None,
+            image: None,
+            notes: Vec::new(),
+            unresolved: Vec::new(),
+            resource_limits: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mixed_objects_reset_the_aggregate_function_estimate() {
+        let dataset = Dataset::embedded().expect("embedded dataset");
+        let profiles = vec![os_profile()];
+        let policy = Policy::default();
+
+        let mixed = artifact_with_objects(vec![
+            object_with_estimate("a.elf", Some(3)),
+            object_with_estimate("b.elf", None),
+        ]);
+        let evaluation = evaluate(dataset, &profiles, &[mixed], &policy).expect("evaluate");
+        assert_eq!(evaluation.coverage.functions_total_estimate, None);
+        assert!(evaluation.coverage.notes.iter().any(|note| {
+            note.contains("b.elf")
+                && note.contains("aggregate function total estimate is incomplete")
+        }));
+
+        let complete = artifact_with_objects(vec![
+            object_with_estimate("a.elf", Some(3)),
+            object_with_estimate("b.elf", Some(4)),
+        ]);
+        let evaluation = evaluate(dataset, &profiles, &[complete], &policy).expect("evaluate");
+        assert_eq!(evaluation.coverage.functions_total_estimate, Some(7));
+        assert!(!evaluation
+            .coverage
+            .notes
+            .iter()
+            .any(|note| note.contains("aggregate function total estimate is incomplete")));
+    }
+
     #[test]
     fn coverage_counters_saturate_and_name_the_counter_once() {
         let mut totals = CoverageTotals::default();

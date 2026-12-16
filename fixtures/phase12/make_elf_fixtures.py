@@ -56,22 +56,22 @@ def xgetbv() -> bytes:
 
 
 def and_reg_imm32(register: str, imm: int) -> bytes:
-    encoding = {"eax": 0xE0, "ecx": 0xE1, "ebx": 0xE3}
+    encoding = {"eax": 0xE0, "ecx": 0xE1, "edx": 0xE2, "ebx": 0xE3}
     return bytes([0x81, encoding[register]]) + struct.pack("<I", imm)
 
 
 def cmp_reg_imm32(register: str, imm: int) -> bytes:
-    encoding = {"eax": 0xF8, "ecx": 0xF9, "ebx": 0xFB}
+    encoding = {"eax": 0xF8, "ecx": 0xF9, "edx": 0xFA, "ebx": 0xFB}
     return bytes([0x81, encoding[register]]) + struct.pack("<I", imm)
 
 
 def and_reg_imm8(register: str, imm: int) -> bytes:
-    encoding = {"eax": 0xE0, "ecx": 0xE1, "ebx": 0xE3}
+    encoding = {"eax": 0xE0, "ecx": 0xE1, "edx": 0xE2, "ebx": 0xE3}
     return bytes([0x83, encoding[register], imm])
 
 
 def cmp_reg_imm8(register: str, imm: int) -> bytes:
-    encoding = {"eax": 0xF8, "ecx": 0xF9, "ebx": 0xFB}
+    encoding = {"eax": 0xF8, "ecx": 0xF9, "edx": 0xFA, "ebx": 0xFB}
     return bytes([0x83, encoding[register], imm])
 
 
@@ -508,6 +508,133 @@ def mid_block_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
     return asm.assemble()
 
 
+def mov_provenance_guard(body: bytes) -> bytes:
+    """The leaf-7 EBX result moved to EAX, then tested there: still the same bits."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("mov eax, ebx", bytes([0x89, 0xD8]))
+    asm.emit("bt eax, bmi2", bytes([0x0F, 0xBA, 0xE0, 0x08]))
+    asm.branch("jnc skip", bytes([0x0F, 0x83]), "skip")
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    asm.label("skip")
+    asm.emit("ret skip", RET)
+    return asm.assemble()
+
+
+def xgetbv_mov_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """The canonical chain, with the XGETBV low half moved to EBX before testing."""
+    asm = Asm()
+    asm.emit("mov eax, 1", mov_eax(1))
+    asm.emit("cpuid leaf 1", cpuid())
+    asm.emit("and ecx, osxsave|avx", and_reg_imm32("ecx", 0x1800_0000))
+    asm.emit("cmp ecx, osxsave|avx", cmp_reg_imm32("ecx", 0x1800_0000))
+    asm.branch("jne skip os", bytes([0x0F, 0x85]), "skip")
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("xgetbv", xgetbv())
+    asm.emit("mov ebx, eax", bytes([0x89, 0xC3]))
+    asm.emit("and ebx, xcr0 ymm", and_reg_imm32("ebx", 0x6))
+    asm.emit("cmp ebx, xcr0 ymm", cmp_reg_imm32("ebx", 0x6))
+    asm.branch("jne skip state", bytes([0x0F, 0x85]), "skip")
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("and ebx, avx2", and_reg_imm32("ebx", 0x20))
+    asm.emit("cmp ebx, avx2", cmp_reg_imm32("ebx", 0x20))
+    asm.branch("jne skip leaf7", bytes([0x0F, 0x85]), "skip")
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    asm.label("skip")
+    asm.emit("ret skip", RET)
+    return asm.assemble()
+
+
+def mov_provenance_wrong_guard(body: bytes) -> bytes:
+    """Leaf-7 EDX moved into EBX: its bit 8 is not the BMI2 bit of EBX."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("mov ebx, edx", bytes([0x89, 0xD3]))
+    asm.emit("test ebx, bmi2 bit", bytes([0xF7, 0xC3, 0x00, 0x01, 0x00, 0x00]))
+    asm.branch("jne body", bytes([0x0F, 0x85]), "body")
+    asm.emit("ret skip path", RET)
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    return asm.assemble()
+
+
+def high_byte_clobber_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """A write to BH zeroes part of EBX, so the leaf-7 EBX result no longer holds."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("mov bh, 0", bytes([0xB7, 0x00]))
+    asm.emit("test ebx, bmi2", bytes([0xF7, 0xC3, 0x00, 0x01, 0x00, 0x00]))
+    asm.branch("jne body", bytes([0x0F, 0x85]), "body")
+    asm.emit("ret skip path", RET)
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    return asm.assemble()
+
+
+def inverted_multibit_cmp_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """`not`/`and`/`cmp` against two bits: inequality means any bit set, not both."""
+    asm = Asm()
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("not ebx", bytes([0xF7, 0xD3]))
+    asm.emit("and ebx, bmi1|bmi2", and_reg_imm32("ebx", 0x108))
+    asm.emit("cmp ebx, bmi1|bmi2", cmp_reg_imm32("ebx", 0x108))
+    asm.branch("jne body", bytes([0x0F, 0x85]), "body")
+    asm.emit("ret skip path", RET)
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    return asm.assemble()
+
+
+def xgetbv_high_half_guard(body: bytes) -> tuple[bytes, dict[str, int]]:
+    """The canonical chain, but the XGETBV test reads EDX, the high XCR0 half."""
+    asm = Asm()
+    asm.emit("mov eax, 1", mov_eax(1))
+    asm.emit("cpuid leaf 1", cpuid())
+    asm.emit("and ecx, osxsave|avx", and_reg_imm32("ecx", 0x1800_0000))
+    asm.emit("cmp ecx, osxsave|avx", cmp_reg_imm32("ecx", 0x1800_0000))
+    asm.branch("jne skip os", bytes([0x0F, 0x85]), "skip")
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("xgetbv", xgetbv())
+    asm.emit("and edx, xcr0 ymm bits", and_reg_imm32("edx", 0x6))
+    asm.emit("cmp edx, xcr0 ymm bits", cmp_reg_imm32("edx", 0x6))
+    asm.branch("jne skip state", bytes([0x0F, 0x85]), "skip")
+    asm.emit("mov eax, 7", mov_eax(7))
+    asm.emit("xor ecx, ecx", xor_ecx_ecx())
+    asm.emit("cpuid leaf 7", cpuid())
+    asm.emit("and ebx, avx2", and_reg_imm32("ebx", 0x20))
+    asm.emit("cmp ebx, avx2", cmp_reg_imm32("ebx", 0x20))
+    asm.branch("jne skip leaf7", bytes([0x0F, 0x85]), "skip")
+    asm.label("body")
+    for index, chunk in enumerate(body):
+        asm.emit(f"body {index}", chunk)
+    asm.emit("ret body", RET)
+    asm.label("skip")
+    asm.emit("ret skip", RET)
+    return asm.assemble()
+
+
 def code(guard: tuple[bytes, dict[str, int]]) -> bytes:
     """The assembled bytes of a guard, dropping its label table."""
     return guard[0]
@@ -692,6 +819,45 @@ def main() -> int:
                 ("caller", caller_of(body_address, caller_at)),
             ],
             entry=0,
+        ),
+    )
+    # Positive: the leaf-7 EBX result moved to EAX and tested there.
+    write(
+        "guard_mov_provenance.elf",
+        build_elf([("dispatch_mov", code(mov_provenance_guard([PDEP])))], entry=0),
+    )
+    # Positive: the XGETBV low half moved to EBX and tested there.
+    write(
+        "guard_xgetbv_mov.elf",
+        build_elf([("dispatch_xgetbv_mov", code(xgetbv_mov_guard([AVX2])))], entry=0),
+    )
+    # Negative: leaf-7 EDX moved into EBX does not carry the BMI2 bit.
+    write(
+        "guard_mov_provenance_wrong.elf",
+        build_elf(
+            [("dispatch_mov_wrong", code(mov_provenance_wrong_guard([PDEP])))], entry=0
+        ),
+    )
+    # Negative: a high-byte write clobbers the tested parent register.
+    write(
+        "guard_high_byte_clobber.elf",
+        build_elf(
+            [("dispatch_high_byte", code(high_byte_clobber_guard([PDEP])))], entry=0
+        ),
+    )
+    # Negative: inverted multi-bit `and`/`cmp` inequality proves any bit, not both.
+    write(
+        "guard_inverted_multibit_cmp.elf",
+        build_elf(
+            [("dispatch_inv_multibit", code(inverted_multibit_cmp_guard([PDEP])))],
+            entry=0,
+        ),
+    )
+    # Negative: the XGETBV high half in EDX carries no low XCR0 state bits.
+    write(
+        "guard_xgetbv_high_half.elf",
+        build_elf(
+            [("dispatch_xgetbv_high", code(xgetbv_high_half_guard([AVX2])))], entry=0
         ),
     )
     return 0

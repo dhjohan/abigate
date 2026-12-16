@@ -159,9 +159,11 @@ fn register_name(register: Register) -> &'static str {
     }
 }
 
-/// The 32-bit register a byte or word operand aliases. A compiler is free to
-/// test the low byte of a register it just inverted, so an 8-bit or 16-bit
-/// operand must resolve to the same CPUID output register.
+/// The 32-bit register a low byte or word operand aliases. A compiler is free
+/// to test the low byte of a register it just inverted, so an 8-bit or 16-bit
+/// low operand must resolve to the same CPUID output register when it is read
+/// as a predicate operand. High-byte operands are deliberately absent: they
+/// hold the second byte, never the low bits a predicate mask tests.
 fn widened_register(register: Register) -> Register {
     match register {
         Register::AL | Register::AX | Register::EAX | Register::RAX => Register::EAX,
@@ -170,6 +172,24 @@ fn widened_register(register: Register) -> Register {
         Register::DL | Register::DX | Register::EDX | Register::RDX => Register::EDX,
         other => other,
     }
+}
+
+/// The 32-bit parent a write to any alias clobbers. Unlike
+/// `widened_register`, this includes the high-byte registers: writing `BH`
+/// destroys bits of `EBX`, so the parent's provenance must go with it.
+fn parent_register(register: Register) -> Register {
+    match register {
+        Register::AL | Register::AH | Register::AX | Register::EAX | Register::RAX => Register::EAX,
+        Register::BL | Register::BH | Register::BX | Register::EBX | Register::RBX => Register::EBX,
+        Register::CL | Register::CH | Register::CX | Register::ECX | Register::RCX => Register::ECX,
+        Register::DL | Register::DH | Register::DX | Register::EDX | Register::RDX => Register::EDX,
+        other => other,
+    }
+}
+
+fn mask_fits_register(mask: u32, register: Register) -> bool {
+    let width = register_width_bits(register);
+    width >= 32 || mask < (1u32 << width)
 }
 
 fn full_width_register(register: Register) -> bool {
@@ -222,7 +242,10 @@ enum RegOriginKind {
 struct RegOrigin {
     kind: RegOriginKind,
     event: usize,
-    register: Register,
+    /// The architectural output register whose bits this value carries. A
+    /// `mov` or `xchg` changes where the value sits, never which output
+    /// produced it, so evidence is always read through this register.
+    output: Register,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,14 +259,15 @@ enum PredicateProven {
     Os(u32),
 }
 
-/// What one recognized predicate proves: CPU capability, or OS state.
+/// What one recognized predicate proves: CPU capability, or OS state. The
+/// bits are read through the origin's semantic output register, wherever the
+/// value currently sits after `mov`/`xchg` propagation.
 fn predicate_evidence(
     origin: RegOrigin,
-    tested: Register,
     bit_mask: u32,
     events: &[CpuEvent],
 ) -> Option<PredicateProven> {
-    if origin.register != tested || bit_mask == 0 {
+    if bit_mask == 0 {
         return None;
     }
     let event = events.get(origin.event)?;
@@ -255,11 +279,11 @@ fn predicate_evidence(
             if leaf == 7 && event.subleaf != Some(0) {
                 return None;
             }
-            let names = if leaf == 1 && tested == Register::ECX {
+            let names = if leaf == 1 && origin.output == Register::ECX {
                 lookup_bit_features(LEAF_1_ECX_BITS, bit_mask)?
-            } else if leaf == 7 && tested == Register::EBX {
+            } else if leaf == 7 && origin.output == Register::EBX {
                 lookup_bit_features(LEAF_7_EBX_BITS, bit_mask)?
-            } else if leaf == 0x8000_0001 && tested == Register::ECX {
+            } else if leaf == 0x8000_0001 && origin.output == Register::ECX {
                 lookup_bit_features(LEAF_80000001_ECX_BITS, bit_mask)?
             } else {
                 return None;
@@ -267,6 +291,11 @@ fn predicate_evidence(
             Some(PredicateProven::Cpu(names))
         }
         RegOriginKind::Xgetbv => {
+            // The modeled state bits are low-XCR0 bits, which `xgetbv`
+            // returns in EAX; the EDX half proves nothing about them.
+            if origin.output != Register::EAX {
+                return None;
+            }
             let mut mapped = 0u32;
             if bit_mask & XCR0_AVX_STATE == XCR0_AVX_STATE {
                 mapped |= XCR0_AVX_STATE;
@@ -566,7 +595,7 @@ struct RegisterState {
 }
 
 fn clear_register(state: &mut RegisterState, register: Register) {
-    let canonical = widened_register(register);
+    let canonical = parent_register(register);
     state.values.remove(&canonical);
     state.inverted.remove(&canonical);
     match canonical {
@@ -591,7 +620,7 @@ fn advance_register_state(
                     RegOrigin {
                         kind: RegOriginKind::Cpuid,
                         event,
-                        register,
+                        output: register,
                     },
                 );
             }
@@ -607,7 +636,7 @@ fn advance_register_state(
                     RegOrigin {
                         kind: RegOriginKind::Xgetbv,
                         event,
-                        register,
+                        output: register,
                     },
                 );
             }
@@ -628,14 +657,7 @@ fn advance_register_state(
                 let linked =
                     full_width_register(destination) && source.is_some_and(full_width_register);
                 let source_origin = match source {
-                    Some(source) if linked => state
-                        .values
-                        .get(&widened_register(source))
-                        .copied()
-                        .map(|origin| RegOrigin {
-                            register: destination_canonical,
-                            ..origin
-                        }),
+                    Some(source) if linked => state.values.get(&widened_register(source)).copied(),
                     _ => None,
                 };
                 let source_inverted = source_origin.is_some()
@@ -694,24 +716,8 @@ fn advance_register_state(
                 if full_width_register(first) && full_width_register(second) {
                     let first_canonical = widened_register(first);
                     let second_canonical = widened_register(second);
-                    let first_origin =
-                        state
-                            .values
-                            .get(&first_canonical)
-                            .copied()
-                            .map(|origin| RegOrigin {
-                                register: second_canonical,
-                                ..origin
-                            });
-                    let second_origin =
-                        state
-                            .values
-                            .get(&second_canonical)
-                            .copied()
-                            .map(|origin| RegOrigin {
-                                register: first_canonical,
-                                ..origin
-                            });
+                    let first_origin = state.values.get(&first_canonical).copied();
+                    let second_origin = state.values.get(&second_canonical).copied();
                     let first_inverted = state.inverted.contains(&first_canonical);
                     let second_inverted = state.inverted.contains(&second_canonical);
                     let old_eax_immediate = state.eax_immediate;
@@ -813,7 +819,12 @@ fn advance_register_state(
             }
             if matches!(
                 instruction.mnemonic,
-                Mnemonic::Mul | Mnemonic::Imul | Mnemonic::Div | Mnemonic::Idiv
+                Mnemonic::Mul
+                    | Mnemonic::Imul
+                    | Mnemonic::Div
+                    | Mnemonic::Idiv
+                    | Mnemonic::Rdtsc
+                    | Mnemonic::Rdtscp
             ) {
                 clear_register(state, Register::EAX);
                 clear_register(state, Register::EDX);
@@ -878,7 +889,7 @@ impl PredicateSite {
         let event = events.get(self.origin.event);
         let leaf = event.and_then(|event| event.leaf).unwrap_or(0);
         let subleaf = event.and_then(|event| event.subleaf);
-        let tested = register_name(self.origin.register);
+        let tested = register_name(self.origin.output);
         let leaf_text = match (leaf, subleaf) {
             (7, Some(0)) => "cpuid leaf 7 subleaf 0".to_string(),
             (leaf, _) => format!("cpuid leaf {leaf}"),
@@ -938,7 +949,7 @@ fn predicate_site(
                                 let widened = widened_register(tested);
                                 let inverted = state.inverted.contains(&widened);
                                 if let Some(origin) = state.values.get(&widened).copied() {
-                                    if predicate_evidence(origin, widened, mask, events).is_some() {
+                                    if predicate_evidence(origin, mask, events).is_some() {
                                         return Some(site(origin, mask, carry_pass ^ inverted));
                                     }
                                 }
@@ -962,14 +973,15 @@ fn predicate_site(
                 ) {
                     let widened = widened_register(tested);
                     let inverted = state.inverted.contains(&widened);
-                    let usable = if inverted {
-                        mask != 0
-                    } else {
-                        mask.is_power_of_two()
-                    };
+                    let usable = mask_fits_register(mask, tested)
+                        && if inverted {
+                            mask != 0
+                        } else {
+                            mask.is_power_of_two()
+                        };
                     if usable {
                         if let Some(origin) = state.values.get(&widened).copied() {
-                            if predicate_evidence(origin, widened, mask, events).is_some() {
+                            if predicate_evidence(origin, mask, events).is_some() {
                                 let pass_when_taken = (branch.mnemonic == Mnemonic::Jne) ^ inverted;
                                 return Some(site(origin, mask, pass_when_taken));
                             }
@@ -998,9 +1010,7 @@ fn predicate_site(
                                         shifted_state.values.get(&widened).copied()
                                     {
                                         let mask = 1u32 << bit;
-                                        if predicate_evidence(origin, widened, mask, events)
-                                            .is_some()
-                                        {
+                                        if predicate_evidence(origin, mask, events).is_some() {
                                             let pass_when_taken =
                                                 (branch.mnemonic == Mnemonic::Jne) ^ inverted;
                                             return Some(site(origin, mask, pass_when_taken));
@@ -1025,10 +1035,25 @@ fn predicate_site(
                     if mask == compared && register_operand(compare, 0) == Some(tested) {
                         let widened = widened_register(tested);
                         let inverted = state.inverted.contains(&widened);
-                        if let Some(origin) = state.values.get(&widened).copied() {
-                            if predicate_evidence(origin, widened, mask, events).is_some() {
-                                let pass_when_taken = (branch.mnemonic == Mnemonic::Je) ^ inverted;
-                                return Some(site(origin, mask, pass_when_taken));
+                        // Equality after `and` proves every mask bit was set in
+                        // the original value. After a `not`, the inequality
+                        // edge only proves some inverted bit cleared, so it
+                        // proves the original bits were set only for a
+                        // single-bit mask, and only through `and`, which
+                        // actually applied the mask before the comparison.
+                        let usable = mask_fits_register(mask, tested)
+                            && if inverted {
+                                instruction.mnemonic == Mnemonic::And && mask.is_power_of_two()
+                            } else {
+                                mask != 0
+                            };
+                        if usable {
+                            if let Some(origin) = state.values.get(&widened).copied() {
+                                if predicate_evidence(origin, mask, events).is_some() {
+                                    let pass_when_taken =
+                                        (branch.mnemonic == Mnemonic::Je) ^ inverted;
+                                    return Some(site(origin, mask, pass_when_taken));
+                                }
                             }
                         }
                     }
@@ -1100,7 +1125,7 @@ fn conjunction_evidence(
     let mut cpu_features: BTreeSet<String> = BTreeSet::new();
     let mut os_masks: Vec<u32> = Vec::new();
     for site in chain {
-        match predicate_evidence(site.origin, site.origin.register, site.bit_mask, events)? {
+        match predicate_evidence(site.origin, site.bit_mask, events)? {
             PredicateProven::Cpu(names) => cpu_features.extend(names),
             PredicateProven::Os(mask) => os_masks.push(mask),
         }
@@ -1526,22 +1551,36 @@ mod tests {
 
     #[test]
     fn cpuid_predicates_need_the_curated_leaf_and_output_register() {
-        let origin = RegOrigin {
-            kind: RegOriginKind::Cpuid,
-            event: 0,
-            register: Register::EBX,
-        };
         let events = [CpuEvent {
             leaf: Some(7),
             subleaf: Some(0),
         }];
-        assert!(predicate_evidence(origin, Register::EBX, 1 << 5, &events).is_some());
-        assert!(predicate_evidence(origin, Register::EAX, 1 << 5, &events).is_none());
+        let proven_origin = RegOrigin {
+            kind: RegOriginKind::Cpuid,
+            event: 0,
+            output: Register::EBX,
+        };
+        assert!(predicate_evidence(proven_origin, 1 << 5, &events).is_some());
+        let wrong_output = RegOrigin {
+            output: Register::EDX,
+            ..proven_origin
+        };
+        assert!(predicate_evidence(wrong_output, 1 << 5, &events).is_none());
         let wrong_leaf = [CpuEvent {
             leaf: Some(1),
             subleaf: Some(0),
         }];
-        assert!(predicate_evidence(origin, Register::EBX, 1 << 5, &wrong_leaf).is_none());
+        assert!(predicate_evidence(proven_origin, 1 << 5, &wrong_leaf).is_none());
+        let leaf_one = [CpuEvent {
+            leaf: Some(1),
+            subleaf: None,
+        }];
+        let ecx_proven = RegOrigin {
+            output: Register::ECX,
+            ..proven_origin
+        };
+        assert!(predicate_evidence(ecx_proven, 1 << 19, &leaf_one).is_some());
+        assert!(predicate_evidence(wrong_output, 1 << 19, &leaf_one).is_none());
     }
 
     #[test]
@@ -1549,16 +1588,240 @@ mod tests {
         let origin = RegOrigin {
             kind: RegOriginKind::Xgetbv,
             event: 0,
-            register: Register::EAX,
+            output: Register::EAX,
         };
         let events = [CpuEvent {
             leaf: None,
             subleaf: Some(0),
         }];
-        assert!(predicate_evidence(origin, Register::EAX, XCR0_AVX_STATE, &events).is_some());
-        assert!(predicate_evidence(origin, Register::EAX, 1, &events).is_none());
-        assert!(predicate_evidence(origin, Register::EAX, 0, &events).is_none());
-        assert!(predicate_evidence(origin, Register::EDX, XCR0_AVX_STATE, &events).is_none());
+        assert!(predicate_evidence(origin, XCR0_AVX_STATE, &events).is_some());
+        assert!(predicate_evidence(origin, XCR0_AVX_FAMILY, &events).is_some());
+        assert!(predicate_evidence(origin, 1, &events).is_none());
+        assert!(predicate_evidence(origin, 0, &events).is_none());
+        let high_origin = RegOrigin {
+            output: Register::EDX,
+            ..origin
+        };
+        assert!(predicate_evidence(high_origin, XCR0_AVX_STATE, &events).is_none());
+        assert!(predicate_evidence(high_origin, XCR0_AVX_FAMILY, &events).is_none());
+    }
+
+    fn state_with(register: Register, output: Register, kind: RegOriginKind) -> RegisterState {
+        let mut state = RegisterState {
+            values: BTreeMap::new(),
+            inverted: BTreeSet::new(),
+            eax_immediate: None,
+            ecx_immediate: None,
+        };
+        state.values.insert(
+            register,
+            RegOrigin {
+                kind,
+                event: 0,
+                output,
+            },
+        );
+        state
+    }
+
+    fn reg_reg(mnemonic: Mnemonic, destination: Register, source: Register) -> DecodedInstruction {
+        let mut instruction = instruction_of(mnemonic);
+        instruction.register = [destination, source];
+        instruction
+    }
+
+    #[test]
+    fn mov_copies_provenance_without_relabelling_the_output() {
+        let events = [CpuEvent {
+            leaf: Some(1),
+            subleaf: None,
+        }];
+        let mut state = state_with(Register::EDX, Register::EDX, RegOriginKind::Cpuid);
+        state.inverted.insert(Register::EDX);
+        state.eax_immediate = Some(1);
+        advance_register_state(
+            &mut state,
+            &reg_reg(Mnemonic::Mov, Register::ECX, Register::EDX),
+            0,
+        );
+        let moved = state
+            .values
+            .get(&Register::ECX)
+            .copied()
+            .expect("copied origin");
+        assert_eq!(moved.output, Register::EDX);
+        assert!(state.inverted.contains(&Register::ECX));
+        assert!(predicate_evidence(moved, 1 << 19, &events).is_none());
+        let unmoved = RegOrigin {
+            kind: RegOriginKind::Cpuid,
+            event: 0,
+            output: Register::ECX,
+        };
+        assert!(predicate_evidence(unmoved, 1 << 19, &events).is_some());
+    }
+
+    #[test]
+    fn mov_of_the_xgetbv_low_half_keeps_eax_evidence() {
+        let events = [CpuEvent {
+            leaf: None,
+            subleaf: Some(0),
+        }];
+        let mut state = state_with(Register::EAX, Register::EAX, RegOriginKind::Xgetbv);
+        state.values.insert(
+            Register::EDX,
+            RegOrigin {
+                kind: RegOriginKind::Xgetbv,
+                event: 0,
+                output: Register::EDX,
+            },
+        );
+        advance_register_state(
+            &mut state,
+            &reg_reg(Mnemonic::Mov, Register::EBX, Register::EAX),
+            0,
+        );
+        let low = state
+            .values
+            .get(&Register::EBX)
+            .copied()
+            .expect("low origin");
+        assert_eq!(low.output, Register::EAX);
+        assert!(predicate_evidence(low, XCR0_AVX_STATE, &events).is_some());
+        advance_register_state(
+            &mut state,
+            &reg_reg(Mnemonic::Mov, Register::EBX, Register::EDX),
+            0,
+        );
+        let high = state
+            .values
+            .get(&Register::EBX)
+            .copied()
+            .expect("high origin");
+        assert_eq!(high.output, Register::EDX);
+        assert!(predicate_evidence(high, XCR0_AVX_STATE, &events).is_none());
+    }
+
+    #[test]
+    fn xchg_swaps_values_without_rewriting_their_outputs() {
+        let mut state = state_with(Register::EBX, Register::EBX, RegOriginKind::Cpuid);
+        state.inverted.insert(Register::EBX);
+        state.values.insert(
+            Register::EDX,
+            RegOrigin {
+                kind: RegOriginKind::Cpuid,
+                event: 0,
+                output: Register::EDX,
+            },
+        );
+        advance_register_state(
+            &mut state,
+            &reg_reg(Mnemonic::Xchg, Register::EBX, Register::EDX),
+            0,
+        );
+        assert_eq!(
+            state.values.get(&Register::EBX).expect("ebx origin").output,
+            Register::EDX
+        );
+        assert_eq!(
+            state.values.get(&Register::EDX).expect("edx origin").output,
+            Register::EBX
+        );
+        assert!(state.inverted.contains(&Register::EDX));
+        assert!(!state.inverted.contains(&Register::EBX));
+    }
+
+    #[test]
+    fn partial_writes_clear_the_parent_register() {
+        for (alias, parent) in [
+            (Register::BH, Register::EBX),
+            (Register::BL, Register::EBX),
+            (Register::BX, Register::EBX),
+            (Register::AH, Register::EAX),
+            (Register::AL, Register::EAX),
+            (Register::AX, Register::EAX),
+            (Register::CH, Register::ECX),
+            (Register::DH, Register::EDX),
+            (Register::DX, Register::EDX),
+        ] {
+            let mut state = state_with(parent, parent, RegOriginKind::Cpuid);
+            state.inverted.insert(parent);
+            state.eax_immediate = Some(7);
+            state.ecx_immediate = Some(0);
+            let mut mov = instruction_of(Mnemonic::Mov);
+            mov.kind = [OpKind::Register, OpKind::Immediate8];
+            mov.register = [alias, Register::None];
+            advance_register_state(&mut state, &mov, 0);
+            assert!(
+                !state.values.contains_key(&parent),
+                "{alias:?} must clear {parent:?}"
+            );
+            assert!(!state.inverted.contains(&parent));
+            if parent == Register::EAX {
+                assert_eq!(state.eax_immediate, None);
+            }
+            if parent == Register::ECX {
+                assert_eq!(state.ecx_immediate, None);
+            }
+        }
+        let mut state = state_with(Register::EBX, Register::EBX, RegOriginKind::Cpuid);
+        advance_register_state(
+            &mut state,
+            &reg_reg(Mnemonic::Xchg, Register::BH, Register::BL),
+            0,
+        );
+        assert!(!state.values.contains_key(&Register::EBX));
+    }
+
+    #[test]
+    fn inverted_and_cmp_only_proves_a_single_bit() {
+        let events = [CpuEvent {
+            leaf: Some(7),
+            subleaf: Some(0),
+        }];
+        let site_for = |mask: u32, inverted: bool, verb: Mnemonic, branch: Mnemonic| {
+            let and = {
+                let mut decoded = instruction_of(verb);
+                decoded.kind = [OpKind::Register, OpKind::Immediate32];
+                decoded.register = [Register::EBX, Register::None];
+                decoded.immediate = [0, u64::from(mask)];
+                decoded
+            };
+            let cmp = {
+                let mut decoded = instruction_of(Mnemonic::Cmp);
+                decoded.kind = [OpKind::Register, OpKind::Immediate32];
+                decoded.register = [Register::EBX, Register::None];
+                decoded.immediate = [0, u64::from(mask)];
+                decoded
+            };
+            let mut jump = instruction_of(branch);
+            jump.flow = FlowControl::ConditionalBranch;
+            let decoded = vec![instruction_of(Mnemonic::Not), and, cmp, jump];
+            let mut predicate_state =
+                state_with(Register::EBX, Register::EBX, RegOriginKind::Cpuid);
+            if inverted {
+                predicate_state.inverted.insert(Register::EBX);
+            }
+            let empty = RegisterState {
+                values: BTreeMap::new(),
+                inverted: BTreeSet::new(),
+                eax_immediate: None,
+                ecx_immediate: None,
+            };
+            let states = vec![empty.clone(), predicate_state, empty.clone(), empty];
+            predicate_site(&decoded, 3, &states, &events)
+        };
+        assert!(site_for(0x108, true, Mnemonic::And, Mnemonic::Jne).is_none());
+        let single =
+            site_for(1 << 8, true, Mnemonic::And, Mnemonic::Jne).expect("single inverted bit");
+        assert!(single.pass_when_taken);
+        let both =
+            site_for(0x108, false, Mnemonic::And, Mnemonic::Je).expect("equality conjunction");
+        assert!(both.pass_when_taken);
+        let both_fallthrough =
+            site_for(0x108, false, Mnemonic::And, Mnemonic::Jne).expect("fallthrough conjunction");
+        assert!(!both_fallthrough.pass_when_taken);
+        assert!(site_for(1 << 8, true, Mnemonic::Test, Mnemonic::Jne).is_none());
+        assert!(site_for(0x108, false, Mnemonic::Test, Mnemonic::Je).is_some());
     }
 
     #[test]
